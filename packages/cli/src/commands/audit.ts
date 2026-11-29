@@ -10,7 +10,7 @@ export function formatAuditEvents(cwd: string, limit: number): string[] {
     const tool = e.tool.padEnd(8);
     const rule = e.rule.padEnd(12);
     const result = e.result.padEnd(7);
-    return `${t} ${tool} ${rule} ${result} ${e.args.slice(0, 60)}`;
+    return `${t} ${tool} ${rule} ${result} ${e.grantId ?? e.args.slice(0, 60)}`;
   });
 }
 

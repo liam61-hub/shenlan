@@ -24,9 +24,10 @@ import signal
 import socketserver
 import threading
 import time
-from terminal_text import plain_terminal_text
 
-PORT = 9916
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+
+PORT = 0
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work-memory"
 HOME = SCRATCH + "/home-memory"
@@ -43,6 +44,8 @@ try:
     os.remove(LOG)
 except FileNotFoundError:
     pass
+
+prepare_fixture(HOME, WORK)
 
 count = 0
 lock = threading.Lock()
@@ -89,13 +92,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(SCRATCH + "/memory-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         try:
             parsed = json.loads(body)
@@ -138,24 +143,21 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 server = Server(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def spawn_cli():
     pid, fd = pty.fork()
     if pid == 0:
-        os.environ["HOME"] = HOME
-        os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-        os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-        os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-        os.environ["SHENLAN_API_KEY"] = "test-key"
-        os.chdir(WORK)
+        configure_child(HOME, WORK, PORT)
         node = shutil.which("node")
         os.execv(node, [node, CLI])
     return pid, fd
 
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -176,16 +178,11 @@ def drain(timeout):
 
 
 def wait_until(marker, timeout=10):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if marker in plain_terminal_text(out):
-            return True
-        if not drain(0.5):
-            return False
-    return marker in plain_terminal_text(out)
+    return wait_for(lambda: marker in clean_text(out), drain, timeout)
 
 
 def send(text):
+    drain(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.4)
     os.write(fd, b"\r")
@@ -203,20 +200,7 @@ def wait_quiet(timeout=60):
 
 def quit_cli(pid, fd):
     send("/quit")
-    time.sleep(0.5)
-    send("")
-    alive = drain(8.0)
-    if alive:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        drain(1.0)
-    try:
-        _, status = os.waitpid(pid, 0)
-        return os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-    except ChildProcessError:
-        return 0
+    return wait_exit(pid, drain)
 
 
 fails = []
@@ -230,10 +214,10 @@ def check(name, cond, detail=""):
 
 # ===== 会话 1：memory_save 工具 + /memory 命令 =====
 pid, fd = spawn_cli()
-drain(5.0)  # 启动 + 渲染
+check("session 1 input ready", wait_until("❯"))
 
 send("记住：以后都用 pnpm 安装依赖")
-wait_quiet(60)
+check("memory tool turn completed", wait_until("已记住。"))
 
 project_mem_dir = os.path.join(WORK, ".shenlan", "memory")
 topic_file = os.path.join(project_mem_dir, "use-pnpm.md")
@@ -257,23 +241,23 @@ send("/memory off")
 check("memory off 写回配置", wait_until("Auto memory: OFF（已写入"))
 
 send("再跑一个任务")
-wait_quiet(60)
+check("task after memory off completed", wait_until("好的。"))
 
 exit1 = quit_cli(pid, fd)
 check("会话 1 退出码 0", exit1 == 0, "code=%s" % exit1)
 
 # ===== 会话 2：重启后 system prompt 含索引、autoSave 仍为 off =====
 pid, fd = spawn_cli()
-drain(5.0)
+before_restart = len(out)
+check("session 2 input ready", wait_for(lambda: "❯" in clean_text(out[before_restart:]), drain))
 send("介绍一下")
-wait_quiet(60)
+check("restarted task completed", wait_until("重启后的回答。"))
 
 # /memory rm：确认弹窗（y 执行删除）→ 主题文件 + 索引删除
 send("/memory rm use-pnpm")
 check("rm 弹出确认", wait_until("要删除这条记忆吗？"))
 os.write(fd, b"y")
-drain(3.0)
-check("rm 删除反馈", "Memory deleted" in out.decode("utf-8", errors="replace"))
+check("rm 删除反馈", wait_until("Memory deleted"))
 check("主题文件已删除", not os.path.exists(topic_file))
 check("MEMORY.md 已删除", not os.path.exists(index_file))
 send("/memory")

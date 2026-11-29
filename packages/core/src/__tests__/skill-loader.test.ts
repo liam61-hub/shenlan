@@ -71,6 +71,14 @@ describe('skill-loader 目录解析与扫描', () => {
     expect(skills.find(s => s.name === 'bskill')?.source).toBe('builtin');
   });
 
+  it('CRLF 行尾的 SKILL.md 仍解析出干净的 frontmatter 描述（回归：曾退化为带换行的原始文本）', () => {
+    const crlfSkill = join(cwd, '.shenlan', 'skills', 'crlf');
+    mkdirSync(crlfSkill, { recursive: true });
+    writeFileSync(join(crlfSkill, 'SKILL.md'), '---\r\nname: crlf\ndescription: crlf skill desc\r\n---\r\n# Crlf\nbody');
+    const skills = loadSkillIndex({ global: [], project: [join(cwd, '.shenlan', 'skills')] });
+    expect(skills.find(s => s.name === 'crlf')?.description).toBe('crlf skill desc');
+  });
+
   it('buildSkillIndexText：内置 skill 加 🔒 标记，提示不可覆盖', () => {
     const skills = [
       { name: 'bskill', description: 'builtin skill', path: '/x/SKILL.md', dir: '/x', source: 'builtin' as const },

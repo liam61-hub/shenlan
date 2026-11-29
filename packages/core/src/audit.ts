@@ -18,6 +18,8 @@ export interface AuditEvent {
   args: string;
   /** 命中规则：plan-mode / high-risk / confirm / pitfall / session-deny 等 */
   rule: string;
+  /** Identifier of a saved Shell grant, when one was involved. */
+  grantId?: string;
   /** 结果三态：allowed（放行执行）/ denied（用户拒绝）/ blocked（策略拦截） */
   result: 'allowed' | 'denied' | 'blocked';
 }
@@ -46,6 +48,7 @@ export function recordAuditEvent(
     args: JSON.stringify(sanitizeLogMetadata(ev.args)).slice(0, 200),
     rule: ev.rule,
     result: ev.result,
+    grantId: ev.grantId && /^[a-f0-9-]{36}$/u.test(ev.grantId) ? ev.grantId : undefined,
   });
   appendFileSync(auditLogPath(cwd), line + '\n', 'utf-8');
 }

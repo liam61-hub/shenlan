@@ -24,3 +24,5 @@
 - 目录外的 OpenAI 兼容模型在拥有有效 Key 和端点时可以直接使用。
 
 具体模型目录和价格会随实现更新，发布版本以 CLI 内的 `/model` 与 `/prices` 输出为准。
+
+See the [model compatibility matrix](./model-compatibility) for the bounded verification targets, reproducible commands, and explicit live PASS/FAIL/SKIP evidence. A catalogue entry does not imply a successful live check.

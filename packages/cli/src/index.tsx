@@ -11,13 +11,15 @@ import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
 import { App } from './app.js';
 import { setMode } from './mode.js';
 import { installSuspendHandlers } from './signals.js';
-import type { Message, Session } from '@shenlan/core';
-import { writeFileSync } from 'node:fs';
+import { detectLightBackground, setLightBackground } from './terminal-background.js';
+import type { Lang, Message, Session } from '@shenlan/core';
+import { writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { printHelp } from './help.js';
 import { capLine } from './streaming.js';
 import { formatResumeCommand } from './resume-hint.js';
+import { QUEUE_UI, langOf } from './i18n.js';
 import {
   checkForUpdate,
   formatUpdateResult,
@@ -40,6 +42,8 @@ perfCleanupTimer.unref?.();
 
 // ---- 统一退出例程（幂等） ----
 let gracefulExited = false;
+let exitLanguage: Lang = 'en';
+type ExitReason = 'SIGTERM' | 'SIGHUP' | 'SIGINT' | 'uncaught exception' | 'unhandled rejection';
 
 /**
  * 统一退出：全量落盘当前会话 → 恢复终端 → 打印 resume 提示 → 退出。
@@ -54,7 +58,7 @@ function noticeWidth(): number {
   return Math.max(1, (process.stdout.columns || 80) - 1);
 }
 
-function gracefulExit(code: number): void {
+function gracefulExit(code: number, reason?: ExitReason, errorType?: string): void {
   if (gracefulExited) return;
   gracefulExited = true;
   // Cancel every pending timer and drain any session buffers before process.exit.
@@ -83,6 +87,15 @@ function gracefulExit(code: number): void {
     if (ink?.clear) ink.clear();
     if (ink?.unmount) ink.unmount();
   } catch { /* 终端已失效等场景忽略 */ }
+  if (reason) {
+    // Write only the category and flush it before process.exit, including when stderr is piped.
+    const detail = errorType ? ` (${errorType})` : '';
+    try { writeSync(process.stderr.fd, `  Shenlan stopped (${reason}${detail}).\n`); } catch { /* stderr may be unavailable */ }
+  }
+  const unsentCount = (globalThis as any).__shenlanPendingCount ?? 0;
+  if (code === 0 && unsentCount > 0) {
+    try { console.log(`  ${QUEUE_UI[exitLanguage].unsent(unsentCount)}`); } catch { /* stdout may be unavailable */ }
+  }
   if (session && msgs.length > 0) {
     try {
       console.log('');
@@ -98,13 +111,18 @@ function gracefulExit(code: number): void {
 }
 
 /** 安装信号/异常兜底：SIGTERM/SIGHUP/SIGINT 优雅退出，未捕获异常先保存再退出 */
+function safeErrorType(error: unknown): string {
+  if (!(error instanceof Error)) return 'Unknown error';
+  return /^[A-Za-z][A-Za-z0-9]*$/.test(error.name) ? error.name : 'Unknown error';
+}
+
 function installGracefulExitHandlers(): void {
-  process.on('SIGTERM', () => gracefulExit(0));
-  process.on('SIGHUP', () => gracefulExit(0));
+  process.on('SIGTERM', () => gracefulExit(0, 'SIGTERM'));
+  process.on('SIGHUP', () => gracefulExit(0, 'SIGHUP'));
   // raw 模式下 Ctrl+C 是普通字节（InputBox 处理），真实 SIGINT 仅来自外部 kill -INT
-  process.on('SIGINT', () => gracefulExit(0));
-  process.on('uncaughtException', () => gracefulExit(1));
-  process.on('unhandledRejection', () => gracefulExit(1));
+  process.on('SIGINT', () => gracefulExit(0, 'SIGINT'));
+  process.on('uncaughtException', (error: Error) => gracefulExit(1, 'uncaught exception', safeErrorType(error)));
+  process.on('unhandledRejection', (reason: unknown) => gracefulExit(1, 'unhandled rejection', safeErrorType(reason)));
 }
 
 function reportSessionRecovery(session: Session): void {
@@ -121,6 +139,9 @@ function sameProjectPath(left: string, right: string): boolean {
 }
 
 async function startInteractive(options: { continueLast?: boolean; resumeId?: string } = {}): Promise<void> {
+  // 浅色终端适配：render 前探测背景色（OSC 11，最多 ~250ms），标题等配色据此切换；
+  // 非 TTY/无回复按深色兜底，环境变量 SHENLAN_TERMINAL_BACKGROUND 可覆盖
+  setLightBackground(await detectLightBackground());
   const projectPath = gitRoot(process.cwd()) || resolve(process.cwd());
   let resumedSession: Session | null = null;
   if (options.resumeId) {
@@ -251,6 +272,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   }
 
   // 信号兜底（会话创建后即可安装；挂起透明化只针对交互模式）
+  exitLanguage = langOf(config.language);
   installGracefulExitHandlers();
   installSuspendHandlers();
 
@@ -303,6 +325,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   // Instead, keep process alive ourselves, with clean exit via global handler
   await new Promise<void>((resolve) => {
     (globalThis as any).__shenlanExit = () => {
+      exitLanguage = langOf(config.language);
       gracefulExit(0);
     };
   });

@@ -18,8 +18,10 @@ import {
   type McpServerStatus,
   type McpServerConfig,
   type ConfigScope,
+  type Lang,
 } from '@shenlan/core';
 import { parseShellArgs } from './slash-commands.js';
+import { MCP_UI, langOf } from './i18n.js';
 
 export interface McpAddSpec {
   name: string;
@@ -27,14 +29,9 @@ export interface McpAddSpec {
   cfg: McpServerConfig;
 }
 
-/** 作用域展示标签：项目级 / 用户级（McpServerStatus.scope 字段不变，仅展示层） */
-export const MCP_SCOPE_LABELS: Record<ConfigScope, string> = {
-  project: '项目级',
-  global: '用户级',
-};
-
-export function mcpScopeLabel(scope: ConfigScope): string {
-  return MCP_SCOPE_LABELS[scope] ?? scope;
+/** 作用域展示标签（项目级 / 用户级），随语言切换 */
+export function mcpScopeLabel(scope: ConfigScope, lang: Lang = 'en'): string {
+  return MCP_UI[langOf(lang)].scopeLabel(scope);
 }
 
 function splitKV(token: string, flag: string): { key: string; value: string } {
@@ -111,15 +108,16 @@ export function parseMcpAdd(tokens: string[]): McpAddSpec {
   return { name, scope, cfg };
 }
 
-/** 人类可读的 server 状态表（/mcp 与 shenlan mcp list 共用） */
-export function formatMcpStatus(servers: McpServerStatus[]): string {
-  if (servers.length === 0) return '  未配置 MCP servers（/mcp add <name> -- <command> 添加）';
+/** 人类可读的 server 状态表（/mcp 与 shenlan mcp list 共用，文案随语言切换） */
+export function formatMcpStatus(servers: McpServerStatus[], lang: Lang = 'en'): string {
+  const ui = MCP_UI[langOf(lang)];
+  if (servers.length === 0) return `  ${ui.headlessEmpty}`;
   return servers.map(s => {
-    const enabledTag = s.enabled ? '' : ' [disabled]';
-    const status = s.connected ? `✓ connected (${s.toolCount} tools)` : s.error ? `✗ error` : '○ not connected';
-    let line = `  ${s.name}  ${s.transport}  ${mcpScopeLabel(s.scope)}  ${status}${enabledTag}`;
+    const enabledTag = s.enabled ? '' : ui.enabledTag;
+    const status = s.connected ? ui.statusConnected(s.toolCount) : s.error ? ui.statusError : ui.statusNotConnected;
+    let line = `  ${s.name}  ${s.transport}  ${ui.scopeLabel(s.scope)}  ${status}${enabledTag}`;
     if (!s.connected && s.error) line += `: ${s.error}`;
-    if (s.tools.length > 0) line += `\n    tools: ${s.tools.join(', ')}`;
+    if (s.tools.length > 0) line += `\n    ${ui.toolsPrefix} ${s.tools.join(', ')}`;
     return line;
   }).join('\n');
 }
@@ -248,7 +246,7 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         if (argv.includes('--json')) {
           console.log(JSON.stringify(servers, null, 2));
         } else {
-          console.log(formatMcpStatus(servers));
+          console.log(formatMcpStatus(servers, langOf(config.language)));
         }
         return 0;
       } finally {

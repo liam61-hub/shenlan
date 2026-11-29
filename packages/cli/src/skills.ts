@@ -5,23 +5,17 @@
  */
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, loadSkillIndex, buildSkillScanDirs, type SkillEntry } from '@shenlan/core';
+import { loadConfig, loadSkillIndex, buildSkillScanDirs, type SkillEntry, type Lang } from '@shenlan/core';
+import { SKILLS_UI, langOf } from './i18n.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BUILTIN_SKILLS_DIR = join(__dirname, '..', 'builtin-skills');
 
-/** 来源展示标签：内置（锁定）/ 用户级 / 项目级 */
-export const SKILL_SOURCE_LABELS: Record<SkillEntry['source'], string> = {
-  builtin: '内置 🔒',
-  global: '用户级',
-  project: '项目级',
-};
-
 const SOURCE_ORDER: Record<SkillEntry['source'], number> = { builtin: 0, global: 1, project: 2 };
 
-/** 来源中文标签（内置 🔒 / 用户级 / 项目级） */
-export function skillSourceLabel(source: SkillEntry['source']): string {
-  return SKILL_SOURCE_LABELS[source];
+/** 来源展示标签（内置 🔒 / 用户级 / 项目级），随语言切换 */
+export function skillSourceLabel(source: SkillEntry['source'], lang: Lang = 'en'): string {
+  return SKILLS_UI[langOf(lang)].sourceLabel(source);
 }
 
 /** 排序：内置 → 用户级 → 项目级，同来源按名称 */
@@ -37,11 +31,12 @@ export function getAllSkills(cwd = process.cwd()): SkillEntry[] {
   return sortSkills(loadSkillIndex(buildSkillScanDirs(cwd, config, [BUILTIN_SKILLS_DIR])));
 }
 
-/** 人类可读的 skill 列表 */
-export function formatSkillList(skills: SkillEntry[]): string {
-  if (skills.length === 0) return '  未安装 skills';
+/** 人类可读的 skill 列表（文案随语言切换；不展示代码位置） */
+export function formatSkillList(skills: SkillEntry[], lang: Lang = 'en'): string {
+  const ui = SKILLS_UI[langOf(lang)];
+  if (skills.length === 0) return `  ${ui.empty}`;
   return sortSkills(skills)
-    .map(s => `  ${s.source === 'builtin' ? '🔒 ' : ''}${s.name} — ${s.description} [${skillSourceLabel(s.source)}]\n    ${s.dir}`)
+    .map(s => `  ${s.source === 'builtin' ? '🔒 ' : ''}${s.name} — ${s.description} [${ui.sourceLabel(s.source)}]`)
     .join('\n');
 }
 
@@ -53,7 +48,7 @@ export async function runSkillsCommand(argv: string[]): Promise<number> {
     if (argv.includes('--json')) {
       console.log(JSON.stringify(skills, null, 2));
     } else {
-      console.log(formatSkillList(skills));
+      console.log(formatSkillList(skills, langOf(loadConfig().language)));
     }
     return 0;
   }

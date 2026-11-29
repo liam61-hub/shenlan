@@ -4,10 +4,10 @@
 import { Text, Box } from 'ink';
 import { useInput, usePaste } from 'ink';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { AppContext, mcpMenuFor, securityMenuLength } from '../context.js';
+import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength } from '../context.js';
 import { modeLabel, getMode, setMode, type RunMode } from '../mode.js';
-import { triggerStop, compactContext, getCompressionHistory, resetCompressionState, clearSessionApprovals } from '../repl.js';
-import { resetAgentLoopState, abortActiveLoop } from '../hooks/useAgentLoop.js';
+import { getCompressionHistory, resetCompressionState, clearSessionApprovals } from '../repl.js';
+import { abortActiveLoop } from '../hooks/useAgentLoop.js';
 import { isSlashCommand, SLASH_COMMANDS, SLASH_COMMAND_DESCRIPTIONS } from '../slash-commands.js';
 import {
   expandInputEvents,
@@ -27,7 +27,7 @@ import {
   shouldSyncInputValue,
   type ExpandedKey,
 } from '../input-events.js';
-import { maxInputLines, SLASH_MAX, slashWindowStart } from '../dynamic-budget.js';
+import { CONFIRM_MAX, maxInputLines, SLASH_MAX, slashWindowStart } from '../dynamic-budget.js';
 import { debugLog } from '@shenlan/core';
 import { resetViewportToTop } from '../screen-reset.js';
 import { runAgents } from '../agents.js';
@@ -42,6 +42,8 @@ import {
 } from '@shenlan/core';
 import { dividerText } from './Divider.js';
 import { buildConfirmTitle, buildConfirmOptions } from '../confirm-options.js';
+import { confirmationDetails, shellScopeRows } from './ConfirmPrompt.js';
+import { listShellGrants, revokeShellGrant } from '../shell-grants.js';
 import { approvalLanguage } from '../approval-policy.js';
 import {
   listSessions, listTrash, emptyTrash,
@@ -86,7 +88,7 @@ import {
   formatHits,
 } from '../security.js';
 import { securityMenu } from './SecurityPanel.js';
-import { UI, langOf } from '../i18n.js';
+import { QUEUE_UI, UI, langOf } from '../i18n.js';
 import { formatPricesReport, runPricesCheck } from '../commands/prices.js';
 import {
   memoryAutoSave,
@@ -140,21 +142,31 @@ export function buildStatusLine(
   mode: RunMode,
   cwd: string,
   width: number,
+  queueStatus = '',
 ): string {
   const prefix = `${model} · ${modeLabel(mode)} · `;
-  const cwdBudget = width - displayWidth(prefix);
-  if (cwdBudget <= 1) return '…';
-  return prefix + fitTail(cwd, cwdBudget);
+  const suffix = queueStatus ? ` · ${queueStatus}` : '';
+  const cwdBudget = width - displayWidth(prefix + suffix);
+  if (cwdBudget > 1) return prefix + fitTail(cwd, cwdBudget) + suffix;
+  if (!queueStatus) return '…';
+  const withoutCwd = `${model} · ${modeLabel(mode)}${suffix}`;
+  return displayWidth(withoutCwd) <= width ? withoutCwd : capLine(queueStatus, width);
 }
 
 export function InputBox() {
   const {
-    state, dispatch, mode, config, model, termWidth, termHeight,
+    state, dispatch, mode, config, model, termWidth, termHeight, projectPath = process.cwd(), submitUserInput,
+    resolveTaskIsolation, cancelTaskIsolation,
   } = useContext(AppContext);
   const phase = state.phase;
-  const doExit = () => { (globalThis as any).__shenlanExit?.(); };
+  const doExit = () => dispatch({ type: 'EXIT_APP' });
+  const stopTurn = () => {
+    dispatch({ type: 'STOP_TURN' });
+    abortActiveLoop();
+  };
   const isConfirming = phase === 'confirming';
-  const panelOpen = !!state.mcpPanel || !!state.skillsPanel || !!state.modelPanel || !!state.keysPanel || !!state.securityPanel || !!state.configPanel || !!state.onboarding;
+  const panelOpen = isManagementPanelOpen(state);
+  const language = langOf(config.language);
   const recentApprovalLanguage = () => {
     const last = [...state.messages].reverse().find(m => m.role === 'user');
     return approvalLanguage(last ? messageTextOf(last) : '', langOf(config.language));
@@ -171,15 +183,17 @@ export function InputBox() {
   const [cursor, setCursor] = useState(0);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [inputValue, setInputValue] = useState(state.inputValue);
+  const draft = useRef({ value: state.inputValue, cursor: 0 });
   const syncedInputValueRef = useRef(state.inputValue);
   useEffect(() => {
     if (syncedInputValueRef.current === state.inputValue) return;
     syncedInputValueRef.current = state.inputValue;
-    if (inputValue !== state.inputValue) {
+    if (draft.current.value !== state.inputValue) {
+      draft.current = { value: state.inputValue, cursor: state.inputValue.length };
       setInputValue(state.inputValue);
       setCursor(state.inputValue.length);
     }
-  }, [state.inputValue, inputValue]);
+  }, [state.inputValue]);
   // 面板选中项 ref：Ink 把同一块输入拆成多次 useInput 回调且共用同一批
   // React 状态（dispatch 异步），连续按键（如 ↓+Enter）会读到旧快照；
   // ref 在 dispatch 时同步更新，跨回调保持最新值，render 后再与 state 对齐。
@@ -216,7 +230,16 @@ export function InputBox() {
     switch (name.toLowerCase()) {
       case '/quit': case '/exit': case '/q': doExit(); return true;
       case '/help': case '/h':
-        reply('  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /help  /quit'); return false;
+        reply('  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit'); return false;
+      case '/queue': {
+        switch (args.toLowerCase()) {
+          case '': dispatch({ type: 'QUEUE_SHOW', language }); break;
+          case 'resume': dispatch({ type: 'QUEUE_RESUME', language }); break;
+          case 'clear': dispatch({ type: 'QUEUE_CLEAR', language }); break;
+          default: reply('  Usage: /queue [resume|clear]');
+        }
+        return false;
+      }
       case '/update': {
         reply('  Checking for updates...');
         checkForUpdate(VERSION, { force: true }).then(result => {
@@ -295,18 +318,13 @@ export function InputBox() {
           return false;
         }
         if (arg === 'clear') {
-          abortActiveLoop();
+          if (state.activeTurn !== null) stopTurn();
           dispatch({ type: 'GOAL_CLEAR' });
           reply('  目标已清除');
           return false;
         }
-        if (phase !== 'idle') {
-          reply('  当前任务运行中，任务结束后再设置目标');
-          return false;
-        }
         // 设置新目标：作为用户消息提交，触发 agent 循环（goal 模式）
         dispatch({ type: 'GOAL_SET', text: arg });
-        dispatch({ type: 'SUBMIT_INPUT', input: arg });
         return false;
       }
       case '/plan':
@@ -329,6 +347,10 @@ export function InputBox() {
         }
         if (args === 'off') {
           if (getMode() === 'plan') {
+            if (state.activeTurn !== null || state.compactRequest) {
+              reply('  Wait for the current task before leaving Plan mode.');
+              return false;
+            }
             const language = recentApprovalLanguage();
             // 已处于 plan 模式：询问是否进入实施（Codex CLI 的 Implement this plan?）
             dispatch({
@@ -370,6 +392,10 @@ export function InputBox() {
           return false;
         }
         if (arg.startsWith('rm ')) {
+          if (state.activeTurn !== null) {
+            reply('  Wait for the current task before opening a deletion confirmation.');
+            return false;
+          }
           const target = arg.slice(3).trim();
           if (!target) {
             reply('  Usage: /memory rm <name>');
@@ -447,12 +473,29 @@ export function InputBox() {
         const p = config.permissions;
         const mode = getMode();
         const modeDesc = mode === 'plan'
-          ? '只读规划态（write/edit/shell 拒绝）'
+          ? 'read-only planning'
           : describePermissionMode(mode);
+        const subcommand = rest[0];
+        if (subcommand === 'revoke' && rest.length === 2) {
+          try {
+            reply(revokeShellGrant(projectPath, rest[1]!)
+              ? '  Revoked command permission ' + rest[1]
+              : '  Command permission ID not found in this project.');
+          } catch { reply('  Could not revoke the command permission.'); }
+          return false;
+        }
+        if (subcommand) { reply('  /permissions\n  /permissions revoke <id>'); return false; }
+        const { grants, error } = listShellGrants(projectPath);
         reply(
           `  Mode: ${modeLabel(mode)}（${mode} · ${modeDesc}）\n` +
           `  Config allow: ${p.allow.length ? p.allow.join(', ') : '(none)'}\n` +
-          `  Config deny: ${p.deny.length ? p.deny.join(', ') : '(none)'}`,
+          `  Config deny: ${p.deny.length ? p.deny.join(', ') : '(none)'}\n` +
+          (grants.length ? grants.map(grant => [
+            `  ${grant.id} (${grant.kind})`,
+            `  ${[grant.file, ...grant.argv].map(word => JSON.stringify(word)).join(' ')}${grant.kind === 'prefix' ? ' …' : ''}`,
+            `  cwd ${JSON.stringify(grant.cwd)}`,
+          ].join('\n')).join('\n') + '\n  Revoke with /permissions revoke <id>' : '  No saved project command permissions.') +
+          (error ? '\n  ' + error : ''),
         );
         return false;
       }
@@ -487,24 +530,7 @@ export function InputBox() {
         return false;
       }
       case '/compact': {
-        if (phase !== 'idle') {
-          reply('  Agent 运行中，任务结束后再压缩');
-          return false;
-        }
-        const focusArg = args.trim() || undefined;
-        reply('  ⬡ working...');
-        compactContext(config, state.messages, focusArg).then(r => {
-          if (r.method === 'none') {
-            dispatch({ type: 'ADD_SYSTEM_MSG', content: '  无需压缩（无可压缩中间段，消息太少）' });
-            return;
-          }
-          dispatch({
-            type: 'ADD_SYSTEM_MSG',
-            content: `  上下文已压缩（${r.method === 'llm' ? 'LLM 摘要' : '规则摘要'}，释放 ~${formatTokens(r.savedTokens)} tokens），/context 查看`,
-          });
-        }).catch(err => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  压缩失败: ${(err as Error).message}` });
-        });
+        dispatch({ type: 'COMPACT_START', focus: args.trim() || undefined });
         return false;
       }
       case '/undo': {
@@ -542,12 +568,9 @@ export function InputBox() {
         });
         return false;
       }
-      case '/stop': triggerStop(); reply('  Stopped'); return false;
+      case '/stop': stopTurn(); reply('  Stopped'); return false;
       case '/clear': {
         resetCompressionState();
-        resetAgentLoopState();
-        // 终止在途任务：否则旧 run 完成后 COMPLETE 会用旧 messages 回填，清空被撤销
-        abortActiveLoop();
         clearTodos();
         clearPlan();
         clearBackgroundTasks();
@@ -592,12 +615,12 @@ export function InputBox() {
     // 避免快速键入或弹窗快捷键连发时「回车不生效 → 界面像挂起」。
     const events = expandInputEvents(rawInput, rawKey as ExpandedKey);
     // 多事件块内的本地镜像：同块内前一个事件对输入框/反馈文本的修改对后一个事件可见
-    let value = inputValue;
-    let pos = cursor;
+    let { value, cursor: pos } = draft.current;
     let fbText = state.confirmPrompt?.feedbackText ?? '';
     const commitInput = (v: string, p: number, layoutChanged = false) => {
       value = v;
       pos = p;
+      draft.current = { value: v, cursor: p };
       setInputValue(v);
       if (shouldSyncInputValue(v, Boolean(state.slashSuggestions), layoutChanged)) {
         dispatch({ type: 'SET_INPUT', value: v });
@@ -609,10 +632,15 @@ export function InputBox() {
       const input = ev.input;
       const key = ev.key;
 
+      if (state.taskIsolationChecking) {
+        if ((key.ctrl && input === 'c') || key.escape) cancelTaskIsolation?.();
+        break;
+      }
+
       // 管理面板模式（/mcp、/skills、/model）：按键由面板接管，输入框隐藏。
       // 每批只处理第一个事件后 break：dispatch 是异步的，同一批内的后续事件
       // 仍持旧状态快照，连续按键会误操作（如 ↓+Enter 会选中错菜单项）。
-      if (state.mcpPanel || state.skillsPanel || state.modelPanel || state.keysPanel || state.securityPanel || state.configPanel || state.onboarding) {
+      if (panelOpen && !isConfirming) {
         // 首次引导流程（welcome / tips）：Enter 推进，Esc 跳过/关闭
         if (state.onboarding) {
           const ob = state.onboarding;
@@ -1234,25 +1262,53 @@ export function InputBox() {
       }
 
       // ESC：关闭斜杠命令联想（空闲时）；否则停止运行中任务
-      if (key.escape && state.slashSuggestions && phase === 'idle') {
+      if (key.escape && state.slashSuggestions && state.activeTurn === null && !state.confirmPrompt) {
         dispatch({ type: 'SET_SLASH', slashSuggestions: null });
         continue;
       }
-      if (key.escape && !isConfirming && !panelOpen && phase !== 'idle') {
+      if (key.escape && !isConfirming && state.activeTurn !== null) {
         debugLog('Input — ESC abort', { phase });
-        triggerStop();
-        abortActiveLoop();
+        stopTurn();
         continue;
       }
 
       // Confirm mode
       if (isConfirming && state.confirmPrompt) {
         const p = state.confirmPrompt;
+        if (p.taskIsolation) {
+          if (key.ctrl && input === 'c') { resolveTaskIsolation?.('cancel'); return; }
+          if (key.escape) { resolveTaskIsolation?.('keep'); return; }
+          if (key.upArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: -1 }); return; }
+          if (key.downArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: 1 }); return; }
+          const direct = p.options.find(option => option.key === input);
+          if (direct) { resolveTaskIsolation?.(direct.value as 'keep' | 'isolate'); return; }
+          if (key.return) resolveTaskIsolation?.(p.options[p.selected]!.value as 'keep' | 'isolate');
+          return;
+        }
         // Ctrl+C 在确认期间 = 终止整个任务（替代旧版“终止任务”选项）
         if (key.ctrl && input === 'c') {
           pendingMemoryDelete = null;
+          if (state.activeTurn !== null) dispatch({ type: 'STOP_TURN' });
           dispatch({ type: 'CONFIRM_RESULT', result: 'abort' });
           continue;
+        }
+
+        if (p.shellScope && p.scopeSelection) {
+          const selection = p.scopeSelection;
+          if (key.escape) dispatch({ type: 'CONFIRM_SCOPE', selection: undefined });
+          else if (key.return) dispatch({ type: 'CONFIRM_RESULT', result: selection.kind === 'exact'
+            ? 'remember_exact' : 'remember_prefix:' + selection.argumentCount });
+          else if (selection.kind === 'prefix' && (key.leftArrow || key.rightArrow)) {
+            const argumentCount = Math.max(1, Math.min(p.shellScope.argv.length,
+              selection.argumentCount + (key.leftArrow ? -1 : 1)));
+            dispatch({ type: 'CONFIRM_SCOPE', selection: { ...selection, argumentCount, offset: 0 } });
+          } else if (key.upArrow || key.downArrow) {
+            const details = shellScopeRows(p.shellScope, selection, termWidth, p.language === 'zh-CN');
+            const pageRows = Math.max(1, Math.min(CONFIRM_MAX, termHeight - 1) - 3);
+            const offset = Math.max(0, Math.min(details.length - pageRows, selection.offset + (key.upArrow ? -1 : 1)));
+            dispatch({ type: 'CONFIRM_SCOPE', selection: { ...selection, offset } });
+          }
+          break;
         }
 
         // Plan 实施确认：1-5 直接选择，Enter 确认当前项
@@ -1265,7 +1321,7 @@ export function InputBox() {
               dispatch({ type: 'SET_MODE', mode: nextMode });
               if (result === 'allow_clear') {
                 clearSessionApprovals();
-                dispatch({ type: 'CLEAR_CONTEXT' });
+                if (p.toolName === 'plan') dispatch({ type: 'CLEAR_CONTEXT' });
               }
               const modeName = modeLabel(nextMode);
               dispatch({ type: 'ADD_SYSTEM_MSG', content: `  Implement plan — mode: ${modeName}` });
@@ -1353,26 +1409,24 @@ export function InputBox() {
         }
 
         // 快捷键直选：edit/command 用 y/a/p
-        let matchedOption = false;
-        for (const opt of p.options) {
-          if (input === opt.key) {
-            dispatch({ type: 'CONFIRM_RESULT', result: opt.value });
-            matchedOption = true;
-            break;
-          }
+        if (key.leftArrow || key.rightArrow) {
+          const { offset, maxOffset } = confirmationDetails(p, termWidth, Math.min(CONFIRM_MAX, termHeight - 1));
+          dispatch({ type: 'CONFIRM_DETAIL_OFFSET', offset: Math.max(0, Math.min(maxOffset, offset + (key.leftArrow ? -1 : 1))) });
+          break;
         }
-        if (matchedOption) continue;
+        const option = p.options.find(opt => opt.key === input) ?? (/^[1-9]$/u.test(input) ? p.options[Number(input) - 1] : undefined);
+        const choice = option ?? (key.return ? p.options[p.selected] : key.escape ? p.options.at(-1) : undefined);
+        if (choice) {
+          if (p.shellScope && (choice.value === 'choose_exact' || choice.value === 'choose_prefix')) {
+            const kind = choice.value === 'choose_exact' ? 'exact' : 'prefix';
+            dispatch({ type: 'CONFIRM_SCOPE', selection: { kind, argumentCount: p.shellScope.argv.length, offset: 0 } });
+          } else {
+            dispatch({ type: 'CONFIRM_RESULT', result: choice.value });
+          }
+          break;
+        }
         if (key.upArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: -1 }); continue; }
         if (key.downArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: 1 }); continue; }
-        // Esc = 最后一个选项（“No, and tell me what to do differently” → 反馈输入）
-        if (key.escape) {
-          dispatch({ type: 'CONFIRM_RESULT', result: p.options[p.options.length - 1].value });
-          continue;
-        }
-        if (key.return) {
-          dispatch({ type: 'CONFIRM_RESULT', result: p.options[p.selected].value });
-          continue;
-        }
         // 其他按键忽略
         continue;
       }
@@ -1434,33 +1488,39 @@ export function InputBox() {
 
       // Enter → submit
       if (key.return) {
+        const raw = value.trim(); if (!raw) continue;
         // 联想可见时直接执行当前选中命令（对齐 Claude Code）
         const s = state.slashSuggestions;
-        if (s && s.matches.length > 0) {
+        if (s && s.matches.length > 0 && state.inputValue === value) {
           const cmd = s.matches[Math.min(slashSelRef.current, s.matches.length - 1)];
-          handleSlash(cmd);
-          commitInput('', 0);
+          if (handleSlash(cmd)) break;
+          commitInput('', 0, true);
           setHistoryIdx(-1);
           clearPasteStore();
           continue;
         }
-        const raw = value.trim(); if (!raw) continue;
         // 大段粘贴占位符在提交时还原为完整内容（未知/破损 token 原样提交）
         const val = expandPasteTokens(raw);
         if (!val) continue;
         // 只有已注册命令才走斜杠命令处理；绝对路径等以 / 开头的普通输入直接提交给模型
         if (isSlashCommand(val)) {
-          handleSlash(val);
-          commitInput('', 0);
+          if (handleSlash(val)) break;
+          commitInput('', 0, true);
           setHistoryIdx(-1);
           clearPasteStore();
           continue;
         }
         debugLog('Input — user submitted', { inputLen: val.length });
-        dispatch({ type: 'SUBMIT_INPUT', input: val });
-        commitInput('', 0);
-        setHistoryIdx(-1);
-        clearPasteStore();
+        const onSubmitted = () => {
+          commitInput('', 0, true);
+          setHistoryIdx(-1);
+          clearPasteStore();
+        };
+        if (submitUserInput) submitUserInput(val, onSubmitted);
+        else {
+          dispatch({ type: 'SUBMIT_INPUT', input: val });
+          onSubmitted();
+        }
         continue;
       }
 
@@ -1491,12 +1551,11 @@ export function InputBox() {
   // 粘贴走 Ink 独立 paste 通道（bracketed paste）：整段插入光标处、保留换行，
   // 绝不触发提交；确认弹窗期间输入框隐藏，忽略粘贴。
   usePaste((text) => {
-    if (isConfirming || panelOpen) return;
+    if (isConfirming || panelOpen || state.taskIsolationChecking) return;
     const pasted = normalizePastedText(text);
     if (!pasted) return;
     // 已有占位符时先展开（再粘贴一次 = 展开占位符，CC v2.1.116 行为），再处理新粘贴
-    let base = inputValue;
-    let baseCursor = cursor;
+    let { value: base, cursor: baseCursor } = draft.current;
     if (hasPastePlaceholder(base)) {
       // 光标随展开内容同步映射，避免落到展开后内容的中间
       const expanded = expandPasteTokensAt(base, baseCursor);
@@ -1506,6 +1565,7 @@ export function InputBox() {
     // 大段粘贴（≥ 20 行）折叠为占位符、完整内容存进程内存储；小段仍内联多行插入
     const insert = shouldCollapsePaste(pasted) ? storePasteContent(pasted) : pasted;
     const next = insertAt(base, baseCursor, insert);
+    draft.current = { value: next.value, cursor: next.cursor };
     setInputValue(next.value);
     // Paste is a discrete action (not per-character typing); keep the app snapshot
     // synchronized so layout and existing observers see the pasted value immediately.
@@ -1537,10 +1597,9 @@ export function InputBox() {
   const modeLabelText = modeLabel(mode);
   const modeColor =
     mode === 'plan' ? 'yellow' : mode === 'bypassPermissions' ? 'red' : 'green';
-  const shownCwd = fitTail(
-    process.cwd(),
-    Math.max(1, w - 3 - displayWidth(`${model} · ${modeLabelText} · `)),
-  );
+  const queueStatus = state.queue.length ? QUEUE_UI[language].status(state.queue.length, state.queuePaused) : '';
+  const statusLine = buildStatusLine(model, mode, process.cwd(), Math.max(1, w - 3), queueStatus);
+  const statusPrefix = `${model} · ${modeLabelText}`;
 
   // 输入行水平开窗（Windows 左移修复）：帧内任何行显示宽都不得超过 w−1——
   // 满宽行把光标停在末列，帧间 \n 列错位时触发物理折行 → 逐帧漂移。
@@ -1586,7 +1645,7 @@ export function InputBox() {
     <Box flexDirection="column" flexShrink={0}>
       {/* 有消息内容时在输入框与消息区之间留一行呼吸空间；
           启动/清屏后无消息，logo 与输入框保持紧凑 */}
-      {state.history.length > 0 && <Box height={1} />}
+      {state.history.length > 0 && !state.error && <Box height={1} />}
       {/* 瞬时提示（/clear 确认等）：紧贴输入框上方，提交后清除；capLine 按显示宽截断防折行 */}
       {state.notice && (
         <Text color="yellow">  ℹ {capLine(state.notice, Math.max(1, w - 5))}</Text>
@@ -1602,13 +1661,11 @@ export function InputBox() {
       )}
       {/* 联想可见时隐藏常驻状态行（对齐 Claude Code：列表出现后状态行消失） */}
       {!state.slashSuggestions && (
-        <Box>
-          <Text dimColor>{model}</Text>
-          <Text dimColor> · </Text>
-          <Text color={modeColor}>{modeLabelText}</Text>
-          <Text dimColor> · </Text>
-          <Text dimColor>{shownCwd}</Text>
-        </Box>
+        <Text dimColor>
+          {statusLine.startsWith(statusPrefix) ? (
+            <>{model} · <Text color={modeColor}>{modeLabelText}</Text>{statusLine.slice(statusPrefix.length)}</>
+          ) : statusLine}
+        </Text>
       )}
     </Box>
   );

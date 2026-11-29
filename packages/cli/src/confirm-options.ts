@@ -8,11 +8,8 @@
  */
 import type { ConfirmKind, ConfirmOption } from './context.js';
 import { capLine } from './streaming.js';
-import { displayWidth } from './markdown-utils.js';
 import type { Lang } from '@shenlan/core';
 
-/** 命令详情最多显示宽度（截断用） */
-const DETAIL_MAX_WIDTH = 78;
 /** 命令前缀在选项标签中的最大显示宽度 */
 const PREFIX_MAX_WIDTH = 50;
 
@@ -48,60 +45,19 @@ export function buildConfirmTitle(kind: ConfirmKind, language: Lang = 'en'): str
 
 /** 详情行：edit=每个文件一行（✎ 前缀由渲染层加），command=命令原文 */
 export function buildConfirmDetail(kind: ConfirmKind, info: { paths?: string[]; command?: string; pattern?: string }, language: Lang = 'en'): string[] {
-  if (kind === 'edit' || kind === 'create') {
-    const paths = (info.paths || []).map(p => capLine(p, DETAIL_MAX_WIDTH));
-    return paths.length > 0 ? paths : [capLine(info.command || '', DETAIL_MAX_WIDTH)];
-  }
-  if (kind === 'command') {
-    const cmd = info.command || '';
-    return wrapCommand(cmd);
-  }
+  if (kind === 'edit' || kind === 'create') return info.paths?.length ? info.paths : [info.command ?? ''];
   if (kind === 'high-risk') {
-    const lines = wrapCommand(info.command || '');
-    if (info.pattern) lines.push(capLine(`${language === 'zh-CN' ? '命中规则' : 'matched pattern'}: ${info.pattern}`, DETAIL_MAX_WIDTH));
+    const lines = [info.command ?? ''];
+    if (info.pattern) lines.push(`${language === 'zh-CN' ? '命中规则' : 'Matched pattern'}  ${info.pattern}`);
     return lines;
   }
-  if (kind === 'external' || kind === 'destructive') return [capLine(info.command || '', DETAIL_MAX_WIDTH)];
+  if (kind === 'command' || kind === 'external' || kind === 'destructive') return [info.command ?? ''];
   return [];
-}
-
-/**
- * 长命令按显示宽度换行（最多 3 行），避免撑高动态帧。
- * 超过 3 行的部分在最后一行以 … 结尾。
- */
-function wrapCommand(cmd: string, maxWidth = DETAIL_MAX_WIDTH, maxLines = 3): string[] {
-  const words = cmd.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [capLine(cmd, maxWidth)];
-
-  const lines: string[] = [];
-  let current = '';
-  let truncated = false;
-
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (displayWidth(candidate) > maxWidth && current) {
-      lines.push(current);
-      current = word;
-      if (lines.length === maxLines) {
-        truncated = true;
-        break;
-      }
-    } else {
-      current = candidate;
-    }
-  }
-  if (current && lines.length < maxLines) lines.push(current);
-
-  const shown = lines.join(' ').replace(/…$/, '');
-  if (truncated || shown.length < cmd.trim().length) {
-    lines[lines.length - 1] = capLine(lines[lines.length - 1] || '', maxWidth - 1) + '…';
-  }
-  return lines.map(l => capLine(l, maxWidth));
 }
 
 export function buildConfirmOptions(
   kind: ConfirmKind,
-  info: { paths?: string[]; prefix?: string; family?: boolean } = {},
+  info: { paths?: string[]; prefix?: string; family?: boolean; canRemember?: boolean; argumentCount?: number } = {},
   language: Lang = 'en',
 ): ConfirmOption[] {
   const zh = language === 'zh-CN';
@@ -124,11 +80,15 @@ export function buildConfirmOptions(
     const prefix = capLine(info.prefix || '', PREFIX_MAX_WIDTH);
     return [
       { label: zh ? '仅本次执行' : 'Yes, proceed once', key: 'y', value: 'allow' },
-      {
+      ...(prefix ? [{
         label: zh ? `本会话允许${info.family ? '命令族' : '精确命令'} ${prefix}` : `Allow ${info.family ? 'command family' : 'exact command'} ${prefix} this session`,
         key: 'p',
         value: 'allow_prefix',
-      },
+      }] : []),
+      ...(info.canRemember ? [{ label: zh ? '当前项目记住此命令' : 'Remember this command for this project', key: 'r', value: 'choose_exact' }] : []),
+      ...(info.canRemember && (info.argumentCount ?? 0) > 0
+        ? [{ label: zh ? '当前项目记住命令前缀' : 'Remember a command prefix for this project', key: 'f', value: 'choose_prefix' }]
+        : []),
       { label: zh ? '拒绝并说明原因' : 'No, and tell me what to do differently', key: 'esc', value: 'feedback' },
     ];
   }

@@ -23,7 +23,9 @@ import socketserver
 import threading
 import time
 
-PORT = 9902
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+
+PORT = 0  # Let the OS reserve an available local port.
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work-bg"
 HOME = SCRATCH + "/home-bg"
@@ -33,6 +35,8 @@ CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
+
+prepare_fixture(HOME, WORK)
 
 count = 0
 lock = threading.Lock()
@@ -79,13 +83,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(SCRATCH + "/bg-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         try:
             parsed = json.loads(body)
@@ -99,8 +105,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "Complete this subtask independently" in joined:
             content = FINDING
         elif "[background task" in joined:
-            saw_injection = True
+            saw_injection = FINDING in joined and "bg-probe" in joined
             content = "已结合后台调研结论作答。"
+        elif any(message.get("role") == "tool" for message in parsed.get("messages", [])):
+            content = "后台任务进行中。"
         else:
             content = None  # 工具调用轮
 
@@ -123,20 +131,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 server = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ["HOME"] = HOME
-    os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-    os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-    os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-    os.environ["SHENLAN_API_KEY"] = "test-key"
-    os.chdir(WORK)
+    configure_child(HOME, WORK, PORT)
     node = shutil.which("node")
     os.execv(node, [node, CLI])
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -157,6 +162,7 @@ def drain(timeout):
 
 
 def send(text):
+    drain(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.4)
     os.write(fd, b"\r")
@@ -164,32 +170,19 @@ def send(text):
 
 drain(5.0)  # 启动 + 渲染
 send("派一个后台任务调研 Tavily 定价")
-
-# 等待静默（连续 6 秒无新输出；上限 120s）
-deadline = time.time() + 120
-while time.time() < deadline:
-    before = len(out)
-    if not drain(6.0):
-        break
-    if len(out) == before:
-        break
+approved = wait_for(lambda: "要执行这个外部工具吗？" in clean_text(out), drain)
+if approved:
+    os.write(fd, b"y")
+completed = wait_for(lambda: "✓ bg: bg-probe done" in clean_text(out), drain, 20)
+# Background results are consumed before a later model request. The immediate
+# foreground continuation may race the subtask; request another turn after done.
+if completed and not saw_injection:
+    wait_for(lambda: "后台任务进行中。" in clean_text(out), drain)
+    send("请结合后台任务结论作答")
+wait_for(lambda: "已结合后台调研结论作答。" in clean_text(out), drain)
 
 send("/quit")
-time.sleep(0.5)
-send("")
-alive = drain(8.0)
-if alive:
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    drain(1.0)
-
-try:
-    _, status = os.waitpid(pid, 0)
-    exit_code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-except ChildProcessError:
-    exit_code = 0
+exit_code = wait_exit(pid, drain)
 
 server.shutdown()
 bytes_out = bytes(out)
@@ -211,6 +204,7 @@ def expect(cond, label):
 
 
 # 至少 3 个请求：主循环派发轮 + 子任务轮 + 注入后的最终答复轮
+expect(approved, "后台工具经过显式权限确认")
 expect(count >= 3, "请求数 ≥ 3（实际 %d）" % count)
 # 注入链路闭环：子任务调研结论注入主循环并被最终答复引用
 expect(saw_injection, "后台调研结论已注入主循环（LLM 上下文含 [background task]）")

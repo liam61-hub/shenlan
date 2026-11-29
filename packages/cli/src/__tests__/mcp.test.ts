@@ -41,10 +41,12 @@ describe('parseMcpAdd（shenlan mcp add / /mcp add 参数解析）', () => {
   });
 });
 
-describe('formatMcpStatus（作用域中文标签）', () => {
-  it('scope 展示为 项目级 / 用户级', () => {
-    expect(mcpScopeLabel('project')).toBe('项目级');
-    expect(mcpScopeLabel('global')).toBe('用户级');
+describe('formatMcpStatus（双语作用域与状态标签）', () => {
+  it('scope 展示为 项目级 / 用户级（中文）与 Project / Global（英文）', () => {
+    expect(mcpScopeLabel('project', 'zh-CN')).toBe('项目级');
+    expect(mcpScopeLabel('global', 'zh-CN')).toBe('用户级');
+    expect(mcpScopeLabel('project')).toBe('Project');
+    expect(mcpScopeLabel('global')).toBe('Global');
 
     const servers = [
       {
@@ -73,10 +75,19 @@ describe('formatMcpStatus（作用域中文标签）', () => {
         capabilities: [],
       },
     ];
-    const out = formatMcpStatus(servers as never);
-    expect(out).toContain('proj-srv  stdio  项目级');
-    expect(out).toContain('global-srv  http  用户级');
-    expect(out).not.toContain(' project ');
-    expect(out).not.toContain(' global ');
+    const outZh = formatMcpStatus(servers as never, 'zh-CN');
+    expect(outZh).toContain('proj-srv  stdio  项目级');
+    expect(outZh).toContain('global-srv  http  用户级');
+    expect(outZh).toContain('✔ 已连接 (2 个工具)');
+    expect(outZh).toContain('○ 未连接');
+    expect(outZh).not.toContain(' project ');
+    expect(outZh).not.toContain(' global ');
+
+    const outEn = formatMcpStatus(servers as never);
+    expect(outEn).toContain('proj-srv  stdio  Project');
+    expect(outEn).toContain('global-srv  http  Global');
+    expect(outEn).toContain('✔ connected (2 tools)');
+    expect(outEn).toContain('○ not connected');
+    expect(outEn).toContain('tools: a, b');
   });
 });

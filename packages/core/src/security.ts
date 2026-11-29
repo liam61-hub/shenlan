@@ -28,7 +28,7 @@ function globToRegex(pattern: string): RegExp {
 }
 
 /** Resolve a missing destination through its closest existing ancestor. */
-function realPathWithExistingAncestor(filePath: string): string {
+export function realPathWithExistingAncestor(filePath: string): string {
   let current = resolve(filePath);
   const missingSegments: string[] = [];
 
@@ -48,7 +48,7 @@ function realPathWithExistingAncestor(filePath: string): string {
   }
 }
 
-function isWithinPath(root: string, target: string): boolean {
+export function isWithinPath(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }

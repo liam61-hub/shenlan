@@ -46,7 +46,9 @@ export function buildSkillScanDirs(
 /** 解析 SKILL.md frontmatter */
 function parseSkillMd(filePath: string): { name: string; description: string } | null {
   try {
-    const content = readFileSync(filePath, 'utf-8');
+    // Windows 签出的 SKILL.md 常见 CRLF：统一行尾，否则 frontmatter 正则失配，
+    // description 退化为带换行的原始文本（面板/列表/索引展示全部受影响）
+    const content = readFileSync(filePath, 'utf-8').replace(/\r\n/g, '\n');
     // frontmatter: ---\nname: xxx\ndescription: xxx\n---
     const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
     if (!fmMatch) {

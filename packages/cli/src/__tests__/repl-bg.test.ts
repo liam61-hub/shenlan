@@ -16,7 +16,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
     getTool: vi.fn(() => ({
       name: 'read',
       description: 'read a file',
-      parameters: {},
+      inputSchema: { type: 'object' },
       execute: async () => ({ content: '', isError: false }),
     })),
   };

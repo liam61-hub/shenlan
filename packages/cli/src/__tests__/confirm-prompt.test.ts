@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { confirmationDetails, shellScopeRows } from '../components/ConfirmPrompt.js';
 import {
   buildConfirmTitle,
   buildConfirmDetail,
@@ -19,20 +20,34 @@ describe('buildConfirmDetail', () => {
     expect(detail).toEqual(['/tmp/a.txt', '/tmp/b.txt']);
   });
 
-  it('command 保留命令原文（超长换行截断）', () => {
+  it('preserves the original command for the terminal to wrap', () => {
     const detail = buildConfirmDetail('command', { command: 'ls -la' });
     expect(detail).toEqual(['ls -la']);
 
     const long = buildConfirmDetail('command', {
       command: 'rm -f /tmp/x && npm run build 2>&1 | tail -8 && npm test 2>&1 | tail -8',
     });
-    expect(long.length).toBeGreaterThan(0);
-    expect(long.join(' ')).toContain('npm run build');
+    expect(long).toEqual(['rm -f /tmp/x && npm run build 2>&1 | tail -8 && npm test 2>&1 | tail -8']);
   });
 
   it('未知类型返回空数组', () => {
     expect(buildConfirmDetail('plan', {})).toEqual([]);
   });
+});
+
+it('keeps complete command text inspectable in a narrow confirmation', () => {
+  const command = 'node "two   spaces" ' + 'long'.repeat(24) + ' --last';
+  const prompt = {
+    kind: 'command' as const, title: 'Confirm', detail: [command], toolName: 'shell', description: '',
+    options: buildConfirmOptions('command'), selected: 0, feedbackMode: false, feedbackText: '',
+  };
+  const first = confirmationDetails(prompt, 60, 6);
+  expect(first).toMatchObject({ offset: 0, maxOffset: 1 });
+  const last = confirmationDetails({ ...prompt, detailOffset: 1 }, 60, 6);
+  expect(first.lines.concat(last.lines.at(-1)!).map(line => line.slice(4)).join('')).toBe(command);
+  expect(shellScopeRows({ cwd: '/project', file: '/usr/bin/npm', argv: ['test', '--last'] },
+    { kind: 'prefix', argumentCount: 1, offset: 0 }, 60, false).join('\n'))
+    .toContain('Arguments for this run  "test" "--last"');
 });
 
 describe('buildConfirmOptions', () => {
@@ -50,6 +65,14 @@ describe('buildConfirmOptions', () => {
     expect(opts.map(o => o.value)).toEqual(['allow', 'allow_prefix', 'feedback']);
     expect(opts[1].key).toBe('p');
     expect(opts[1].label).toContain('npm run build');
+  });
+
+  it('offers project grants only for commands with a verified argv scope', () => {
+    expect(buildConfirmOptions('command', {}, 'zh-CN').map(option => option.value)).toEqual(['allow', 'feedback']);
+    const options = buildConfirmOptions('command', { prefix: 'git pull', canRemember: true, argumentCount: 2 }, 'zh-CN');
+    expect(options.map(option => option.value)).toEqual(['allow', 'allow_prefix', 'choose_exact', 'choose_prefix', 'feedback']);
+    expect(options[2]?.label).toBe('当前项目记住此命令');
+    expect(buildConfirmOptions('command', { canRemember: true }).map(option => option.value)).not.toContain('choose_prefix');
   });
 
   it('plan：可选择实施权限模式、清空上下文或留在计划模式', () => {

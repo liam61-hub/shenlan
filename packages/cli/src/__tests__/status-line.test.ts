@@ -61,4 +61,11 @@ describe('buildStatusLine（CJK 显示宽度预算）', () => {
   it('中文 cwd 极窄宽度退化为 …', () => {
     expect(buildStatusLine('deepseek-v4-flash', 'default', 'D:\\工作', 6)).toBe('…');
   });
+
+  it.each([1, 10, 24, 48, 100])('keeps the queue status on one line at width %i', width => {
+    const queued = '待发送 2 条（已暂停）';
+    const line = buildStatusLine('deepseek-v4-flash', 'acceptEdits', '/很长的路径/shenlan', width, queued);
+    expect(displayWidth(line)).toBeLessThanOrEqual(width);
+    if (width >= displayWidth(queued)) expect(line).toContain(queued);
+  });
 });

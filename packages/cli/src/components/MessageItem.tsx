@@ -16,7 +16,9 @@ import {
 import { truncateWidth, TOOL_SUMMARY_MAX_WIDTH } from '../tool-summary.js';
 import type { FileChange } from '../file-change.js';
 import { FILE_CHANGE_PREVIEW_MAX_WIDTH } from '../file-change.js';
+import { isLightBackground } from '../terminal-background.js';
 import { AssistantFrame } from './AssistantFrame.js';
+import { wrapPlainLine } from '../streaming.js';
 
 interface MessageItemProps {
   role: 'user' | 'assistant' | 'tool' | 'system';
@@ -41,16 +43,12 @@ export const MessageItem = React.memo(function MessageItem({
 }: MessageItemProps) {
   if (!content) return null;
 
-  const elements = renderMarkdown(content);
-
   return (
-    <Box flexDirection="column" marginBottom={1}>
+    <Box flexDirection="column">
       {role === 'user' && (
         <Box flexDirection="column">
-          {ts ? (
-            <Box marginTop={1} marginBottom={1}>
-              <Text dimColor>{formatDivider(ts, termWidth)}</Text>
-            </Box>
+          {ts !== undefined ? (
+            <Text dimColor>{formatDivider(ts, termWidth)}</Text>
           ) : null}
           <Box flexDirection="column">
             {formatUserBlock(content, termWidth).map((line, i) => (
@@ -63,7 +61,7 @@ export const MessageItem = React.memo(function MessageItem({
         </Box>
       )}
       {role === 'assistant' && (
-        <AssistantFrame termWidth={termWidth}>{elements}</AssistantFrame>
+        <AssistantFrame termWidth={termWidth}>{renderMarkdown(content)}</AssistantFrame>
       )}
       {role === 'tool' && fileChange && (
         <FileChangeCard fileChange={fileChange} termWidth={termWidth} />
@@ -165,25 +163,6 @@ export function formatUserBlock(content: string, termWidth: number): string[] {
   return rows;
 }
 
-function wrapPlainLine(text: string, width: number): string[] {
-  if (text === '') return [''];
-  const lines: string[] = [];
-  let current = '';
-  let currentWidth = 0;
-  for (const char of text) {
-    const charWidth = displayWidth(char);
-    if (current && currentWidth + charWidth > width) {
-      lines.push(current);
-      current = '';
-      currentWidth = 0;
-    }
-    current += char;
-    currentWidth += charWidth;
-  }
-  if (current || lines.length === 0) lines.push(current);
-  return lines;
-}
-
 /**
  * 工具行压缩 — 新行已是 formatter 产出的单行摘要（此处为 no-op）；
  * 兼容旧会话：resume 出的多行原始工具输出仍压缩为单行首行，避免一墙输出。
@@ -200,7 +179,7 @@ function compactToolLine(content: string): string {
  */
 export function renderMarkdown(md: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const lines = md.split('\n');
+  const lines = md.split(/\r?\n/u);
   const numberedHeadings = autoNumberSectionHeadings(lines);
   let i = 0;
 
@@ -208,6 +187,7 @@ export function renderMarkdown(md: string): React.ReactNode[] {
   let codeBlockLang = '';
   let codeBlockLines: string[] = [];
   let inCodeBlock = false;
+  let pendingGap = false;
 
   function flushCodeBlock() {
     if (codeBlockLines.length > 0 || codeBlockLang) {
@@ -225,6 +205,15 @@ export function renderMarkdown(md: string): React.ReactNode[] {
 
   for (i = 0; i < lines.length; i++) {
     const line = lines[i];
+
+    if (!inCodeBlock) {
+      if (line.trim() === '') {
+        pendingGap = nodes.length > 0;
+        continue;
+      }
+      if (pendingGap) nodes.push(<Box key={`empty-${i}`} height={1} />);
+      pendingGap = false;
+    }
 
     // 代码块
     if (line.startsWith('```')) {
@@ -270,22 +259,10 @@ export function renderMarkdown(md: string): React.ReactNode[] {
     if (isPipeRow(line) && isSeparatorRow(lines[i + 1])) {
       let j = i + 2;
       while (j < lines.length && isPipeRow(lines[j])) j++;
-      // 表格在上一行非空时前加 1 空行（适度留白）
-      const tableNodes: React.ReactNode[] = [];
-      if (i > 0 && lines[i - 1].trim() !== '') {
-        tableNodes.push(<Box key={`tblblank-${i}`} height={1} />);
-      }
-      tableNodes.push(
+      nodes.push(
         <TableBlock key={`tbl-${i}`} content={lines.slice(i, j).join('\n')} />
       );
-      nodes.push(...tableNodes);
       i = j - 1;
-      continue;
-    }
-
-    // 空行
-    if (line.trim() === '') {
-      nodes.push(<Box key={`empty-${i}`} height={1} />);
       continue;
     }
 
@@ -299,19 +276,18 @@ export function renderMarkdown(md: string): React.ReactNode[] {
     const heading = parseHeading(line);
     if (heading) {
       const { level, text } = heading;
-      // 标题在上一行非空时前加 1 空行（适度留白）
-      const headingNodes: React.ReactNode[] = [];
-      if (i > 0 && lines[i - 1].trim() !== '') {
-        headingNodes.push(<Box key={`hblank-${i}`} height={1} />);
-      }
-      headingNodes.push(
-        <Text key={`h-${i}`} bold color={level <= 2 ? 'white' : 'cyan'}>
-          {numberedHeadings.has(i) ? <Text color="cyan">{numberedHeadings.get(i)}. </Text> : null}
-          <Text color={level <= 2 ? 'magenta' : 'cyan'}>◆ </Text>
+      // 浅色终端下深色主题的白色/青色标题对比度不足（白底白字 1:1），
+      // 按探测背景切换调色板：浅色用黑标题 + 蓝编号（◆ 标记保持品红）
+      const light = isLightBackground();
+      const titleColor = level <= 2 ? (light ? 'black' : 'white') : (light ? 'blue' : 'cyan');
+      const accentColor = light ? 'blue' : 'cyan';
+      nodes.push(
+        <Text key={`h-${i}`} bold color={titleColor}>
+          {numberedHeadings.has(i) ? <Text color={accentColor}>{numberedHeadings.get(i)}. </Text> : null}
+          <Text color={level <= 2 ? 'magenta' : accentColor}>◆ </Text>
           {renderImportantText(text)}
         </Text>
       );
-      nodes.push(...headingNodes);
       continue;
     }
 
@@ -470,16 +446,18 @@ export function renderTaskStatusLine(text: string): React.ReactNode | null {
   );
 }
 
-/** Render numbered list titles in cyan while keeping explanatory sentences in body color. */
+/** Apply the terminal palette to numbered list titles and keep body text unstyled. */
 export function renderOrderedListLine(text: string): React.ReactNode | null {
   const match = text.match(/^(\s*)(\d+)\.\s+(.+)$/);
   if (!match) return null;
   const [, indent, number, content] = match;
   const title = splitOrderedListTitle(content);
-  const titleColor = title && /^\*\*.+\*\*$/.test(title[0].trim()) ? 'yellow' : 'cyan';
+  const light = isLightBackground();
+  const accentColor = light ? 'blue' : 'cyan';
+  const titleColor = !light && title && /^\*\*.+\*\*$/.test(title[0].trim()) ? 'yellow' : accentColor;
   return (
     <Text>
-      {indent}<Text color="cyan" bold>{number}.</Text>{' '}
+      {indent}<Text color={accentColor} bold>{number}.</Text>{' '}
       {title
         ? <><Text color={titleColor} bold>{renderInlineMd(title[0])}</Text>{renderInlineMd(title[1])}</>
         : renderInlineMd(content)}

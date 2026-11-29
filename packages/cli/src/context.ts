@@ -2,13 +2,15 @@
  * AppContext — 全局状态类型 + Context
  */
 import { createContext } from 'react';
-import type { ShenlanConfig, Message, TokenUsage, TodoItem, PlanItem, McpServerStatus, SkillEntry } from '@shenlan/core';
+import type { ShenlanConfig, Message, TodoItem, PlanItem, McpServerStatus, SkillEntry, Lang } from '@shenlan/core';
 import type { RunMode } from './mode.js';
 import type { BlockKind, PendingBlock } from './stream-blocks.js';
 import type { FileChange } from './file-change.js';
 import type { KeyProviderEntry } from './keys.js';
 import type { HookStatus } from './security.js';
 import type { ConfigRow } from './commands/config.js';
+import { MCP_UI, langOf } from './i18n.js';
+import type { TurnOutcome } from './repl.js';
 
 // ===== History item (frozen into <Static>, 写入终端原生回滚区) =====
 export type HistoryRole = 'user' | 'assistant' | 'assistant-line' | 'assistant-block' | 'tool' | 'tool-step' | 'system';
@@ -92,20 +94,26 @@ export interface ConfirmPrompt {
   feedbackLabel?: string;
   /** 弹窗底部快捷键说明；缺省按 kind 默认 */
   footerHint?: string;
+  shellScope?: { cwd: string; file: string; argv: readonly string[] };
+  scopeSelection?: { kind: 'exact' | 'prefix'; argumentCount: number; offset: number };
+  detailOffset?: number;
+  /** Dedicated pre-submit task isolation prompt; never resolves the agent confirmation promise. */
+  taskIsolation?: boolean;
 }
 
 // ===== 管理面板（/mcp、/skills，动态区模态面板，输入框隐藏） =====
 /** /mcp 详情视图菜单操作类型 */
 export type McpMenuOp = 'tools' | 'connect' | 'disable' | 'enable';
 
-/** 详情视图菜单（按 server 状态生成，对齐 Claude Code /mcp 样式） */
-export function mcpMenuFor(server: McpServerStatus): Array<{ label: string; op: McpMenuOp }> {
-  const menu: Array<{ label: string; op: McpMenuOp }> = [{ label: 'View tools', op: 'tools' }];
+/** 详情视图菜单（按 server 状态生成，对齐 Claude Code /mcp 样式；文案随语言切换） */
+export function mcpMenuFor(server: McpServerStatus, lang: Lang = 'en'): Array<{ label: string; op: McpMenuOp }> {
+  const ui = MCP_UI[langOf(lang)];
+  const menu: Array<{ label: string; op: McpMenuOp }> = [{ label: ui.menuViewTools, op: 'tools' }];
   if (!server.enabled) {
-    menu.push({ label: 'Enable', op: 'enable' });
+    menu.push({ label: ui.menuEnable, op: 'enable' });
   } else {
-    menu.push({ label: server.connected ? 'Reconnect' : 'Connect', op: 'connect' });
-    menu.push({ label: 'Disable', op: 'disable' });
+    menu.push({ label: server.connected ? ui.menuReconnect : ui.menuConnect, op: 'connect' });
+    menu.push({ label: ui.menuDisable, op: 'disable' });
   }
   return menu;
 }
@@ -311,33 +319,68 @@ export interface AppState {
   /** 实际生效模型（sticky 路由优先，/model 切换或每轮路由后同步；底部状态行/顶部头部显示用） */
   model: string;
   sessionId: string;
-  submitSeq: number;      // incremented on each SUBMIT_INPUT, used as effect dependency
+  submitSeq: number;
+  activeTurn: number | null;
+  turnStopping: boolean;
+  queue: string[];
+  queuePaused: boolean;
+  compactRequest: CompactRequest | null;
+  exitRequested: boolean;
   /** /clear 手动清屏后 +1：驱动 <Static> 重挂载，从 index 0 重绘（旧 index 不回退导致新消息被跳过） */
   staticEpoch: number;
+  /** A bounded task relevance request is running before a user message is appended. */
+  taskIsolationChecking?: boolean;
 }
 
-// ===== Actions =====
-export type AppAction =
-  | { type: 'SUBMIT_INPUT'; input: string }
+export interface CompactRequest {
+  focus?: string;
+}
+
+export function isManagementPanelOpen(state: AppState): boolean {
+  return Boolean(state.mcpPanel || state.skillsPanel || state.modelPanel || state.keysPanel
+    || state.securityPanel || state.configPanel || state.onboarding);
+}
+
+type TurnEvent =
+  | { type: 'TASK_ISOLATION_CHECKING' }
+  | { type: 'TASK_ISOLATION_PROMPT'; prompt: ConfirmPrompt }
+  | { type: 'TASK_ISOLATION_DISMISS'; notice?: string }
+  | { type: 'TASK_ISOLATION_SWITCH'; sessionId: string; notice: string }
   | { type: 'ADD_SYSTEM_MSG'; content: string }
-  | { type: 'CYCLE_MODE' }
-  | { type: 'SET_MODE'; mode: RunMode }
-  | { type: 'EXIT_APP' }
   | { type: 'THINKING_START' }
   | { type: 'TOKEN'; token: string }
-  | { type: 'THINKING_END' }
-  | { type: 'BG_TASK_START'; id: string; goal: string }
-  | { type: 'BG_TASK_DONE'; id: string; goal: string; success: boolean; summary: string }
   | { type: 'TOOL_START'; id: string; name: string; detail: string; grouped?: boolean }
   | { type: 'TOOL_DONE'; id: string; name: string; detail: string; recordHistory?: boolean }
   | { type: 'TOOL_RESULT'; id: string; name: string; detail: string; content: string; isError: boolean; fileChange?: FileChange }
   | { type: 'TOOL_GROUP_RESULT'; id: string; name: string; detail: string; outcome: 'done' | 'error'; durationMs: number; runs: number; content: string }
-  | { type: 'TOOL_ERROR'; id: string; name: string; error: string }
   | { type: 'TODOS'; todos: TodoItem[] }
   | { type: 'PLAN'; plan: PlanItem[] }
   | { type: 'CONFIRM_PROMPT'; prompt: ConfirmPrompt }
+  | { type: 'GOAL_COMPLETE' }
+  | { type: 'PLAN_CONTEXT_CLEARED' }
+  | { type: 'SET_MODEL'; model: string };
+
+// ===== Actions =====
+export type AppAction = TurnEvent
+  | { type: 'SUBMIT_INPUT'; input: string }
+  | { type: 'START_QUEUED' }
+  | { type: 'QUEUE_SHOW' | 'QUEUE_RESUME' | 'QUEUE_CLEAR'; language: Lang }
+  | { type: 'STOP_TURN' }
+  | { type: 'TURN_EVENT'; turnId: number; event: TurnEvent }
+  | { type: 'TURN_FINISHED'; turnId: number; outcome: TurnOutcome; error?: string }
+  | { type: 'COMPACT_START'; focus?: string }
+  | { type: 'COMPACT_FINISHED'; request: CompactRequest; content: string }
+  | { type: 'CYCLE_MODE' }
+  | { type: 'SET_MODE'; mode: RunMode }
+  | { type: 'EXIT_APP' }
+  | { type: 'THINKING_END' }
+  | { type: 'BG_TASK_START'; id: string; goal: string }
+  | { type: 'BG_TASK_DONE'; id: string; goal: string; success: boolean; summary: string }
+  | { type: 'TOOL_ERROR'; id: string; name: string; error: string }
   | { type: 'CONFIRM_RESULT'; result: string }
   | { type: 'CONFIRM_NAVIGATE'; direction: -1 | 1 }
+  | { type: 'CONFIRM_SCOPE'; selection: ConfirmPrompt['scopeSelection'] }
+  | { type: 'CONFIRM_DETAIL_OFFSET'; offset: number }
   | { type: 'CONFIRM_FEEDBACK_MODE' }
   | { type: 'CONFIRM_FEEDBACK_INPUT'; text: string }
   | { type: 'MCP_PANEL_OPEN'; servers: McpServerStatus[] }
@@ -383,7 +426,6 @@ export type AppAction =
   | { type: 'GOAL_PAUSE' }
   | { type: 'GOAL_RESUME' }
   | { type: 'GOAL_CLEAR' }
-  | { type: 'GOAL_COMPLETE' }
   | { type: 'ONBOARDING_OPEN'; providers: KeyProviderEntry[] }
   | { type: 'ONBOARDING_START' }
   | { type: 'ONBOARDING_BACK' }
@@ -394,23 +436,25 @@ export type AppAction =
   | { type: 'CLEAR_CONTEXT' }
   | { type: 'CLEAR_SESSION' }
   | { type: 'STATIC_RESET' }
-  | { type: 'COMPLETE'; usage?: TokenUsage }
-  | { type: 'ERROR'; error: string }
   | { type: 'SET_INPUT'; value: string }
   | { type: 'SET_NOTICE'; text: string | null }
-  | { type: 'SET_MODEL'; model: string }
   | { type: 'DIFF_SHOW'; filePath: string; hunks: DiffHunk[] }
   | { type: 'CLEAR_ERROR' };
 
 // ===== Context =====
 export interface AppContextType {
   config: ShenlanConfig;
+  projectPath?: string;
   mode: RunMode;
   model: string;
   termWidth: number;
   termHeight: number;
   state: AppState;
   dispatch: React.Dispatch<AppAction>;
+  /** Pre-submit hook; accepts the draft callback after the input is committed. */
+  submitUserInput?: (input: string, onAccepted?: () => void) => void;
+  resolveTaskIsolation?: (choice: 'keep' | 'isolate' | 'cancel') => void;
+  cancelTaskIsolation?: () => void;
 }
 
 export const AppContext = createContext<AppContextType>(null!);

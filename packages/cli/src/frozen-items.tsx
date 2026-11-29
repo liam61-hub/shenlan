@@ -17,11 +17,35 @@ import { CodeBlock } from './components/CodeBlock.js';
 import { MathBlock, TableBlock } from './components/Blocks.js';
 import { AssistantFrame } from './components/AssistantFrame.js';
 
+function isBlankAssistantLine(item: AppState['history'][number] | undefined): boolean {
+  return item?.role === 'assistant-line' && !item.code && !item.content.trim();
+}
+
+function isAssistantItem(item: AppState['history'][number] | undefined): boolean {
+  return item?.role === 'assistant' || item?.role === 'assistant-line' || item?.role === 'assistant-block';
+}
+
+export function hasPendingParagraphGap(history: AppState['history']): boolean {
+  let index = history.length - 1;
+  while (isBlankAssistantLine(history[index])) index--;
+  return index < history.length - 1 && isAssistantItem(history[index]);
+}
+
 export function buildFrozenItems(state: AppState, version: string, termWidth = process.stdout.columns || 80): ReactNode[] {
   const items: ReactNode[] = [
     <StatusBar key="header" version={version} />,
   ];
+  let pendingGap: string | undefined;
+  let afterAssistant = false;
   for (const item of state.history) {
+    if (isBlankAssistantLine(item)) {
+      if (afterAssistant) pendingGap ??= item.key;
+      continue;
+    }
+    afterAssistant = isAssistantItem(item);
+    if (pendingGap && afterAssistant) items.push(<Box key={pendingGap} height={1} />);
+    pendingGap = undefined;
+    if (item.role === 'user' && items.length > 1) items.push(<Box key={`${item.key}-gap`} height={1} />);
     if (item.role === 'tool-step' && item.toolStep) {
       const { name, detail, outcome, durationMs, runs = 1 } = item.toolStep;
       const elapsed = `${(durationMs / 1000).toFixed(1)}s`;

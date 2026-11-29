@@ -27,7 +27,9 @@ import time
 from terminal_text import plain_terminal_text
 import re
 
-PORT = 9915
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit as child_exit
+
+PORT = 0
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work-slash"
 HOME = SCRATCH + "/home-slash"
@@ -37,12 +39,14 @@ CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
+prepare_fixture(HOME, WORK)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(pathlib.Path(SCRATCH) / "slash-requests.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
         if b"task classifier" in body:
@@ -73,20 +77,17 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 server = Server(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ["HOME"] = HOME
-    os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-    os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-    os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-    os.environ["SHENLAN_API_KEY"] = "test-key"
-    os.chdir(WORK)
+    configure_child(HOME, WORK, PORT, rows=24)
     node = shutil.which("node")
     os.execv(node, [node, CLI])
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -131,16 +132,14 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-drain(5.0)
+check("input ready", wait_for(lambda: "❯" in clean_text(out), drain))
 
-# 1) 斜杠联想：输入 /（无回车）→ 全部 26 个命令联想
+# Show suggestions, then wrap from the first command to the last command.
 os.write(fd, b"/")
 drain(1.0)
-# 连续 ↓ 25 次：选中项 = 25（/q），窗口滚动到尾部 [18..25]
-for _ in range(25):
-    os.write(fd, b"\x1b[B")
-    time.sleep(0.12)
-drain(1.5)
+# Navigate to the last item without assuming a fixed command inventory.
+os.write(fd, b"\x1b[A")
+check("tail navigation completes", wait_for(lambda: "/exit" in clean_text(out) and "/q" in clean_text(out) and "↑ 还有" in clean_text(out), drain))
 
 text = out.decode("utf-8", errors="replace")
 check("slash window tail shows /quit", "/quit" in text)
@@ -187,22 +186,12 @@ check("memory project dir hint", wait_until("项目: .shenlan/memory/"))
 
 # 5) 退出
 send("/quit")
-deadline = time.time() + 10
-code = None
-while time.time() < deadline:
-    try:
-        wpid, status = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        code = 0
-        break
-    if wpid == pid:
-        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-        break
-    drain(0.5)
+code = child_exit(pid, drain)
 check("clean exit", code == 0, "code=%s" % code)
 if code is None:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
+drain(0.1)
 
 server.shutdown()
 with open(CAPTURE, "wb") as f:

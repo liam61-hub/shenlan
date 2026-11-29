@@ -35,6 +35,12 @@ function baseState(overrides: Partial<AppState> = {}): AppState {
     model: 'deepseek-v4-flash',
     sessionId: 'test',
     submitSeq: 0,
+    activeTurn: null,
+    turnStopping: false,
+    queue: [],
+    queuePaused: false,
+    compactRequest: null,
+    exitRequested: false,
     staticEpoch: 0,
     ...overrides,
   };
@@ -831,9 +837,10 @@ describe('reducer GOAL（/goal 状态机）', () => {
     const paused = reducer(set, { type: 'GOAL_PAUSE' });
     expect(paused.goal?.status).toBe('paused');
 
-    const resumed = reducer(paused, { type: 'GOAL_RESUME' });
+    const idle = reducer(paused, { type: 'TURN_FINISHED', turnId: paused.activeTurn!, outcome: 'cancelled' });
+    const resumed = reducer(idle, { type: 'GOAL_RESUME' });
     expect(resumed.goal?.status).toBe('active');
-    expect(resumed.messages.at(-1)).toEqual({ role: 'user', content: '继续执行目标：写文档' });
+    expect(resumed.messages.at(-1)).toEqual({ role: 'user', content: '继续执行目标：写文档', submittedAt: expect.any(Number) });
     expect(resumed.submitSeq).toBe(set.submitSeq + 1);
     expect(resumed.phase).toBe('thinking');
   });
@@ -843,16 +850,16 @@ describe('reducer GOAL（/goal 状态机）', () => {
     expect(reducer(set, { type: 'GOAL_COMPLETE' }).goal?.status).toBe('completed');
   });
 
-  it('GOAL_CLEAR 复位并移除 system 消息中的 goal 段落', () => {
+  it('GOAL_CLEAR revokes the goal without detaching the running turn context', () => {
     const withGoal = reducer(baseState(), { type: 'GOAL_SET', text: 'x' });
     const sys = {
       role: 'system' as const,
       content: 'base\n\n<!-- shenlan-goal -->\n## 当前目标（goal mode）\nx\n持续执行直到目标达成；完成时调用 goal_complete(reason) 工具结束。\n<!-- /shenlan-goal -->',
     };
-    const state = reducer({ ...withGoal, messages: [sys] }, { type: 'GOAL_CLEAR' });
+    const messages = [sys];
+    const state = reducer({ ...withGoal, messages }, { type: 'GOAL_CLEAR' });
     expect(state.goal).toBeNull();
-    expect(state.messages[0]?.content).not.toContain('shenlan-goal');
-    expect(state.messages[0]?.content).toContain('base');
+    expect(state.messages).toBe(messages);
   });
 
   it('CLEAR_SESSION 清空 goal', () => {
@@ -950,7 +957,8 @@ describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复�
     const next = reducer(baseState({
       todos: [{ content: 'a', status: 'pending' }],
       plan: [{ step: 'b', status: 'in_progress' }],
-    }), { type: 'COMPLETE' });
+      activeTurn: 1,
+    }), { type: 'TURN_FINISHED', turnId: 1, outcome: 'completed' });
     expect(next.todos).toEqual([]);
     expect(next.plan).toEqual([]);
   });
@@ -960,7 +968,8 @@ describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复�
     const next = reducer(baseState({
       todos: [{ content: 'a', status: 'pending' }],
       plan: [{ step: 'b', status: 'in_progress' }],
-    }), { type: 'ERROR', error: 'boom' });
+      activeTurn: 1,
+    }), { type: 'TURN_FINISHED', turnId: 1, outcome: 'failed', error: 'boom' });
     expect(next.todos).toEqual([]);
     expect(next.plan).toEqual([]);
   });
@@ -971,7 +980,8 @@ describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复�
       const next = reducer(baseState({
         todos: [{ content: 'a', status: 'pending' }],
         plan: [{ step: 'b', status: 'in_progress' }],
-      }), { type: 'COMPLETE' });
+        activeTurn: 1,
+      }), { type: 'TURN_FINISHED', turnId: 1, outcome: 'completed' });
       expect(next.todos).toHaveLength(1);
       expect(next.plan).toHaveLength(1);
     } finally {
@@ -1068,5 +1078,114 @@ describe('restored shell lifecycle evidence', () => {
     expect(text).toContain('cargo test failed');
     expect(text).toContain('test result: ok. 5 passed; 0 failed');
     expect(history.some(item => item.toolError)).toBe(true);
+  });
+});
+
+describe('interactive message queue', () => {
+  const submit = (state: AppState, input: string) => reducer(state, { type: 'SUBMIT_INPUT', input });
+  const drain = (state: AppState) => reducer(state, { type: 'START_QUEUED' });
+  const finish = (state: AppState, outcome: 'completed' | 'failed' | 'cancelled') =>
+    reducer(state, { type: 'TURN_FINISHED', turnId: state.activeTurn!, outcome });
+  const userMessages = (state: AppState) => state.messages.filter(m => m.role === 'user').map(m => m.content);
+
+  it('starts each submitted message once in order, including submissions before the next render', () => {
+    let state = ['one', 'two', 'three'].reduce(submit, baseState({ inputValue: 'one' }));
+    expect(userMessages(state)).toEqual(['one']);
+    expect(state.history.map(item => item.content)).toEqual(['one']);
+    expect(state.inputValue).toBe('');
+    expect(state.submitSeq).toBe(1);
+    expect(state.queue).toEqual(['two', 'three']);
+    expect(drain(state)).toBe(state);
+
+    state.messages.push({ role: 'assistant', content: 'complete answer' });
+    state = submit(finish(state, 'completed'), 'four');
+    expect(state.queue).toEqual(['two', 'three', 'four']);
+    state = reducer(state, { type: 'SET_INPUT', value: 'draft\nsecond line' });
+    for (const [index, input] of ['two', 'three', 'four'].entries()) {
+      state = drain(state);
+      expect(userMessages(state).at(-1)).toBe(input);
+      expect(state.submitSeq).toBe(index + 2);
+      expect(state.inputValue).toBe('draft\nsecond line');
+      expect(drain(state)).toBe(state);
+      state = finish(state, 'completed');
+    }
+    expect(userMessages(state)).toEqual(['one', 'two', 'three', 'four']);
+    expect(state.messages[1]?.content).toBe('complete answer');
+    expect(state.queue).toEqual([]);
+  });
+
+  it.each(['failed', 'cancelled'] as const)('pauses after %s and lets a recovery message run ahead', (outcome) => {
+    const initial = baseState({ goal: { text: 'goal', status: 'active' } });
+    const paused = finish(submit(submit(initial, 'one'), 'later'), outcome);
+    expect(paused.goal?.status).toBe('paused');
+    expect(paused.queuePaused).toBe(true);
+    expect(drain(paused)).toBe(paused);
+    const recovery = submit(paused, 'recovery');
+    expect(userMessages(recovery)).toEqual(['one', 'recovery']);
+    expect(recovery.queue).toEqual(['later']);
+    expect(reducer(recovery, { type: 'QUEUE_RESUME', language: 'en' }).queuePaused).toBe(true);
+
+    const idle = finish(recovery, 'completed');
+    expect(drain(idle)).toBe(idle);
+    const resumed = drain(reducer(idle, { type: 'QUEUE_RESUME', language: 'en' }));
+    expect(userMessages(resumed)).toEqual(['one', 'recovery', 'later']);
+  });
+
+  it('keeps its turn active when a permission prompt closes and waits for management panels', () => {
+    let state = submit(submit(baseState(), 'one'), 'two');
+    state = reducer(state, { type: 'CONFIRM_RESULT', result: 'allow' });
+    expect(state.phase).toBe('idle');
+    expect(state.activeTurn).toBe(1);
+    expect(drain(state)).toBe(state);
+    state = reducer(state, { type: 'SKILLS_PANEL_OPEN', skills: [] });
+    state = finish(state, 'completed');
+    expect(drain(state)).toBe(state);
+    state = reducer(state, { type: 'SKILLS_PANEL_CLOSE' });
+    expect(userMessages(drain(state))).toEqual(['one', 'two']);
+  });
+
+  it('blocks dispatch during compression and rejects a completion from before clear', () => {
+    const compacting = reducer(baseState(), { type: 'COMPACT_START', focus: 'focus' });
+    const queued = submit(compacting, 'after compression');
+    expect(queued.queue).toEqual(['after compression']);
+    expect(userMessages(queued)).toEqual([]);
+    expect(drain(queued)).toBe(queued);
+    const compacted = reducer(queued, { type: 'COMPACT_FINISHED', request: compacting.compactRequest!, content: 'Compacted' });
+    expect(userMessages(drain(compacted))).toEqual(['after compression']);
+
+    const oldTurn = submit(submit(baseState(), 'old'), 'old queue');
+    const cleared = reducer(oldTurn, { type: 'CLEAR_SESSION' });
+    expect(cleared.queue).toEqual([]);
+    expect(cleared.messages).toEqual([]);
+    const fresh = submit(cleared, 'new');
+    expect(reducer(fresh, { type: 'TURN_FINISHED', turnId: oldTurn.activeTurn!, outcome: 'failed' })).toBe(fresh);
+    expect(reducer(fresh, { type: 'TURN_EVENT', turnId: oldTurn.activeTurn!, event: { type: 'TOKEN', token: 'old' } })).toBe(fresh);
+  });
+
+  it('lists and clears waiting messages without changing the running turn', () => {
+    const state = submit(submit(submit(baseState(), 'running'), 'first waiting'), 'second waiting');
+    const listed = reducer(state, { type: 'QUEUE_SHOW', language: 'en' });
+    expect(listed.history.at(-1)?.content).toContain('1. first waiting\n  2. second waiting');
+    const cleared = reducer(listed, { type: 'QUEUE_CLEAR', language: 'en' });
+    expect(cleared.queue).toEqual([]);
+    expect(cleared.activeTurn).toBe(state.activeTurn);
+    expect(userMessages(cleared)).toEqual(['running']);
+  });
+
+  it('clears unsent work during plan handoff without finishing the implementation turn', () => {
+    const state = submit(submit(baseState(), 'plan request'), 'queued');
+    const handoff = reducer(state, { type: 'TURN_EVENT', turnId: state.activeTurn!, event: { type: 'PLAN_CONTEXT_CLEARED' } });
+    expect(handoff.queue).toEqual([]);
+    expect(handoff.history).toEqual([]);
+    expect(handoff.activeTurn).toBe(state.activeTurn);
+  });
+
+  it('keeps explicit goal commands from overtaking an active or ready queued turn', () => {
+    const active = submit(submit(baseState({ goal: { text: 'old', status: 'paused' } }), 'one'), 'two');
+    const ready = finish(active, 'completed');
+    for (const state of [active, ready]) {
+      expect(reducer(state, { type: 'GOAL_RESUME' }).goal?.status).toBe('paused');
+      expect(reducer(state, { type: 'GOAL_SET', text: 'new' }).goal?.text).toBe('old');
+    }
   });
 });

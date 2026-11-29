@@ -3,7 +3,7 @@
  */
 import { Box, Static } from 'ink';
 import { useReducer, useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AppContext, securityMenuLength, type KeysPanelState } from './context.js';
+import { AppContext, isManagementPanelOpen, securityMenuLength, type KeysPanelState } from './context.js';
 import type {
   AppState, AppAction, AppContextType,
   HistoryItem,
@@ -11,12 +11,12 @@ import type {
 } from './context.js';
 import { mcpMenuFor } from './context.js';
 import { SLASH_COMMANDS } from './slash-commands.js';
-import type { ShenlanConfig, Session } from '@shenlan/core';
-import { appendToJsonl, syncSessionMessages, estimateCost, formatCost, debugLog, setBackgroundListener, messageTextOf } from '@shenlan/core';
+import type { Message, ShenlanConfig, Session } from '@shenlan/core';
+import { appendToJsonl, syncSessionMessages, estimateCost, formatCost, debugLog, setBackgroundListener, messageTextOf, clearTodos, clearPlan, clearBackgroundTasks } from '@shenlan/core';
 import { DynamicRegion } from './components/DynamicRegion.js';
 import { InputBox } from './components/InputBox.js';
-import { useAgentLoop } from './hooks/useAgentLoop.js';
-import { resolveConfirmResult } from './hooks/useAgentLoop.js';
+import { invalidateActiveLoop, resolveConfirmResult, useAgentLoop } from './hooks/useAgentLoop.js';
+import { compactContext, resetCompressionState, resetStop, clearSessionApprovals } from './repl.js';
 import { getMode, setMode, cycleMode } from './mode.js';
 import { buildFrozenItems } from './frozen-items.js';
 import { splitStreaming } from './streaming.js';
@@ -27,6 +27,12 @@ import { initialModelSelection } from './commands/model.js';
 import { buildKeyProviders } from './keys.js';
 import { formatShellOutputChange } from './shell-summary.js';
 import { shellActivities, shellActivityLines } from './shell-activity.js';
+import { formatTokens } from './render.js';
+import { QUEUE_UI } from './i18n.js';
+import { isCurrentTaskRelevanceRequest, persistIsolatedSession, shouldCheckTaskRelevance } from './task-isolation.js';
+import { classifyTaskRelevance } from './task-relevance.js';
+import { getEffectiveModel, resetSessionSticky } from './router.js';
+import { langOf } from './i18n.js';
 
 let systemMessageSequence = 0;
 
@@ -72,10 +78,29 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     model,
     sessionId: session.id,
     submitSeq: 0,
+    activeTurn: null,
+    turnStopping: false,
+    queue: [],
+    queuePaused: false,
+    compactRequest: null,
+    exitRequested: false,
     staticEpoch: 0,
   };
 
   const [state, dispatch] = useReducer(reducer, initialState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const activeSessionRef = useRef(session);
+  const preflightSeqRef = useRef(0);
+  const preflightRef = useRef<{
+    id: number;
+    input: string;
+    sessionId: string;
+    messages: AppState['messages'];
+    controller: AbortController;
+    onSubmitted?: () => void;
+    isolating: boolean;
+  } | null>(null);
 
   // 后台任务事件 → UI 状态：注册表 listener 只装一次（/clear 清注册表不动 listener）
   useEffect(() => {
@@ -136,15 +161,22 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
   }
   lastPhaseRef.current = state.phase;
 
-  // Agent loop hook
-  useAgentLoop({ state, dispatch, config, model });
-
   // Wrap dispatch to handle mode actions + keep module state in sync
   // Stable reference via useCallback + ref to avoid re-rendering all children on every token
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
+  const messagesRef = useRef(state.messages);
+  messagesRef.current = state.messages;
+  const goalClearContexts = useRef(new WeakSet<Message[]>());
+  const compactAbort = useRef<AbortController | null>(null);
 
   const wrappedDispatch = useCallback((action: AppAction) => {
+    if (action.type === 'CLEAR_CONTEXT' || action.type === 'CLEAR_SESSION') {
+      const pending = preflightRef.current;
+      preflightRef.current = null;
+      preflightSeqRef.current++;
+      pending?.controller.abort();
+    }
     if (action.type === 'CYCLE_MODE') {
       cycleMode();
       setCurrentMode(getMode());
@@ -155,7 +187,15 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
       setCurrentMode(action.mode);
       return;
     }
+    if (action.type === 'GOAL_CLEAR') goalClearContexts.current.add(messagesRef.current);
+    if (action.type === 'CLEAR_CONTEXT' || action.type === 'CLEAR_SESSION') {
+      invalidateActiveLoop();
+      compactAbort.current?.abort();
+    }
     dispatchRef.current(action);
+    if (action.type === 'CONFIRM_RESULT' && action.result !== 'feedback') {
+      resolveConfirmResult(action.result);
+    }
   }, []);
 
   // Expose dispatch for non-React paths (SIGCONT resume message, etc.)
@@ -163,10 +203,11 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     (globalThis as any).__shenlanDispatch = wrappedDispatch;
   }, [wrappedDispatch]);
 
-  // Sync messages to global for session saving on exit
+  // The signal handler uses the last committed state.
   useEffect(() => {
     (globalThis as any).__shenlanMessages = state.messages;
-  }, [state.messages]);
+    (globalThis as any).__shenlanPendingCount = state.queue.length;
+  }, [state.messages, state.queue.length]);
 
   // 实时落盘：按 state.messages.length 增量调用 appendToJsonl（ref 记已追加条数去重）。
   // 长度回退（/clear、上下文压缩、tool_calls 配对修复）说明内存内容已被替换/清空，
@@ -174,36 +215,229 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
   // 注意：runAgentLoop 原地 push/替换 messages（引用不变），effect 无依赖数组，
   // 每次渲染后都对比长度，能捕获原地变更；退出路径另有 syncSessionMessages 兜底。
   const appendedCountRef = useRef(0);
+  const persistedEpoch = useRef(state.staticEpoch);
+  const checkpoint = (messages: Message[]) => {
+    if (goalClearContexts.current.has(messages)) {
+      for (const [index, message] of messages.entries()) {
+        if (message.role === 'system') {
+          messages[index] = { ...message, content: stripGoalBlock(messageTextOf(message)) };
+        }
+      }
+      goalClearContexts.current.delete(messages);
+    }
+    syncSessionMessages(activeSessionRef.current.id, messages);
+    appendedCountRef.current = messages.length;
+  };
   useEffect(() => {
     const msgs = state.messages;
-    if (msgs.length < appendedCountRef.current) {
-      syncSessionMessages(session.id, msgs);
-      appendedCountRef.current = msgs.length;
+    const activeSession = activeSessionRef.current;
+    if (state.sessionId !== activeSession.id) return;
+    const idleGoalClear = state.activeTurn === null && !state.compactRequest && goalClearContexts.current.has(msgs);
+    if (idleGoalClear || state.staticEpoch !== persistedEpoch.current || msgs.length < appendedCountRef.current) {
+      checkpoint(msgs);
+      persistedEpoch.current = state.staticEpoch;
       return;
     }
     while (appendedCountRef.current < msgs.length) {
-      appendToJsonl(session, msgs[appendedCountRef.current]);
+      appendToJsonl(activeSession, msgs[appendedCountRef.current]);
       appendedCountRef.current++;
     }
   });
 
+  const request = state.compactRequest;
+  const cancelTaskIsolation = useCallback(() => {
+    const pending = preflightRef.current;
+    if (!pending) return;
+    preflightRef.current = null;
+    preflightSeqRef.current++;
+    pending.controller.abort();
+    dispatch({ type: 'TASK_ISOLATION_DISMISS' });
+  }, []);
+
+  const resolveTaskIsolation = useCallback((choice: 'keep' | 'isolate' | 'cancel') => {
+    const pending = preflightRef.current;
+    if (!pending || pending.isolating) return;
+    if (choice === 'cancel') {
+      cancelTaskIsolation();
+      return;
+    }
+    const current = stateRef.current;
+    if (!isCurrentTaskRelevanceRequest(pending, pending, current.sessionId, current.messages)) {
+      cancelTaskIsolation();
+      return;
+    }
+    if (choice === 'keep') {
+      preflightRef.current = null;
+      preflightSeqRef.current++;
+      dispatch({ type: 'TASK_ISOLATION_DISMISS' });
+      dispatch({ type: 'SUBMIT_INPUT', input: pending.input });
+      pending.onSubmitted?.();
+      return;
+    }
+
+    pending.isolating = true;
+    try {
+      const previousSession = activeSessionRef.current;
+      const freshSession = persistIsolatedSession(
+        previousSession,
+        current.messages,
+        pending.input.slice(0, 80),
+        previousSession.projectPath || process.cwd(),
+      );
+
+      preflightRef.current = null;
+      preflightSeqRef.current++;
+      activeSessionRef.current = freshSession;
+      appendedCountRef.current = 0;
+      (globalThis as any).__shenlanSession = freshSession;
+      (globalThis as any).__shenlanMessages = freshSession.messages;
+      (globalThis as any).__shenlanAgentMessages = freshSession.messages;
+      resetStop();
+      resetCompressionState();
+      resetSessionSticky();
+      clearSessionApprovals();
+      clearTodos();
+      clearPlan();
+      clearBackgroundTasks();
+      dispatch({
+        type: 'TASK_ISOLATION_SWITCH',
+        sessionId: freshSession.id,
+        notice: `Previous task saved. Resume with:\nshenlan --resume ${previousSession.id}`,
+      });
+      dispatch({ type: 'SUBMIT_INPUT', input: pending.input });
+      pending.onSubmitted?.();
+    } catch {
+      preflightRef.current = null;
+      preflightSeqRef.current++;
+      dispatch({
+        type: 'TASK_ISOLATION_DISMISS',
+        notice: langOf(config.language) === 'zh-CN'
+          ? '保存会话失败；原任务和输入均已保留，没有提交新任务。'
+          : 'Could not save the session. The current context and input are preserved; the new task was not submitted.',
+      });
+    }
+  }, [cancelTaskIsolation, config.language]);
+
+  const submitUserInput = useCallback((input: string, onSubmitted?: () => void) => {
+    const current = stateRef.current;
+    if (preflightRef.current) return;
+    if (current.queue.length > 0 || current.activeTurn !== null || current.compactRequest !== null
+      || !shouldCheckTaskRelevance(current, config.context?.taskIsolation?.enabled !== false, input)) {
+      dispatch({ type: 'SUBMIT_INPUT', input });
+      onSubmitted?.();
+      return;
+    }
+
+    const request = {
+      id: ++preflightSeqRef.current,
+      input,
+      sessionId: current.sessionId,
+      messages: current.messages,
+      controller: new AbortController(),
+      onSubmitted,
+      isolating: false,
+    };
+    preflightRef.current = request;
+    dispatch({ type: 'TASK_ISOLATION_CHECKING' });
+    void classifyTaskRelevance(config, current.model || getEffectiveModel(), current.messages, input, request.controller.signal)
+      .then(verdict => {
+        const pending = preflightRef.current;
+        const latest = stateRef.current;
+        if (!isCurrentTaskRelevanceRequest(pending, request, latest.sessionId, latest.messages)) {
+          if (pending === request) cancelTaskIsolation();
+          return;
+        }
+        if (verdict !== 'unrelated') {
+          preflightRef.current = null;
+          preflightSeqRef.current++;
+          dispatch({ type: 'TASK_ISOLATION_DISMISS' });
+          dispatch({ type: 'SUBMIT_INPUT', input: request.input });
+          request.onSubmitted?.();
+          return;
+        }
+        const zh = langOf(config.language) === 'zh-CN';
+        const previousId = activeSessionRef.current.id;
+        dispatch({
+          type: 'TASK_ISOLATION_PROMPT',
+          prompt: {
+            kind: 'external',
+            taskIsolation: true,
+            language: zh ? 'zh-CN' : 'en',
+            title: zh ? '检测到新任务可能与当前会话无关' : 'This may be a new, unrelated task',
+            detail: [
+              zh ? '保留当前上下文是默认选项。' : 'Keeping the current context is the default.',
+              zh ? '恢复当前任务：' : 'Resume the current task with:',
+              `shenlan --resume ${previousId}`,
+            ],
+            toolName: 'task-isolation',
+            description: 'Choose whether to keep this session context or start a fresh one.',
+            options: [
+              { label: zh ? '保留当前上下文并继续' : 'Keep current context and continue', key: '1', value: 'keep' },
+              { label: zh ? '保存当前任务并开启新上下文' : 'Save current task and start fresh', key: '2', value: 'isolate' },
+            ],
+            selected: 0,
+            feedbackMode: false,
+            feedbackText: '',
+            footerHint: zh ? '↑/↓ 选择 · Enter 确认 · Esc 保留当前上下文 · Ctrl+C 取消提交' : '↑/↓ select · Enter confirm · Esc keep current · Ctrl+C cancel submission',
+          },
+        });
+      });
+  }, [cancelTaskIsolation, config]);
+
+  useEffect(() => () => {
+    preflightSeqRef.current++;
+    preflightRef.current?.controller.abort();
+    preflightRef.current = null;
+  }, []);
+
   // Intercept CONFIRM_RESULT to resolve the confirm promise
   const prevPhaseRef = useRef(state.phase);
   useEffect(() => {
-    if (prevPhaseRef.current === 'confirming' && state.phase !== 'confirming') {
-      // Confirm was resolved — already handled in reducer
-    }
-    prevPhaseRef.current = state.phase;
-  }, [state.phase]);
+    if (!request) return;
+    const controller = new AbortController();
+    compactAbort.current = controller;
+    const finish = (content: string) => {
+      if (!controller.signal.aborted) dispatch({ type: 'COMPACT_FINISHED', request, content });
+    };
+    compactContext(config, state.messages, request.focus, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (result.method === 'none') {
+        finish('  无需压缩（无可压缩中间段，消息太少）');
+        return;
+      }
+      checkpoint(state.messages);
+      finish(`  上下文已压缩（${result.method === 'llm' ? 'LLM 摘要' : '规则摘要'}，释放 ~${formatTokens(result.savedTokens)} tokens），/context 查看`);
+    }).catch(error => finish(`  压缩失败: ${(error as Error).message}`));
+    return () => {
+      compactAbort.current = null;
+      controller.abort();
+    };
+  }, [request]);
+
+  const projectPath = session.projectPath ?? process.cwd();
+  useAgentLoop({ state, dispatch, config, checkpoint, projectPath });
+
+  const queueReady = canStartQueuedTurn(state);
+  useEffect(() => {
+    if (queueReady) dispatch({ type: 'START_QUEUED' });
+  }, [queueReady]);
+
+  useEffect(() => {
+    if (state.exitRequested) (globalThis as any).__shenlanExit?.();
+  }, [state.exitRequested]);
 
   const ctx: AppContextType = {
     config,
+    projectPath,
     mode: currentMode,
     model: state.model,
     termWidth: term.width,
     termHeight: term.height,
     state,
     dispatch: wrappedDispatch,
+    submitUserInput,
+    resolveTaskIsolation,
+    cancelTaskIsolation,
   };
 
   // 静态项：logo 头部 + 已完成消息 + 流式整行（append-only，<Static> 增量写入）
@@ -229,50 +463,133 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
 
 export function reducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
+    case 'TURN_EVENT':
+      return state.activeTurn === action.turnId ? reducer(state, action.event) : state;
+
+    case 'TASK_ISOLATION_CHECKING': {
+      return { ...state, taskIsolationChecking: true, error: null, notice: null };
+    }
+
+    case 'TASK_ISOLATION_PROMPT': {
+      return { ...state, phase: 'confirming', taskIsolationChecking: false, confirmPrompt: action.prompt };
+    }
+
+    case 'TASK_ISOLATION_DISMISS': {
+      return { ...state, phase: 'idle', taskIsolationChecking: false, confirmPrompt: null, notice: action.notice ?? null };
+    }
+
+    case 'TASK_ISOLATION_SWITCH': {
+      return {
+        ...state,
+        messages: [],
+        sessionId: action.sessionId,
+        phase: 'idle',
+        taskIsolationChecking: false,
+        confirmPrompt: null,
+        queue: [],
+        queuePaused: false,
+        todos: [],
+        plan: [],
+        goal: null,
+        slashSuggestions: null,
+        streamingTail: '',
+        streamFenceOpen: false,
+        pendingBlock: null,
+        toolStatuses: [],
+        bgTasks: [],
+        error: null,
+        notice: null,
+        history: [...state.history, {
+          key: `system-${Date.now()}-task-isolation`,
+          role: 'system',
+          content: action.notice,
+          ts: Date.now(),
+        }],
+      };
+    }
+
     case 'SUBMIT_INPUT': {
+      if (state.exitRequested || !action.input.trim()) return state;
       const newHistory = [...state.inputHistory];
       if (newHistory.length === 0 || newHistory[newHistory.length - 1] !== action.input) {
         newHistory.push(action.input);
         if (newHistory.length > 100) newHistory.shift();
       }
-      // 新消息打断：先把未完成的表格/公式块冻结，再开新轮
-      const flushed = flushStreamState(state);
-      const userMsg: HistoryItem = {
-        key: `user-${Date.now()}`,
-        role: 'user',
-        content: action.input,
-        ts: Date.now(),
-      };
-      return {
+      const submitted = {
         ...state,
-        ...flushed,
         inputHistory: newHistory,
         inputValue: '',
         slashSuggestions: null,
-        history: [...flushed.history, userMsg],
-        messages: [...state.messages, { role: 'user', content: action.input }],
-        phase: 'thinking',
-        toolStatuses: [],
-        bgTasks: [],
-        error: null,
+        taskIsolationChecking: false,
         notice: null,
-        submitSeq: state.submitSeq + 1,
+      };
+      return canStartExplicitTurn(state)
+        ? startTurn(submitted, action.input)
+        : { ...submitted, queue: [...state.queue, action.input] };
+    }
+
+    case 'START_QUEUED': {
+      if (!canStartQueuedTurn(state)) return state;
+      const [input, ...queue] = state.queue;
+      return startTurn({ ...state, queue }, input);
+    }
+
+    case 'QUEUE_SHOW': {
+      const ui = QUEUE_UI[action.language];
+      if (state.queue.length === 0) return addSystemMessage(state, ui.empty);
+      const items = state.queue.map((input, index) => `  ${index + 1}. ${input.replaceAll('\n', '\n     ')}`);
+      return addSystemMessage(state, [ui.status(state.queue.length, state.queuePaused), ...items].join('\n'));
+    }
+
+    case 'QUEUE_RESUME': {
+      const ui = QUEUE_UI[action.language];
+      if (state.queue.length === 0) return addSystemMessage(state, ui.empty);
+      if (!canStartTurn(state)) return addSystemMessage(state, ui.wait);
+      return { ...state, queuePaused: false };
+    }
+
+    case 'QUEUE_CLEAR':
+      return addSystemMessage({ ...state, queue: [], queuePaused: false }, QUEUE_UI[action.language].cleared);
+
+    case 'STOP_TURN':
+      return {
+        ...state,
+        turnStopping: state.activeTurn !== null,
+        queuePaused: state.activeTurn !== null || state.queue.length > 0,
+        goal: pauseActiveGoal(state.goal),
+      };
+
+    case 'COMPACT_START':
+      if (!canStartTurn(state)) return addSystemMessage(state, '  Agent 运行中，任务结束后再压缩');
+      return addSystemMessage({ ...state, compactRequest: { focus: action.focus } }, '  ⬡ working...');
+
+    case 'COMPACT_FINISHED':
+      if (state.compactRequest !== action.request) return state;
+      return addSystemMessage({ ...state, compactRequest: null }, action.content);
+
+    case 'EXIT_APP':
+      return { ...state, exitRequested: true };
+
+    case 'PLAN_CONTEXT_CLEARED': {
+      return {
+        ...state,
+        history: [],
+        inputHistory: [],
+        todos: [],
+        plan: [],
+        toolStatuses: [],
+        queue: [],
+        queuePaused: false,
+        streamingTail: '',
+        streamFenceOpen: false,
+        pendingBlock: null,
+        goal: null,
+        staticEpoch: state.staticEpoch + 1,
       };
     }
 
-    case 'ADD_SYSTEM_MSG': {
-      return {
-        ...state,
-        history: [...state.history, {
-          // Parallel sub-agent callbacks can arrive within one millisecond.
-          // Static item keys must remain unique or React may drop/reuse rows.
-          key: `system-${Date.now()}-${++systemMessageSequence}`,
-          role: 'system' as const,
-          content: action.content,
-          ts: Date.now(),
-        }],
-      };
-    }
+    case 'ADD_SYSTEM_MSG':
+      return addSystemMessage(state, action.content);
 
     case 'THINKING_START': {
       // 新一轮 LLM 请求开始：遗留的未完成 tail/块冻结为静态行，
@@ -428,6 +745,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'CONFIRM_PROMPT': {
       return {
         ...state,
+        ...flushStreamState(state),
         phase: 'confirming',
         confirmPrompt: action.prompt,
       };
@@ -441,7 +759,6 @@ export function reducer(state: AppState, action: AppAction): AppState {
           confirmPrompt: { ...state.confirmPrompt, feedbackMode: true, feedbackText: '' },
         };
       }
-      resolveConfirmResult(action.result);
       // 确认结束：未完成 tail 与未闭合块统一落为静态项
       const flushed = flushStreamState(state);
       return {
@@ -463,6 +780,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'CLEAR_CONTEXT': {
       return {
         ...state,
+        taskIsolationChecking: false,
+        confirmPrompt: null,
         messages: [],
         history: [],
         inputHistory: [],
@@ -484,16 +803,21 @@ export function reducer(state: AppState, action: AppAction): AppState {
         notice: null,
       };
     }
-
     case 'CLEAR_SESSION': {
       // /clear 单动作：清会话 + Static 重挂载 + 确认提示一次完成，
       // 只触发一次渲染，与 resetViewportToTop 的同步视图重置配合，
       // 保证新会话 logo 画在窗口顶部、输入框紧随其下
       return {
         ...state,
+        taskIsolationChecking: false,
+        confirmPrompt: null,
         messages: [],
         history: [],
         inputHistory: [],
+        inputValue: '',
+        streamingTail: '',
+        streamFenceOpen: false,
+        pendingBlock: null,
         todos: [],
         plan: [],
         error: null,
@@ -509,8 +833,13 @@ export function reducer(state: AppState, action: AppAction): AppState {
         onboarding: null,
         goal: null,
         slashSuggestions: null,
+        activeTurn: null,
+        turnStopping: false,
+        queue: [],
+        queuePaused: false,
+        compactRequest: null,
         staticEpoch: state.staticEpoch + 1,
-        notice: 'Context cleared — 新会话，输入继续',
+        notice: action.type === 'CLEAR_SESSION' ? 'Context cleared — 新会话，输入继续' : null,
       };
     }
 
@@ -536,6 +865,16 @@ export function reducer(state: AppState, action: AppAction): AppState {
         ...state,
         confirmPrompt: { ...state.confirmPrompt, selected: newSel },
       };
+    }
+
+    case 'CONFIRM_SCOPE': {
+      if (!state.confirmPrompt?.shellScope) return state;
+      return { ...state, confirmPrompt: { ...state.confirmPrompt, scopeSelection: action.selection } };
+    }
+
+    case 'CONFIRM_DETAIL_OFFSET': {
+      if (!state.confirmPrompt) return state;
+      return { ...state, confirmPrompt: { ...state.confirmPrompt, detailOffset: action.offset } };
     }
 
     case 'MCP_PANEL_OPEN': {
@@ -1004,7 +1343,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'GOAL_SET': {
-      return { ...state, goal: { text: action.text, status: 'active' } };
+      if (!canStartExplicitTurn(state)) return addSystemMessage(state, '  当前任务或队列运行中，请等待后再设置目标');
+      return reducer({ ...state, goal: { text: action.text, status: 'active' } }, { type: 'SUBMIT_INPUT', input: action.text });
     }
 
     case 'GOAL_PAUSE': {
@@ -1013,37 +1353,14 @@ export function reducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'GOAL_RESUME': {
+      if (!canStartExplicitTurn(state)) return addSystemMessage(state, '  当前任务或队列运行中，请等待后再恢复目标');
       if (!state.goal) return state;
       const goal = { ...state.goal, status: 'active' as const };
-      const text = `继续执行目标：${goal.text}`;
-      const userMsg: HistoryItem = {
-        key: `user-${Date.now()}`,
-        role: 'user',
-        content: text,
-        ts: Date.now(),
-      };
-      return {
-        ...state,
-        goal,
-        history: [...state.history, userMsg],
-        messages: [...state.messages, { role: 'user', content: text }],
-        phase: 'thinking',
-        toolStatuses: [],
-        bgTasks: [],
-        error: null,
-        notice: null,
-        submitSeq: state.submitSeq + 1,
-      };
+      return startTurn({ ...state, goal }, `继续执行目标：${goal.text}`);
     }
 
     case 'GOAL_CLEAR': {
-      return {
-        ...state,
-        goal: null,
-        messages: state.messages.map((m) =>
-          m.role === 'system' ? { ...m, content: stripGoalBlock(messageTextOf(m)) } : m,
-        ),
-      };
+      return { ...state, goal: null };
     }
 
     case 'GOAL_COMPLETE': {
@@ -1051,38 +1368,26 @@ export function reducer(state: AppState, action: AppAction): AppState {
       return { ...state, goal: { ...state.goal, status: 'completed' } };
     }
 
-    case 'COMPLETE': {
+    case 'TURN_FINISHED': {
+      if (state.activeTurn !== action.turnId) return state;
       // 完成：未闭合块与未完成 tail 统一落盘（已冻结的行不重复）
       const flushed = flushStreamState(state);
-      // Sync messages from agent loop (has tool responses added by runAgentLoop)
-      const synced = (globalThis as any).__shenlanAgentMessages || state.messages;
       // 任务结束清理本次任务的 todo/plan（plan 模式保留：计划是跨轮产物）
       const clearTransient = getMode() !== 'plan';
 
+      const stopped = state.turnStopping || action.outcome !== 'completed';
       return {
         ...state,
         ...flushed,
         phase: 'idle',
-        toolStatuses: [],
-        bgTasks: [],
+        activeTurn: null,
+        turnStopping: false,
+        confirmPrompt: null,
+        error: action.error ?? null,
+        queuePaused: state.queue.length > 0 && (state.queuePaused || stopped),
+        goal: stopped ? pauseActiveGoal(state.goal) : state.goal,
         todos: clearTransient ? [] : state.todos,
         plan: clearTransient ? [] : state.plan,
-        messages: synced,
-        history: flushed.history,
-      };
-    }
-
-    case 'ERROR': {
-      const flushed = flushStreamState(state);
-      const clearTransient = getMode() !== 'plan';
-      return {
-        ...state,
-        ...flushed,
-        phase: 'idle',
-        error: action.error,
-        todos: clearTransient ? [] : state.todos,
-        plan: clearTransient ? [] : state.plan,
-        history: flushed.history,
         toolStatuses: [],
         bgTasks: [],
       };
@@ -1130,6 +1435,55 @@ export function reducer(state: AppState, action: AppAction): AppState {
     default:
       return state;
   }
+}
+
+function canStartTurn(state: AppState): boolean {
+  return !state.exitRequested && state.activeTurn === null && state.phase === 'idle'
+    && !state.compactRequest && !isManagementPanelOpen(state);
+}
+
+function canStartQueuedTurn(state: AppState): boolean {
+  return state.queue.length > 0 && !state.queuePaused && canStartTurn(state);
+}
+
+function canStartExplicitTurn(state: AppState): boolean {
+  return canStartTurn(state) && (state.queuePaused || state.queue.length === 0);
+}
+
+function pauseActiveGoal(goal: AppState['goal']): AppState['goal'] {
+  return goal?.status === 'active' ? { ...goal, status: 'paused' } : goal;
+}
+
+function startTurn(state: AppState, input: string): AppState {
+  const flushed = flushStreamState(state);
+  const turnId = state.submitSeq + 1;
+  const submittedAt = Date.now();
+  return {
+    ...state,
+    ...flushed,
+    history: [...flushed.history, { key: `user-turn-${turnId}`, role: 'user', content: input, ts: submittedAt }],
+    messages: [...state.messages, { role: 'user', content: input, submittedAt }],
+    phase: 'thinking',
+    toolStatuses: [],
+    bgTasks: [],
+    error: null,
+    notice: null,
+    submitSeq: turnId,
+    activeTurn: turnId,
+    turnStopping: false,
+  };
+}
+
+function addSystemMessage(state: AppState, content: string): AppState {
+  return {
+    ...state,
+    history: [...state.history, {
+      key: `system-${Date.now()}-${++systemMessageSequence}`,
+      role: 'system',
+      content,
+      ts: Date.now(),
+    }],
+  };
 }
 
 /**
@@ -1275,6 +1629,7 @@ export function messagesToHistory(msgs: Array<import('@shenlan/core').Message>):
       key: `${message.role}-${index}`,
       role: message.role as HistoryItem['role'],
       content,
+      ...(message.submittedAt !== undefined ? { ts: message.submittedAt } : {}),
     });
   }
   return history;

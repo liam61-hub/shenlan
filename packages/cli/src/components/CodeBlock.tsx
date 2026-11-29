@@ -38,11 +38,9 @@ export function CodeBlock({ language, code }: CodeBlockProps) {
   const lines = plain.split('\n');
 
   return (
-    <Box flexDirection="column" marginY={1}>
+    <Box flexDirection="column">
       {language ? <Text dimColor>{language}</Text> : null}
-      {lines.map((line, i) => (
-        <Text key={i} dimColor>{line}</Text>
-      ))}
+      {lines.map((line, i) => line ? <Text key={i} dimColor>{line}</Text> : <Box key={i} height={1} />)}
     </Box>
   );
 }

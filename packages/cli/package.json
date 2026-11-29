@@ -1,6 +1,6 @@
 {
   "name": "@shenlan/cli",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "OpenAI-compatible terminal agent CLI powered by shenlan core.",
   "homepage": "https://github.com/liam61-hub/shenlan#readme",
@@ -38,7 +38,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@shenlan/core": "0.5.0",
+    "@shenlan/core": "0.5.1",
     "chalk": "^5.4.1",
     "ink": "^7.1.0",
     "react": "^19.2.0",

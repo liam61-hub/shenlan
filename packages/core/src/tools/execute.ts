@@ -4,6 +4,9 @@ import { decidePermission, type PermissionDecision } from '../permission.js';
 import { executeToolWithTimeout } from './timeout.js';
 import { getTool } from './index.js';
 import { validateToolArguments } from './schema-validation.js';
+import { executeShell } from './shell.js';
+import type { ReadOnlyShellCommand } from './read-only-shell.js';
+import { verifyShellCommand, type PreparedShellCommand } from './direct-shell.js';
 
 export interface ToolApprovalRequest {
   toolName: string;
@@ -18,6 +21,11 @@ export interface ToolExecutionOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   approve?: (request: ToolApprovalRequest) => Promise<boolean>;
+  readOnlyShell?: ReadOnlyShellCommand;
+  shellApproval?:
+    | { source: 'manual'; command?: PreparedShellCommand; grantId?: string }
+    | { source: 'session'; command?: PreparedShellCommand }
+    | { source: 'saved'; command: PreparedShellCommand; grantId: string };
   additionalDecision?: (toolName: string, args: Record<string, unknown>) => PermissionDecision | Promise<PermissionDecision>;
 }
 
@@ -87,12 +95,25 @@ export async function executeToolCall(
     return finishWithoutExecution(toolName, validArgs, options, 'cancelled', 'Tool execution cancelled', 'cancelled', 'blocked');
   }
 
-  if (!writeAudit(toolName, validArgs, rule, 'allowed', cwd, options.auditEnabled ?? true)) {
+  const readOnly = toolName === 'shell' ? options.readOnlyShell : undefined;
+  const shellApproval = toolName === 'shell' ? options.shellApproval : undefined;
+  const grantId = shellApproval && 'grantId' in shellApproval ? shellApproval.grantId : undefined;
+  if (readOnly) rule = 'shell-read-only';
+  else if (shellApproval) rule = 'shell-' + shellApproval.source;
+  if (shellApproval?.command && !verifyShellCommand(shellApproval.command, validArgs, cwd)) {
+    writeAudit(toolName, validArgs, rule, 'blocked', cwd, options.auditEnabled ?? true, grantId);
+    return { status: 'blocked', content: 'The approved executable or working directory changed. Request a new confirmation.', isError: true };
+  }
+  if (!writeAudit(toolName, validArgs, rule, 'allowed', cwd, options.auditEnabled ?? true, grantId)) {
     return { status: 'blocked', content: 'Tool blocked because the audit record could not be written', isError: true };
   }
 
   try {
-    const result = await executeToolWithTimeout(tool, validArgs, {
+    const executable = readOnly || shellApproval?.command
+      ? { ...tool, execute: (params: Record<string, unknown>, signal?: AbortSignal) =>
+        executeShell(params, signal, { readOnly, approved: shellApproval?.command, workspace: cwd }) }
+      : tool;
+    const result = await executeToolWithTimeout(executable, validArgs, {
       signal: options.signal,
       timeoutMs: options.timeoutMs,
     });
@@ -136,12 +157,13 @@ function writeAudit(
   result: 'allowed' | 'denied' | 'blocked',
   cwd: string,
   enabled: boolean,
+  grantId?: string,
 ): boolean {
   try {
     const argumentCount = args !== null && typeof args === 'object' && !Array.isArray(args)
       ? Object.keys(args).length
       : 0;
-    recordAuditEvent({ tool: toolName, args: { argumentCount }, rule, result }, cwd, enabled);
+    recordAuditEvent({ tool: toolName, args: grantId ? {} : { argumentCount }, rule, result, grantId }, cwd, enabled);
     return true;
   } catch {
     return false;

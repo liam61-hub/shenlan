@@ -116,6 +116,11 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
     },
     default: 3,
   },
+  'context.taskIsolation.enabled': {
+    type: 'boolean',
+    description: { en: 'Check whether new input starts an independent task (default enabled)', zh: '检查新输入是否开始独立任务（默认开启）' },
+    default: true,
+  },
   'context.autoCompactTokenLimit': {
     type: 'number',
     description: {
@@ -238,8 +243,8 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
   'planMode.readonlyCommands': {
     type: 'string',
     description: {
-      en: 'Plan-mode read-only shell command allowlist (array; edit config file)',
-      zh: 'plan 态 shell 只读命令白名单（数组，编辑配置文件）',
+      en: 'Additional interactive Shell commands subject to read-only validation (array; edit config file)',
+      zh: '交互模式的额外 Shell 命令，仍须通过只读校验（数组，编辑配置文件）',
     },
   },
   'pitfallMemory.injectTopN': {

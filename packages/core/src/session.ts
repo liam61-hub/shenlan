@@ -49,6 +49,8 @@ function isMessage(value: unknown): value is Message {
     if (!Array.isArray(value.content) || !value.content.every(isContentPart)) return false;
   }
   if (value.name !== undefined && typeof value.name !== 'string') return false;
+  if (value.submittedAt !== undefined && (value.role !== 'user' || typeof value.submittedAt !== 'number'
+    || !Number.isSafeInteger(value.submittedAt) || value.submittedAt < 0 || value.submittedAt > 8.64e15)) return false;
   if (value.tool_calls !== undefined) {
     if (value.role !== 'assistant' || !Array.isArray(value.tool_calls) || !value.tool_calls.every(isToolCall)) return false;
   }

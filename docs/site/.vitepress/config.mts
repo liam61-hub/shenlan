@@ -23,6 +23,7 @@ export default defineConfig({
             { text: '核心能力', link: '/guide/features' },
             { text: '安全与本地数据', link: '/guide/security' },
             { text: '模型接入', link: '/guide/models' },
+            { text: 'Model compatibility', link: '/guide/model-compatibility' },
           ],
         },
       ],

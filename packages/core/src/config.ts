@@ -91,7 +91,7 @@ export interface ActionSafetyConfig {
 
 /** Plan Mode 配置（§10：只读边界） */
 export interface PlanModeConfig {
-  /** plan 态 shell 只读命令白名单（命令前缀匹配；未命中一律拒绝；env/printenv/密钥路径无条件 deny） */
+  /** Additional interactive read-only commands under the legacy Plan configuration key. */
   readonlyCommands: string[];
 }
 
@@ -121,6 +121,8 @@ export interface OnboardingConfig {
 
 /** 上下文管理配置 */
 export interface ContextConfig {
+  /** Enable conservative task relevance checks before interactive submission (default true). */
+  taskIsolation?: { enabled: boolean };
   /** 自动压缩触发阈值（token）；实际上限取 min(配置, 90% × 模型窗口) */
   autoCompactTokenLimit: number;
   /** 压缩时保留最近 N 轮完整消息（每轮 = 一次 LLM 响应，覆盖工具调用密集长任务） */
@@ -485,6 +487,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
     maxBackground: 3,
   },
   context: {
+    taskIsolation: { enabled: true },
     autoCompactTokenLimit: 200_000,
     keepRecentTurns: 20,
     toolOutputLimitChars: 8000,

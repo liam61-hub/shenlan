@@ -20,6 +20,8 @@ import { useContext, useMemo } from 'react';
 import { execSync } from 'node:child_process';
 import { AppContext } from '../context.js';
 import { modeLabel } from '../mode.js';
+import { capLine } from '../streaming.js';
+import { displayWidth } from '../markdown-utils.js';
 
 /** 品牌色：原来的村民青（cyan），与旧版村民头一致 */
 const LOGO_COLOR = 'cyan';
@@ -108,19 +110,30 @@ export function StatusBar({ version }: { version: string }) {
     mode === 'plan' ? 'yellow' : mode === 'bypassPermissions' ? 'red' : 'green';
   const modeShort = modeLabel(mode);
 
+  // Reserve the terminal's final column, including the logo and its gutter.
+  const rowWidth = Math.max(0, termWidth - 1);
+  const showLogo = rowWidth >= 13;
+  const infoWidth = Math.max(0, rowWidth - (showLogo ? 12 : 0));
+  const brand = capLine('SHENLAN', infoWidth);
+  const versionText = capLine(` v${version}`, infoWidth - displayWidth(brand));
+  const modelText = capLine(model, infoWidth);
+  const modeText = capLine(` · ${modeShort}`, infoWidth - displayWidth(modelText));
+  const branchText = branch
+    ? capLine(` · ${branch}`, infoWidth - displayWidth(modelText + modeText))
+    : '';
+
   // 3 行信息：品牌 / 状态（模型 · 模式 · 分支）/ 路径
   const infoLines: ReactNode[] = [
     <>
-      <Text bold>SHENLAN</Text>
-      <Text dimColor> v{version}</Text>
+      <Text bold>{brand}</Text>
+      <Text dimColor>{versionText}</Text>
     </>,
     <>
-      <Text>{model}</Text>
-      <Text dimColor> · </Text>
-      <Text color={modeColor}>{modeShort}</Text>
-      {branch ? <Text dimColor> · {branch}</Text> : null}
+      <Text>{modelText}</Text>
+      <Text color={modeColor}>{modeText}</Text>
+      <Text dimColor>{branchText}</Text>
     </>,
-    <Text dimColor>{cwd}</Text>,
+    <Text dimColor>{capLine(cwd, infoWidth)}</Text>,
   ];
 
   return (

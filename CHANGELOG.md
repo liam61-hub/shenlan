@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.1] — 2026-11-29
+
+- Queue interactive messages while a response is running, preview them immediately, and resume paused work in order.
+- Offer a fresh session for unrelated tasks and keep the previous session's full resume command visible in narrow terminals.
+- Save exact or prefix shell approvals per project. Read-only web requests run directly, while writes and POST requests retain their confirmation.
+- Localize the Skills and MCP panels, paginate the MCP list, and make streamed headings and list numbers readable on light terminals.
+- Keep active streaming responses open and end inactive streams after the idle timeout.
+- Restore clean source installs with Node.js 22 and verify the public lockfile in CI.
+
 ## [0.5.0] — 2026-11-01
 
 ### Added

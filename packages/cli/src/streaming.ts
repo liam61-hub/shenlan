@@ -35,3 +35,22 @@ export function capLine(text: string, maxWidth: number): string {
   }
   return out + '…';
 }
+
+export function wrapPlainLine(text: string, width: number): string[] {
+  if (text === '') return [''];
+  const lines: string[] = [];
+  let current = '';
+  let currentWidth = 0;
+  for (const char of text) {
+    const charWidth = displayWidth(char);
+    if (current && currentWidth + charWidth > width) {
+      lines.push(current);
+      current = '';
+      currentWidth = 0;
+    }
+    current += char;
+    currentWidth += charWidth;
+  }
+  if (current || lines.length === 0) lines.push(current);
+  return lines;
+}

@@ -8,6 +8,8 @@ import type { ModelConfig, ShenlanConfig } from './config.js';
 import { chatCompletionsUrl, resolveApiKey } from './config.js';
 import { debugLog } from './debug-logger.js';
 
+const STREAM_IDLE_TIMEOUT_MS = 300_000;
+
 /** 消息角色 */
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -33,6 +35,12 @@ export interface Message {
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
+  /** Local timestamp for a submitted user turn. */
+  submittedAt?: number;
+}
+
+function providerMessages(messages: Message[]): Omit<Message, 'submittedAt'>[] {
+  return messages.map(({ submittedAt: _localTime, ...message }) => message);
 }
 
 /**
@@ -86,6 +94,12 @@ export interface TokenUsage {
   reasoningChars?: number;
 }
 
+/** Terminal SSE metadata is available even when the provider omits token usage. */
+interface StreamCompletion {
+  finishReason?: string;
+  endedEarly?: boolean;
+}
+
 /** 流式回调 */
 export interface StreamCallbacks {
   /** 每个文本 token */
@@ -93,7 +107,7 @@ export interface StreamCallbacks {
   /** 收到工具调用片段时 */
   onToolCall?: (toolCall: ToolCall) => void;
   /** 流结束，返回完整的 assistant 消息 + 用量 */
-  onComplete: (message: Message, usage?: TokenUsage) => void;
+  onComplete: (message: Message, usage?: TokenUsage, completion?: StreamCompletion) => void;
   /** 错误 */
   onError: (error: Error) => void;
 }
@@ -114,10 +128,11 @@ export async function chat(
   config: ModelConfig,
   messages: Message[],
   tools?: FunctionDef[],
+  externalSignal?: AbortSignal,
 ): Promise<ChatResponse> {
   const body: Record<string, unknown> = {
     model: config.model,
-    messages,
+    messages: providerMessages(messages),
     [maxTokensFieldFor(config.model)]: config.maxTokens,
     stream: false,
   };
@@ -125,6 +140,7 @@ export async function chat(
     body.tools = tools.map((t) => ({ type: 'function', function: t }));
   }
 
+  const timeoutSignal = AbortSignal.timeout(120_000);
   const resp = await fetch(chatCompletionsUrl(config.baseUrl), {
     method: 'POST',
     headers: {
@@ -132,7 +148,7 @@ export async function chat(
       Authorization: `Bearer ${config.apiKey}`,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120_000),
+    signal: externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal,
   });
 
   if (!resp.ok) {
@@ -158,7 +174,7 @@ export async function chatStream(
 ): Promise<void> {
   const body: Record<string, unknown> = {
     model: config.model,
-    messages,
+    messages: providerMessages(messages),
     [maxTokensFieldFor(config.model)]: config.maxTokens,
     stream: true,
     // 让 OpenAI 兼容端点（DeepSeek / 百炼 compatible-mode 等）在流末尾回传 usage。
@@ -181,10 +197,16 @@ export async function chatStream(
     systemPromptChars: messageTextOf(messages.find(m => m.role === 'system') ?? { content: null }).length,
   });
 
-  const timeoutSignal = AbortSignal.timeout(300_000);
+  const idleController = new AbortController();
+  const idleError = new DOMException(
+    `Model stream idle timeout after ${STREAM_IDLE_TIMEOUT_MS / 1000} seconds without data.`,
+    'TimeoutError',
+  );
   const signal = externalSignal
-    ? AbortSignal.any([externalSignal, timeoutSignal])
-    : timeoutSignal;
+    ? AbortSignal.any([externalSignal, idleController.signal])
+    : idleController.signal;
+  const idleTimer = setTimeout(() => idleController.abort(idleError), STREAM_IDLE_TIMEOUT_MS).unref();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
   try {
     const resp = await fetch(chatCompletionsUrl(config.baseUrl), {
@@ -202,7 +224,7 @@ export async function chatStream(
       throw new Error(`API error ${resp.status}: ${text.slice(0, 500)}`);
     }
 
-    const reader = resp.body!.getReader();
+    reader = resp.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
 
@@ -223,6 +245,7 @@ export async function chatStream(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (value.byteLength > 0) idleTimer.refresh();
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -249,6 +272,7 @@ export async function chatStream(
             promptTokens > 0
               ? { promptTokens, completionTokens, finishReason, reasoningChars: accumulatedReasoning.length }
               : undefined,
+            { finishReason },
           );
           return;
         }
@@ -259,7 +283,9 @@ export async function chatStream(
           const delta = choice?.delta;
 
           // 记录结束原因：'stop' 正常收尾 / 'tool_calls' 调用工具 / 'length' 被 max_tokens 截断
-          if (choice?.finish_reason) finishReason = choice.finish_reason;
+          if (typeof choice?.finish_reason === 'string' && choice.finish_reason) {
+            finishReason = choice.finish_reason;
+          }
 
           // 积累文本
           if (delta?.content) {
@@ -337,9 +363,17 @@ export async function chatStream(
       promptTokens > 0
         ? { promptTokens, completionTokens, finishReason, reasoningChars: accumulatedReasoning.length }
         : undefined,
+      { finishReason, endedEarly: !finishReason },
     );
   } catch (err) {
-    callbacks.onError(err as Error);
+    callbacks.onError(signal.reason === idleError ? idleError : err as Error);
+  } finally {
+    clearTimeout(idleTimer);
+    if (reader) {
+      // Providers may send [DONE] before closing the response body.
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
 }
 

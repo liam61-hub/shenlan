@@ -17,7 +17,9 @@ import socketserver
 import threading
 import time
 
-PORT = 9901
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+
+PORT = 0  # Let the OS reserve an available local port.
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work9"
@@ -29,6 +31,8 @@ CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
+
+prepare_fixture(HOME, WORK)
 
 count = 0
 lock = threading.Lock()
@@ -73,13 +77,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(SCRATCH + "/confirm-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         with lock:
             count += 1
@@ -107,20 +113,17 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 server = Server(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ["HOME"] = HOME
-    os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-    os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-    os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-    os.environ["SHENLAN_API_KEY"] = "test-key"
-    os.chdir(WORK)
+    configure_child(HOME, WORK, PORT)
     node = shutil.which("node")
     os.execv(node, [node, CLI])
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -141,16 +144,11 @@ def drain(timeout):
 
 
 def wait_until(marker, timeout=10):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if marker in ansi_re.sub("", out.decode("utf-8", errors="replace")):
-            return True
-        if not drain(0.5):
-            return False
-    return marker in ansi_re.sub("", out.decode("utf-8", errors="replace"))
+    return wait_for(lambda: marker in clean_text(out), drain, timeout)
 
 
 def send(text):
+    drain(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.4)
     os.write(fd, b"\r")
@@ -192,37 +190,40 @@ drain(5.0)
 
 # 1) 弹窗 A：按 y
 send("写一个文件 a")
-check("popup A shown", wait_until("a.txt"))
+check("popup A shown", wait_until("要创建这个文件吗？") and wait_until("a.txt"))
 check("popup A controls shown", wait_until("Esc 说明原因 · Ctrl+C 终止"))
 lines = nonempty_lines(out)
-esc_idx = max(i for i, l in enumerate(lines) if "Esc 说明原因 · Ctrl+C 终止" in l)
+esc_idx = next((i for i in range(len(lines) - 1, -1, -1) if "Esc 说明原因 · Ctrl+C 终止" in lines[i]), -1)
 check(
     "popup A in-flow + input hidden",
-    esc_idx == len(lines) - 1 and not any("NORMAL" in l for l in lines[esc_idx + 1:]),
+    esc_idx >= 0 and esc_idx == len(lines) - 1 and not any("NORMAL" in l for l in lines[esc_idx + 1:]),
     "last=%r esc_tail=%d" % (lines[-1][-30:], len(lines) - 1 - esc_idx),
 )
 os.write(fd, b"y")
 check("popup A resolved", wait_until("第一步完成。"))
 
 # 2) 弹窗 B：按 Enter（默认选中 Yes）
+before = len(out)
 send("写一个文件 b")
-check("popup B shown", wait_until("b.txt"))
+check("popup B shown", wait_for(lambda: "要创建这个文件吗？" in clean_text(out[before:]), drain))
 os.write(fd, b"\r")
 check("popup B resolved", wait_until("第二步完成。"))
 
 # 3) 弹窗 C：Esc → 反馈输入 → Enter（deny_feedback）
+before = len(out)
 send("写一个文件 c")
-check("popup C shown", wait_until("c.txt"))
+check("popup C shown", wait_for(lambda: "要创建这个文件吗？" in clean_text(out[before:]), drain))
 os.write(fd, b"\x1b")
-check("feedback mode", wait_until("请说明应如何调整："))
+check("feedback mode", wait_until("请说明应如何调整"))
 os.write(fd, "换个方式".encode("utf-8"))
 time.sleep(0.3)
 os.write(fd, b"\r")
 check("popup C resolved", wait_until("第三步完成。"))
 
 # 4) 弹窗 D：Ctrl+C 终止任务
+before = len(out)
 send("写一个文件 d")
-check("popup D shown", wait_until("d.txt"))
+check("popup D shown", wait_for(lambda: "要创建这个文件吗？" in clean_text(out[before:]), drain))
 os.write(fd, b"\x03")
 check("abort error shown", wait_until("已终止"))
 
@@ -235,24 +236,12 @@ check("popup E resolved", wait_until("shell 完成。"))
 # 6) 最终响应性检查
 send("还能用吗")
 check("responsive after popups", wait_until("（后续回复）"))
+check("approved files contain requested content", pathlib.Path(WORK, "a.txt").read_text(encoding="utf-8") == "a" and pathlib.Path(WORK, "b.txt").read_text(encoding="utf-8") == "b")
+check("refused and aborted files were not created", not pathlib.Path(WORK, "c.txt").exists() and not pathlib.Path(WORK, "d.txt").exists())
 
 send("/exit")
-deadline = time.time() + 10
-code = None
-while time.time() < deadline:
-    try:
-        wpid, status = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        code = 0
-        break
-    if wpid == pid:
-        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-        break
-    drain(0.5)
+code = wait_exit(pid, drain)
 check("clean exit", code == 0, "code=%s" % code)
-if code is None:
-    os.kill(pid, signal.SIGKILL)
-    os.waitpid(pid, 0)
 
 server.shutdown()
 with open(CAPTURE, "wb") as f:

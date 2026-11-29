@@ -26,7 +26,7 @@ features:
 
 ## 当前发布状态
 
-深蓝正在完成公开发布前的产品与安全审计。公开 npm 安装尚未开放；当前页面用于产品预览和文档准备，不提供私有 registry 或私有仓库地址。
+The public preview is distributed from source. Follow the [installation and upgrade guide](/guide/getting-started) to build and link the CLI. Public npm installation is not available yet.
 
 ## 远景
 

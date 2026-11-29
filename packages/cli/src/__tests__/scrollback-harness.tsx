@@ -44,6 +44,12 @@ export function baseState(partial: Partial<AppState> = {}): AppState {
     model: 'test-model',
     sessionId: 'test',
     submitSeq: 0,
+    activeTurn: null,
+    turnStopping: false,
+    queue: [],
+    queuePaused: false,
+    compactRequest: null,
+    exitRequested: false,
     staticEpoch: 0,
     ...partial,
   };

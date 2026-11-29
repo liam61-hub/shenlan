@@ -12,7 +12,6 @@ const BUILTIN_SKILLS_DIR = join(__dirname, '..', 'builtin-skills');
 
 import type { ShenlanConfig, Message, TokenUsage, FunctionDef, Lang } from '@shenlan/core';
 import {
-  chat,
   chatStream,
   buildSystemPrompt,
   refreshMemorySection,
@@ -33,6 +32,11 @@ import {
   loadSkillContent,
   buildSkillScanDirs,
   needsConfirmation,
+  prepareReadOnlyShell,
+  canExecuteReadOnlyShell,
+  prepareShellCommand,
+  verifyShellCommand,
+  validateToolArguments,
   storeRef,
   resolveApiKey,
   resolveModelProvider,
@@ -64,14 +68,16 @@ import {
   resolveMaxOutputTokens,
 } from '@shenlan/core';
 import { routeModelSticky, getModelContextWindow, getEffectiveModel, consumeRouteDegradedNotice, findFailoverTarget, isVisionModel } from './router.js';
+import { requestAuxiliary } from './auxiliary-request.js';
 import { attachInputImages } from './image-input.js';
-import { isPlanBlocked, isPlanShellBlocked, getMode } from './mode.js';
+import { isPlanBlocked, isPlanSensitiveCommand, getMode } from './mode.js';
 import { ProgressCheck, PROGRESS_CHECK_MESSAGE } from './progress-check.js';
 import { shellActivities, type ShellActivityEvent } from './shell-activity.js';
-import type { PermissionConfig, PermissionMode } from '@shenlan/core';
+import type { PermissionConfig, PermissionMode, PreparedShellCommand, ToolExecutionOptions } from '@shenlan/core';
 import { buildFileChange } from './file-change.js';
 import type { FileChange } from './file-change.js';
-import { approvalLanguage, commandGrant, commandMatchesGrant, isAutoAllowedReadOnlyCommand, type CommandGrant } from './approval-policy.js';
+import { approvalLanguage, commandGrant, commandMatchesGrant, type CommandGrant } from './approval-policy.js';
+import { matchShellGrant, saveShellGrant } from './shell-grants.js';
 import {
   computeToolSig,
   RepeatTracker,
@@ -123,12 +129,15 @@ export interface AgentCallbacks {
   onConfirm: (info: ConfirmRequestInfo) => Promise<string>;
   onComplete: (usage?: TokenUsage) => void;
   onError: (error: Error) => void;
+  onPlanContextCleared?: () => void;
   onCost?: (model: string, promptTokens: number, completionTokens: number) => void;
   /** 每轮路由后的实际生效模型（sticky 优先），供 UI 状态行/头部同步显示 */
   onModel?: (model: string) => void;
   /** 滚动区系统通知（压缩、步数上限、循环停止等，走 Static 不进 DynamicRegion） */
   onNotice?: (content: string) => void;
 }
+
+export type TurnOutcome = 'completed' | 'failed' | 'cancelled';
 
 /** 权限确认请求的完整信息（供 UI 按 Codex CLI 样式渲染） */
 export interface ConfirmRequestInfo {
@@ -143,6 +152,7 @@ export interface ConfirmRequestInfo {
   /** 会话级授权范围的可见描述 */
   prefix: string;
   commandGrant?: CommandGrant;
+  shellScope?: PreparedShellCommand;
   /** high-risk 专用：命中的高危模式 */
   pattern?: string;
   /** high-risk 专用：反馈输入框提示（输入确认短语） */
@@ -173,7 +183,7 @@ const sessionAllow = new Set<string>();
 const sessionDeny = new Set<string>();
 /** “以后不再询问这些文件”：已批准的绝对路径 */
 const sessionAllowedPaths = new Set<string>();
-const sessionAllowedCommands: CommandGrant[] = [];
+const sessionAllowedCommands: Array<{ grant: CommandGrant; scope: PreparedShellCommand }> = [];
 
 export function clearSessionApprovals(): void {
   sessionAllow.clear();
@@ -328,11 +338,13 @@ function describeAction(toolName: string, args: Record<string, unknown>): string
 }
 
 /** 构建权限确认请求信息 */
-function buildConfirmInfo(toolName: string, args: Record<string, unknown>, language: Lang): ConfirmRequestInfo {
+function buildConfirmInfo(
+  toolName: string, args: Record<string, unknown>, language: Lang, shellScope?: PreparedShellCommand,
+): ConfirmRequestInfo {
   const command = toolName === 'shell' ? String(args.command || '') : '';
   const filePath = (args.file_path as string) || '';
   const paths = filePath ? [resolve(process.cwd(), expandHome(filePath))] : [];
-  const grant = toolName === 'shell' ? commandGrant(command) : undefined;
+  const grant = shellScope ? commandGrant(command) : undefined;
   const annotations = getTool(toolName)?.annotations;
   const kind = toolName === 'exit_plan_mode' ? 'plan'
     : toolName === 'shell' ? 'command'
@@ -348,6 +360,7 @@ function buildConfirmInfo(toolName: string, args: Record<string, unknown>, langu
     command,
     prefix: grant?.label || '',
     commandGrant: grant,
+    shellScope,
   };
 }
 
@@ -375,7 +388,13 @@ function llmCallOnce(
   callbacks: AgentCallbacks,
   signal?: AbortSignal,
   maxTokensOverride?: number,
-): Promise<{ assistantMsg: Message | null; error?: Error; usage?: TokenUsage }> {
+): Promise<{
+  assistantMsg: Message | null;
+  error?: Error;
+  usage?: TokenUsage;
+  finishReason?: string;
+  endedEarly?: boolean;
+}> {
   return new Promise((resolve) => {
     let thinkingDone = false;
     const provider = resolveModelProvider(config, model);
@@ -404,8 +423,13 @@ function llmCallOnce(
             callbacks.onThinkingEnd?.();
           }
         },
-        onComplete(msg, use) {
-          resolve({ assistantMsg: msg, usage: use, error: undefined });
+        onComplete(msg, usage, completion) {
+          resolve({
+            assistantMsg: msg,
+            usage,
+            finishReason: completion?.finishReason ?? usage?.finishReason,
+            endedEarly: completion?.endedEarly,
+          });
         },
         onError(err) {
           resolve({ assistantMsg: null, error: err });
@@ -469,64 +493,43 @@ function effectivePermissions(config: ShenlanConfig): PermissionConfig {
   return { ...config.permissions, mode };
 }
 
-/**
- * 判断本次工具调用是否仍需要用户确认。
- * 除工具级 sessionAllow 外，还支持 Codex CLI 风格的细粒度免询问：
- *   - write/edit：文件路径已在 sessionAllowedPaths
- *   - shell：只复用安全命令族或完整命令的授权
- */
-function needsManualConfirm(
-  toolName: string,
-  args: Record<string, unknown>,
-  config: ShenlanConfig,
-): boolean {
-  // Leaving Plan always requires an explicit choice, regardless of permission grants.
-  if (toolName === 'exit_plan_mode') return true;
-  const annotations = getTool(toolName)?.annotations;
-  if (toolName.startsWith('mcp__') && annotations?.destructiveHint) return true;
-  if (!needsConfirmation(toolName, effectivePermissions(config), annotations)) return false;
-  if (sessionAllow.has(toolName)) return false;
-  if (sessionDeny.has(toolName)) return true;
-
-  if (toolName === 'write' || toolName === 'edit') {
-    const filePath = (args.file_path as string) || '';
-    if (filePath && sessionAllowedPaths.has(resolve(process.cwd(), expandHome(filePath)))) return false;
-  }
-  if (toolName === 'shell') {
-    const command = String(args.command || '');
-    if (isAutoAllowedReadOnlyCommand(command)) return false;
-    if (getMode() === 'plan' && isPlanShellBlocked(command, config) === null) return false;
-    if (sessionAllowedCommands.some(grant => commandMatchesGrant(command, grant))) return false;
-  }
-  return true;
+function interactivePermissions(config: ShenlanConfig): PermissionConfig {
+  const permissions = effectivePermissions(config);
+  return sessionDeny.size
+    ? { ...permissions, deny: [...new Set([...permissions.deny, ...sessionDeny])] }
+    : permissions;
 }
 
-/** 把交互确认与会话授权传给 core 边界；显式 deny 仍由 core 优先处理。 */
 function permissionsForToolCall(
   toolName: string,
   args: Record<string, unknown>,
-  config: ShenlanConfig,
-  approvedThisCall: boolean,
+  permissions: PermissionConfig,
+  approvedShell: boolean,
 ): PermissionConfig {
-  const permissions = effectivePermissions(config);
   const filePath = typeof args.file_path === 'string' ? args.file_path : '';
-  const resolvedPath = filePath ? resolve(process.cwd(), expandHome(filePath)) : '';
-  const shellCommand = toolName === 'shell' ? String(args.command || '') : '';
-  const planReadonlyAllowed = toolName === 'shell'
-    && getMode() === 'plan'
-    && isPlanShellBlocked(shellCommand, config) === null;
-  const grantedForSession = sessionAllow.has(toolName)
-    || (['write', 'edit'].includes(toolName) && !!resolvedPath && sessionAllowedPaths.has(resolvedPath))
-    || planReadonlyAllowed
-    || (toolName === 'shell' && (isAutoAllowedReadOnlyCommand(shellCommand)
-      || sessionAllowedCommands.some(grant => commandMatchesGrant(shellCommand, grant))));
-  const allow = approvedThisCall || grantedForSession
-    ? [...new Set([...permissions.allow, toolName])]
-    : permissions.allow;
-  const deny = sessionDeny.has(toolName)
-    ? [...new Set([...permissions.deny, toolName])]
-    : permissions.deny;
-  return { ...permissions, allow, deny };
+  const allowedPath = ['write', 'edit'].includes(toolName) && filePath
+    && sessionAllowedPaths.has(resolve(process.cwd(), expandHome(filePath)));
+  const granted = approvedShell || sessionAllow.has(toolName) || allowedPath;
+  return granted ? allowTool(permissions, toolName) : permissions;
+}
+
+function allowTool(permissions: PermissionConfig, toolName: string): PermissionConfig {
+  return permissions.allow.includes(toolName)
+    ? permissions
+    : { ...permissions, allow: [...permissions.allow, toolName] };
+}
+
+function getInteractiveTools(config: ShenlanConfig): FunctionDef[] {
+  return getAvailableTools(config).map(tool => tool.name === 'shell' ? {
+    ...tool,
+    description: 'Shell captures both stdout and stderr. Omit 2>&1 when reading tool output. ' +
+      'Use a standalone command for actions that need approval, such as git pull --ff-only, so the user can remember it. ' +
+      tool.description + ' Before choosing a command, consider its purpose and side effects. ' +
+      'Prefer read for file contents, search for text, glob for paths, and web_fetch for web pages. ' +
+      'Use a single supported query when a shell is needed, such as pwd, ls, rg --files, ' +
+      'git status --short --branch, git diff --stat, git log -1 --oneline, or git remote -v. ' +
+      'Supported queries can be joined with &&. Split pipelines into separate tool calls. Build, test, and project scripts can run project code.',
+  } : tool);
 }
 
 export function getToolDetail(toolName: string, argsStr: string): string {
@@ -584,15 +587,12 @@ async function summarizeWithLLM(
   middle: Message[],
   focus: string | undefined,
   config: ShenlanConfig,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   // 压缩默认模型按主模型 provider 映射（#13）：未登记的第三方 provider 兜底主模型本身，
   // 绝不跨 provider 送会话历史（避免 openai 用户拿空 deepseek key 调用或降级无摘要）
   const defaultCompact = defaultCompactModelFor(resolveModelProvider(config, getEffectiveModel())) ?? getEffectiveModel();
   const compactModel = config.context?.compactModel || defaultCompact;
-  const provider = resolveModelProvider(config, compactModel);
-  const apiKey = resolveApiKey(config, provider);
-  if (!apiKey) return null;
-
   const focusLine = focus ? `\n本次压缩聚焦：${focus}` : '';
   // 压缩模型是文本模型：图片消息先降为纯文本（防止 image_url 进摘要请求 400）
   const summaryMessages: Message[] = [
@@ -604,22 +604,8 @@ async function summarizeWithLLM(
   ];
 
   try {
-    // 摘要调用最多等 60s，超时视为失败走降级（不阻塞会话）
-    const summaryRequest = chat(
-        { ...config.model, baseUrl: resolveBaseUrl(config, compactModel), model: compactModel, apiKey },
-        summaryMessages,
-        undefined,
-      ).then((resp) => {
-        if (resp.usage) recordUsage(compactModel, resp.usage.prompt_tokens, resp.usage.completion_tokens);
-        return resp.choices?.[0]?.message?.content?.trim() || '';
-      });
-    const text = await Promise.race([
-      summaryRequest,
-      new Promise<string>((resolve) => {
-        const timer = setTimeout(() => resolve(''), 60_000);
-        timer.unref?.();
-      }),
-    ]);
+    const response = await requestAuxiliary(config, compactModel, summaryMessages, { timeoutMs: 60_000, signal });
+    const text = response?.choices?.[0]?.message?.content?.trim();
     if (!text) return null;
     debugLog('Context compression — LLM summary generated', {
       compactModel,
@@ -629,7 +615,7 @@ async function summarizeWithLLM(
     return text.slice(0, 6000);
   } catch (err) {
     debugLog('Context compression — LLM summary failed, fallback to rule', {
-      error: (err as Error).message,
+      errorName: err instanceof Error ? err.name : 'UnknownError',
     });
     return null;
   }
@@ -648,6 +634,7 @@ export async function compactContext(
   config: ShenlanConfig,
   messages: Message[],
   focus?: string,
+  signal?: AbortSignal,
 ): Promise<CompactContextResult> {
   const limit = getCompactLimit(config, getEffectiveModel());
   const before = estimateTotalTokens(messages);
@@ -656,8 +643,9 @@ export async function compactContext(
     keepRecentTurns: config.context?.keepRecentTurns ?? 20,
     force: true, // /compact 是手动命令：有可压缩中间段就压缩，不受阈值阻挡
     focus,
-    summarize: (middle, f) => summarizeWithLLM(middle, f, config),
+    summarize: (middle, f) => summarizeWithLLM(middle, f, config, signal),
   });
+  signal?.throwIfAborted();
   const after = estimateTotalTokens(result.messages);
   if (result.method !== 'none') {
     messages.length = 0;
@@ -682,7 +670,16 @@ export async function runAgentLoop(
   callbacks: AgentCallbacks,
   signal?: AbortSignal,
   goal?: GoalRunParam | null,
-): Promise<void> {
+  projectPath = process.cwd(),
+): Promise<TurnOutcome> {
+  const cancelled = (): boolean => {
+    if (!signal?.aborted && !globalAbort) return false;
+    resetStop();
+    cleanIncompleteToolCalls(messages);
+    callbacks.onError(new Error('Stopped'));
+    return true;
+  };
+  if (cancelled()) return 'cancelled';
   // Last user message is already pushed to messages by the caller/reducer
   // Extract it for file refs / skill resolution
   const userMsgs = messages.filter(m => m.role === 'user');
@@ -705,7 +702,8 @@ export async function runAgentLoop(
 
   // Replace last user message with enriched version
   if (finalInput !== lastInput && userMsgs.length > 0) {
-    messages[messages.indexOf(userMsgs[userMsgs.length - 1])] = { role: 'user', content: finalInput };
+    const userMessage = userMsgs[userMsgs.length - 1]!;
+    messages[messages.indexOf(userMessage)] = { ...userMessage, content: finalInput };
   }
 
 
@@ -729,7 +727,7 @@ export async function runAgentLoop(
   cleanIncompleteToolCalls(messages);
 
   // goal 模式：注入/移除系统提示中的目标段落（标记随会话 JSONL 持久化，--resume 可恢复）
-  const goalMode = Boolean(goal && goal.status === 'active');
+  let goalMode = Boolean(goal && goal.status === 'active');
   applyGoalBlock(messages, goalMode ? goal!.text : null);
 
   // goal_complete 工具仅在 goal 模式注册进工具列表；非 goal 模式确保卸载
@@ -738,12 +736,14 @@ export async function runAgentLoop(
   if (getMode() === 'plan') registerExitPlanModeTool();
   else unregisterExitPlanModeTool();
 
-  const tools = getAvailableTools(config);
+  let tools = getInteractiveTools(config);
   // 会话级模型粘性：本会话首个路由结果在后续轮次沿用（/model 切换时重置）
-  const stickyModel = await routeModelSticky(lastInput, config);
+  const stickyModel = await routeModelSticky(lastInput, config, signal);
+  if (cancelled()) return 'cancelled';
   callbacks.onModel?.(stickyModel);
   // 首轮直传：@图片 + 视觉模型 → 最后一条 user 消息展开为 content parts
   attachInputImages(messages, finalInput, stickyModel, process.cwd());
+  const originalRequest = [...messages].reverse().find(message => message.role === 'user')?.content;
   // 图片降级路由提示（只提示一次）
   const degradedNotice = consumeRouteDegradedNotice();
   if (degradedNotice) callbacks.onNotice?.(degradedNotice);
@@ -805,6 +805,29 @@ export async function runAgentLoop(
   let thrashStopped = false;
   /** goal 模式：模型已调用 goal_complete，下一轮无工具调用即收尾 */
   let goalAchieved = false;
+  let lastPlanText = '';
+  const beginPlanImplementation = (clearContext: boolean) => {
+    const instruction = 'Implement the plan using the permission mode I selected.';
+    unregisterExitPlanModeTool();
+    if (clearContext) {
+      const previousPlan = [...messages].reverse().find(message => message.role === 'assistant' && messageTextOf(message).trim());
+      const plan = lastPlanText || (previousPlan && messageTextOf(previousPlan)) || getPlan().map(item => `- ${item.step}`).join('\n');
+      const system = messages.find(message => message.role === 'system')!;
+      const request = [instruction, `Original request:\n${finalInput}`, plan && `Approved plan:\n${plan}`]
+        .filter(Boolean).join('\n\n');
+      const content = Array.isArray(originalRequest)
+        ? [{ type: 'text' as const, text: request }, ...originalRequest.filter(part => part.type !== 'text')]
+        : request;
+      messages.splice(0, messages.length, system, { role: 'user', content });
+      goalMode = false;
+      applyGoalBlock(messages, null);
+      unregisterGoalComplete();
+      callbacks.onPlanContextCleared?.();
+    } else {
+      messages.push({ role: 'user', content: instruction });
+    }
+    tools = getInteractiveTools(config);
+  };
   const callAndRecordUsage = async (model: string, maxTokens: number) => {
     const result = await llmCallOnce(
       model,
@@ -822,21 +845,11 @@ export async function runAgentLoop(
     return result;
   };
 
-  for (let round = 0; ; round++) {
+  rounds: for (let round = 0; ; round++) {
     globalRound++;
 
     // Abort signal
-    if (signal?.aborted || globalAbort) {
-      if (globalAbort) {
-        debugLog('Agent Loop — stopped via ESC', { round, msgCount: messages.length });
-        resetStop();
-        cleanIncompleteToolCalls(messages);
-        callbacks.onError(new Error('Stopped'));
-      } else {
-        debugLog('Agent Loop — aborted via signal', { round });
-      }
-      return;
-    }
+    if (cancelled()) return 'cancelled';
 
     // 上下文压缩：超过阈值才触发（默认 200k，昨天的 ~30k 场景不再压缩）。
     // 10 轮内已压缩 3 次仍超限 → 防抖动停止（防 Codex v0.112 式死亡螺旋）。
@@ -849,14 +862,15 @@ export async function runAgentLoop(
         thrashStopped = true;
         callbacks.onNotice?.('检测到反复压缩循环，建议新开会话或 /clear');
         callbacks.onComplete();
-        return;
+        return 'failed';
       }
 
       const result = await compressMessagesV2(messages, {
         maxTokens: compactLimit,
         keepRecentTurns,
-        summarize: (middle, focus) => summarizeWithLLM(middle, focus, config),
+        summarize: (middle, focus) => summarizeWithLLM(middle, focus, config, signal),
       });
+      if (cancelled()) return 'cancelled';
       if (result.method !== 'none') {
         const saved = currentTokens - estimateTotalTokens(result.messages);
         messages.length = 0;
@@ -898,6 +912,7 @@ export async function runAgentLoop(
         round, model: stickyModel, error: result.error.message,
       });
       await new Promise((r) => setTimeout(r, 500));
+      if (cancelled()) return 'cancelled';
       const retry = await callAndRecordUsage(stickyModel, budgetFor(stickyModel));
       if (!retry.error) {
         debugLog('Agent Loop — LLM network retry succeeded', { round, model: stickyModel });
@@ -917,6 +932,7 @@ export async function runAgentLoop(
         result = baseline;
       }
     }
+    if (cancelled()) return 'cancelled';
     if (result.error && config.providerFailover?.enabled === true) {
       const failoverTarget = findFailoverTarget(stickyModel, config);
       if (failoverTarget && isFailoverRetryable(result.error)) {
@@ -937,30 +953,18 @@ export async function runAgentLoop(
         }
       }
     }
-    const { assistantMsg, error, usage } = result;
+    if (cancelled()) return 'cancelled';
+    const { assistantMsg, error, usage, finishReason, endedEarly } = result;
 
     if (error) {
-      // ESC 中断（globalAbort）：统一报 Stopped，让用户看到明确反馈；
-      // 纯信号中止（新消息打断 / 组件卸载）：静默返回，不弹 API abort 错误。
-      if (globalAbort) {
-        debugLog('Agent Loop — stopped via ESC during LLM stream', { round });
-        resetStop();
-        cleanIncompleteToolCalls(messages);
-        callbacks.onError(new Error('Stopped'));
-      } else if (signal?.aborted) {
-        debugLog('Agent Loop — aborted during LLM stream', { round });
-      } else {
-        // 统一 API 错误分类：401/402/403/429/模型不存在/超时/网络 → 可操作提示
-        debugLog('Agent Loop — LLM error (task stopped)', {
-          round, model: stickyModel, error: formatApiError(error),
-        });
-        callbacks.onError(new Error(formatApiError(error)));
-      }
-      return;
+      const message = formatApiError(error);
+      debugLog('Agent Loop — LLM error (task stopped)', { round, model: stickyModel, error: message });
+      callbacks.onError(new Error(message));
+      return 'failed';
     }
 
     if (!assistantMsg) {
-      return;
+      return 'failed';
     }
 
     // 每轮 LLM 响应都记账（含工具调用轮，它们才是最贵的轮次），
@@ -976,12 +980,21 @@ export async function runAgentLoop(
 
     const content = messageTextOf(assistantMsg);
     const toolCalls = assistantMsg.tool_calls || [];
+    if (endedEarly || finishReason === 'content_filter') {
+      if (content) messages.push({ role: 'assistant', content });
+      const reason = endedEarly
+        ? 'The model connection closed before the response finished.'
+        : 'The provider stopped the response with a content filter.';
+      callbacks.onError(new Error(reason));
+      return 'failed';
+    }
+    if (getMode() === 'plan' && content) lastPlanText = content;
 
     // ── 截断（finish_reason=length）与空回复的根治处理 ─────────────────────────
     // 输出额度由「推理 + 正文」共享：推理过长 → 正文被截断/为空。
     // 处理原则：能抬预算就抬（上限为模型 cap）；已是长正文被截断则追加“继续”续写；
     // 实在无路可走才给出可操作提示收尾（绝不静默丢弃已生成的内容）。
-    const truncated = usage?.finishReason === 'length';
+    const truncated = finishReason === 'length';
     const reasonChars = usage?.reasoningChars ?? 0;
     const MAX_CONTINUATIONS = 5;
 
@@ -1009,7 +1022,7 @@ export async function runAgentLoop(
           `工具调用被 max_tokens 截断且已达模型上限（${outputCapFor(stickyModel)}）。请 /compact 压缩上下文或改用输出上限更大的模型。`,
         );
         callbacks.onComplete();
-        return;
+        return 'failed';
       }
       // A2) 纯思考吃光预算、正文为空：抬预算重试
       if (!content) {
@@ -1025,7 +1038,7 @@ export async function runAgentLoop(
           `模型思考占满了输出预算，且已达模型上限（${outputCapFor(stickyModel)}）。请调大 model.maxOutputTokens（/model）、/compact 压缩上下文，或切换到非思考模型。`,
         );
         callbacks.onComplete();
-        return;
+        return 'failed';
       }
       // A3) 有正文但被截断：保留已生成正文，追加“继续”续写（长任务/长回答的关键）
       if (continuations < MAX_CONTINUATIONS) {
@@ -1039,6 +1052,8 @@ export async function runAgentLoop(
       }
       callbacks.onNotice?.(`回复过长，已连续续写 ${MAX_CONTINUATIONS} 次，先保留已生成内容。`);
       messages.push(assistantMsg);
+      callbacks.onComplete(usage);
+      return 'failed';
     } else if (!content && toolCalls.length === 0) {
       // B) 非截断的空回复：模型确实空回 —— 引导它直接给最终回答（只重试一次）
       if (!emptyReplyRetried) {
@@ -1049,7 +1064,7 @@ export async function runAgentLoop(
       }
       callbacks.onNotice?.('模型返回了空回复，本次运行未产生输出');
       callbacks.onComplete();
-      return;
+      return 'failed';
     } else {
       messages.push(assistantMsg);
     }
@@ -1071,10 +1086,10 @@ export async function runAgentLoop(
       noProgressRounds++;
       if (noProgressRounds >= 3) {
         if (goalMode) {
-          callbacks.onNotice?.('goal 模式连续 3 轮无进展，已收尾（目标保持 active，/goal resume 继续）');
+          callbacks.onNotice?.('goal 模式连续 3 轮无进展，已暂停（/goal resume 继续）');
         }
         callbacks.onComplete();
-        return;
+        return 'failed';
       }
       if (goalMode) {
         messages.push({ role: 'user', content: '你上一轮回复与之前相同，请继续推进目标，或调用 goal_complete(reason) 说明已完成。' });
@@ -1094,16 +1109,17 @@ export async function runAgentLoop(
       if (getMode() === 'plan' && content && !planHandoffRequested) {
         planHandoffRequested = true;
         const decision = await callbacks.onConfirm(buildConfirmInfo('exit_plan_mode', {}, confirmLanguage));
+        if (cancelled()) return 'cancelled';
         if (decision === 'abort') {
           callbacks.onError(new Error('Stopped'));
-          return;
+          return 'cancelled';
         }
         if (decision.startsWith('allow') && getMode() !== 'plan') {
-          messages.push({ role: 'user', content: 'Implement the plan using the permission mode I selected.' });
+          beginPlanImplementation(decision === 'allow_clear');
           continue;
         }
         callbacks.onComplete(usage);
-        return;
+        return 'completed';
       }
       // goal 模式：无工具调用不结束，自动注入「继续执行」消息续跑
       if (goalMode && !goalAchieved) {
@@ -1111,26 +1127,14 @@ export async function runAgentLoop(
         continue;
       }
       callbacks.onComplete(usage);
-      return;
+      return 'completed';
     }
 
     // Execute tool calls
     let editWriteSucceeded = false;
     let toolResultChanged = false;
     for (const tc of toolCalls) {
-      if (signal?.aborted) {
-        debugLog('Agent Loop — aborted during tool exec', { toolName: tc.function.name, msgCount: messages.length });
-        cleanIncompleteToolCalls(messages);
-        callbacks.onError(new Error('Stopped'));
-        return;
-      }
-      if (globalAbort) {
-        debugLog('Agent Loop — stopped during tool exec', { toolName: tc.function.name, msgCount: messages.length });
-        resetStop();
-        cleanIncompleteToolCalls(messages);
-        callbacks.onError(new Error('Stopped'));
-        return;
-      }
+      if (cancelled()) return 'cancelled';
 
       const toolName = tc.function.name;
       const tool = getTool(toolName);
@@ -1154,13 +1158,22 @@ export async function runAgentLoop(
         toolName === 'shell' ? String(args.command || '') : undefined,
       );
 
-      if (!tool) {
+      const workspace = process.cwd();
+      const basePermissions = interactivePermissions(config);
+      const command = typeof args.command === 'string' ? args.command : '';
+      const shellArgsValid = toolName !== 'shell' || !!tool && validateToolArguments(tool.inputSchema, rawArgs).valid;
+      const preparedCommand = toolName === 'shell' && shellArgsValid ? prepareShellCommand(args, workspace, projectPath) : undefined;
+      const highRiskHit = toolName === 'shell' ? isHighRiskCommand(command, preparedCommand) : null;
+      // Denials take precedence over both prompts and read-only authorization.
+      if (!tool || basePermissions.deny.includes(toolName) || !shellArgsValid) {
+        if (highRiskHit) recordAudit(toolName, args, 'high-risk', 'blocked', config);
         const result = await executeToolCall(toolName, rawArgs, {
-          permissions: effectivePermissions(config),
-          cwd: process.cwd(),
+          permissions: basePermissions,
+          cwd: workspace,
           auditEnabled: config.actionSafety?.auditEnabled,
           signal,
         });
+        if (cancelled()) return 'cancelled';
         messages.push({
           role: 'tool',
           content: result.content,
@@ -1173,85 +1186,128 @@ export async function runAgentLoop(
 
       let approvedThisCall = false;
 
-      // Plan mode block：write/edit 一律拦截；shell 按只读命令白名单判定
-      // （白名单命中放行执行，仍走后续权限门与高危拦截；敏感命令无条件 deny）
-      if (isPlanBlocked(toolName)) {
-        let blockReason = `Tool "${toolName}" blocked — read-only in plan mode.`;
-        let whitelistAllowed = false;
-        if (toolName === 'shell') {
-          const reason = isPlanShellBlocked(String(args.command || ''), config);
-          if (reason) blockReason = reason;
-          else whitelistAllowed = true;
-        }
-        if (!whitelistAllowed) {
-          messages.push({
-            role: 'tool',
-            content: `[PLAN MODE] ${blockReason}`,
-            tool_call_id: tc.id,
-            name: toolName,
-          });
-          callbacks.onToolError(tc.id, toolName, 'blocked (plan mode)');
-          recordAudit(toolName, args, 'plan-mode', 'blocked', config);
-          continue;
-        }
+      const planMode = getMode() === 'plan';
+      const sensitiveInPlan = toolName === 'shell' && planMode && isPlanSensitiveCommand(command);
+      const readOnlyCandidate = toolName === 'shell' && !sensitiveInPlan && !highRiskHit
+        ? prepareReadOnlyShell(args, workspace, config.planMode?.readonlyCommands)
+        : undefined;
+      const readOnlyShell = readOnlyCandidate && await canExecuteReadOnlyShell(readOnlyCandidate, args, workspace, signal)
+        ? readOnlyCandidate : undefined;
+      if (cancelled()) return 'cancelled';
+      if (isPlanBlocked(toolName) && !readOnlyShell) {
+        const blockReason = toolName === 'shell'
+          ? (sensitiveInPlan ? 'Sensitive shell command denied. ' : 'Shell command could not be verified as read-only. ') +
+            'Use read, search, glob, or web_fetch, or retry with supported read-only commands joined by &&.'
+          : 'Tool "' + toolName + '" blocked in read-only plan mode.';
+        messages.push({
+          role: 'tool',
+          content: '[PLAN MODE] ' + blockReason,
+          tool_call_id: tc.id,
+          name: toolName,
+        });
+        callbacks.onToolError(tc.id, toolName, 'blocked (plan mode)');
+        recordAudit(toolName, args, highRiskHit ? 'high-risk' : 'plan-mode', 'blocked', config);
+        continue;
       }
 
       // 高危命令预检（§11：独立于权限模式与 bypass；默认 deny 硬拦截，
       // actionSafety.highRiskActions=confirm 时输入确认短语放行一次）
-      if (toolName === 'shell') {
-        const highRiskHit = isHighRiskCommand(String(args.command || ''));
-        if (highRiskHit) {
-          const safety = config.actionSafety ?? { highRiskActions: 'deny' as const, confirmPhrase: 'yes', protectedPaths: [], auditEnabled: true };
-          if (safety.highRiskActions === 'confirm') {
-            const confirmInfo = buildHighRiskConfirmInfo(String(args.command || ''), highRiskHit, safety.confirmPhrase, confirmLanguage);
-            const result = await callbacks.onConfirm(confirmInfo);
-            if (result === 'abort') {
-              cleanIncompleteToolCalls(messages);
-              callbacks.onError(new Error('已终止'));
-              return;
-            }
-            const phrase = result.startsWith('phrase:') ? result.slice('phrase:'.length).trim() : '';
-            if (phrase !== safety.confirmPhrase) {
-              messages.push({
-                role: 'tool',
-                content: `High-risk command denied: confirmation phrase mismatch.`,
-                tool_call_id: tc.id,
-                name: toolName,
-              });
-              callbacks.onToolError(tc.id, toolName, 'denied (high-risk phrase mismatch)');
-              recordAudit(toolName, args, 'high-risk', 'denied', config);
-              continue;
-            }
-            // 短语正确：放行一次，继续走后续权限门
-            recordAudit(toolName, args, 'high-risk', 'allowed', config);
-          } else {
+      if (highRiskHit) {
+        const safety = config.actionSafety ?? { highRiskActions: 'deny' as const, confirmPhrase: 'yes', protectedPaths: [], auditEnabled: true };
+        if (safety.highRiskActions === 'confirm') {
+          const confirmInfo = buildHighRiskConfirmInfo(command, highRiskHit, safety.confirmPhrase, confirmLanguage);
+          const result = await callbacks.onConfirm(confirmInfo);
+          if (cancelled()) return 'cancelled';
+          if (result === 'abort') {
+            cleanIncompleteToolCalls(messages);
+            callbacks.onError(new Error('已终止'));
+            return 'cancelled';
+          }
+          const phrase = result.startsWith('phrase:') ? result.slice('phrase:'.length).trim() : '';
+          if (phrase !== safety.confirmPhrase) {
             messages.push({
               role: 'tool',
-              content: `HIGH RISK COMMAND BLOCKED: "${String(args.command || '').slice(0, 100)}" matched security pattern "${highRiskHit.source.slice(0, 40)}". This action is blocked regardless of permission mode.`,
+              content: `High-risk command denied: confirmation phrase mismatch.`,
               tool_call_id: tc.id,
               name: toolName,
             });
-            callbacks.onToolError(tc.id, toolName, 'blocked (high-risk)');
-            recordAudit(toolName, args, 'high-risk', 'blocked', config);
+            callbacks.onToolError(tc.id, toolName, 'denied (high-risk phrase mismatch)');
+            recordAudit(toolName, args, 'high-risk', 'denied', config);
             continue;
+          }
+          // 短语正确：放行一次，继续走后续权限门
+          recordAudit(toolName, args, 'high-risk', 'allowed', config);
+        } else {
+          messages.push({
+            role: 'tool',
+            content: `HIGH RISK COMMAND BLOCKED: "${command.slice(0, 100)}" matched security pattern "${highRiskHit.source.slice(0, 40)}". This action is blocked regardless of permission mode.`,
+            tool_call_id: tc.id,
+            name: toolName,
+          });
+          callbacks.onToolError(tc.id, toolName, 'blocked (high-risk)');
+          recordAudit(toolName, args, 'high-risk', 'blocked', config);
+          continue;
+        }
+      }
+
+      let shellApproval: ToolExecutionOptions['shellApproval'];
+      let scope: PreparedShellCommand | undefined;
+      if (toolName === 'shell' && !readOnlyShell && !planMode && !highRiskHit
+        && needsConfirmation(toolName, basePermissions, tool.annotations)) {
+        scope = preparedCommand;
+        const prepared = scope;
+        if (prepared) {
+          const saved = matchShellGrant(prepared);
+          if (saved.error) callbacks.onNotice?.(saved.error);
+          else if (saved.grant) shellApproval = { source: 'saved', command: prepared, grantId: saved.grant.id };
+          else if (sessionAllowedCommands.some(entry => entry.scope.project === prepared.project
+            && entry.scope.cwd === prepared.cwd && entry.scope.file === prepared.file
+            && entry.scope.identity === prepared.identity && commandMatchesGrant(command, entry.grant))) {
+            shellApproval = { source: 'session', command: prepared };
           }
         }
       }
 
-      // Permission check
-      if (
-        !effectivePermissions(config).deny.includes(toolName) &&
-        needsManualConfirm(toolName, args, config)
-      ) {
-        const confirmInfo = buildConfirmInfo(toolName, args, confirmLanguage);
+      const permissions = permissionsForToolCall(toolName, args, basePermissions, !!(readOnlyShell || shellApproval));
+      // Plan handoff requires an explicit choice regardless of grants.
+      if (toolName === 'exit_plan_mode' || needsConfirmation(toolName, permissions, tool.annotations)) {
+        const confirmInfo = buildConfirmInfo(toolName, args, confirmLanguage, scope);
         if (toolName === 'exit_plan_mode') planHandoffRequested = true;
-        const result = await callbacks.onConfirm(confirmInfo);
+        let result = await callbacks.onConfirm(confirmInfo);
+        if (cancelled()) return 'cancelled';
+        if (result === 'remember_exact' || result.startsWith('remember_prefix:') || result === 'allow_prefix') {
+          const prefixLength = result.startsWith('remember_prefix:') ? Number(result.slice('remember_prefix:'.length)) : undefined;
+          try {
+            if (!scope || !verifyShellCommand(scope, args, workspace)) throw new Error('Unverified invocation');
+            if (result === 'allow_prefix') {
+              if (!confirmInfo.commandGrant) throw new Error('Missing session command');
+              sessionAllowedCommands.push({ grant: confirmInfo.commandGrant, scope });
+              shellApproval = { source: 'manual', command: scope };
+            } else {
+              const grant = saveShellGrant(scope, prefixLength);
+              shellApproval = { source: 'manual', command: scope, grantId: grant.id };
+              callbacks.onNotice?.(confirmLanguage === 'zh-CN' ? `已保存项目命令授权 ${grant.id}` : `Saved project command permission ${grant.id}`);
+            }
+          } catch {
+            callbacks.onNotice?.(confirmLanguage === 'zh-CN'
+              ? '无法保存或验证命令授权，请重新确认。'
+              : 'Could not save or validate the command permission. Confirm the command again.');
+            result = await callbacks.onConfirm(buildConfirmInfo(toolName, args, confirmLanguage));
+            if (result !== 'allow' && result !== 'abort' && !result.startsWith('deny')) result = 'deny';
+          }
+        }
+        if (cancelled()) return 'cancelled';
 
         // 用户终止任务：清理未完成的 tool_calls，停止整个 agent 循环
         if (result === 'abort') {
           cleanIncompleteToolCalls(messages);
           callbacks.onError(new Error('已终止'));
-          return;
+          return 'cancelled';
+        }
+
+        if (toolName === 'exit_plan_mode' && result === 'allow_clear' && getMode() !== 'plan') {
+          beginPlanImplementation(true);
+          continue rounds;
         }
 
         if (result === 'allow_session' && confirmInfo.kind === 'external') sessionAllow.add(toolName);
@@ -1259,10 +1315,6 @@ export async function runAgentLoop(
         if (result === 'allow_paths') {
           for (const p of confirmInfo.paths) sessionAllowedPaths.add(p);
         }
-        if (result === 'allow_prefix') {
-          if (confirmInfo.commandGrant) sessionAllowedCommands.push(confirmInfo.commandGrant);
-        }
-
         // 拒绝 + 用户说明（Codex CLI: “tell me what to do differently”），
         // 把用户的指导反馈给模型，让它调整行为后继续。
         if (result.startsWith('deny_feedback:')) {
@@ -1276,7 +1328,7 @@ export async function runAgentLoop(
             name: toolName,
           });
           callbacks.onToolError(tc.id, toolName, 'denied (user feedback)');
-          recordAudit(toolName, args, 'confirm', 'denied', config);
+          recordAudit(toolName, args, toolName === 'shell' ? 'shell-manual' : 'confirm', 'denied', config);
           continue;
         }
 
@@ -1288,23 +1340,12 @@ export async function runAgentLoop(
             name: toolName,
           });
           callbacks.onToolError(tc.id, toolName, `denied (${result})`);
-          recordAudit(toolName, args, 'confirm', 'denied', config);
+          recordAudit(toolName, args, toolName === 'shell' ? 'shell-manual' : 'confirm', 'denied', config);
           continue;
         }
         // 确认放行（allow / allow_session / allow_paths / allow_prefix）
         approvedThisCall = true;
-      } else if (needsConfirmation(toolName, effectivePermissions(config))) {
-        if (sessionDeny.has(toolName)) {
-          messages.push({
-            role: 'tool',
-            content: 'Permission denied (session)',
-            tool_call_id: tc.id,
-            name: toolName,
-          });
-          callbacks.onToolError(tc.id, toolName, 'denied (session)');
-          recordAudit(toolName, args, 'session-deny', 'denied', config);
-          continue;
-        }
+        if (toolName === 'shell') shellApproval ??= { source: 'manual' };
       }
 
       // Pitfall check before destructive actions
@@ -1349,12 +1390,15 @@ export async function runAgentLoop(
         const sig = computeToolSig(toolName, tc.function.arguments);
         if (activities.length && toolName === 'shell') callbacks.onShellActivity?.({ id: tc.id, activities, phase: 'started' });
         const result = await executeToolCall(toolName, rawArgs, {
-          permissions: permissionsForToolCall(toolName, args, config, approvedThisCall),
-          cwd: process.cwd(),
+          permissions: approvedThisCall ? allowTool(permissions, toolName) : permissions,
+          cwd: workspace,
+          readOnlyShell,
+          shellApproval,
           auditEnabled: config.actionSafety?.auditEnabled,
           signal,
           approve: approvedThisCall ? async () => true : undefined,
         });
+        if (cancelled()) return 'cancelled';
         const backgroundId = result.content.match(/still running in the background \(id: (bg-[^)]+)\)/)?.[1];
         if (backgroundId && activities.length) backgroundActivities.set(backgroundId, activities);
         if (activities.length) callbacks.onShellActivity?.({
@@ -1415,6 +1459,7 @@ export async function runAgentLoop(
           callbacks.onToolDone(tc.id, toolName, doneDetail, content, fileChange);
         }
       } catch (err) {
+        if (cancelled()) return 'cancelled';
         const sig = computeToolSig(toolName, tc.function.arguments);
         const errorMsg = `${(err as Error).message}`;
         if (activities.length) callbacks.onShellActivity?.({
@@ -1449,7 +1494,7 @@ export async function runAgentLoop(
       if (roundsAfterCorrection >= LOOP_NO_PROGRESS_LIMIT) {
         callbacks.onNotice?.('检测到重复工具调用且纠正后连续 6 轮无进展，已停止；建议换一种方式或 /clear');
         callbacks.onComplete();
-        return;
+        return 'failed';
       }
     }
 

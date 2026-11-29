@@ -32,7 +32,9 @@ import termios
 import fcntl
 import unicodedata
 
-PORT = 9921
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit as child_exit
+
+PORT = 0
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
@@ -46,13 +48,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(pathlib.Path(SCRATCH) / "typewin-requests.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         with lock:
             count += 1
@@ -79,6 +83,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 server = Server(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 fails = []
@@ -108,21 +113,16 @@ def run_case(cols, rows, tag):
     home = SCRATCH + "/home-typewin-" + tag
     os.makedirs(work, exist_ok=True)
     os.makedirs(home, exist_ok=True)
+    prepare_fixture(home, work)
 
     pid, fd = pty.fork()
     if pid == 0:
-        os.environ["HOME"] = home
-        os.environ["XDG_DATA_HOME"] = home + "/.local/share"
-        os.environ["XDG_CONFIG_HOME"] = home + "/.config"
-        os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-        os.environ["SHENLAN_API_KEY"] = "test-key"
-        os.chdir(work)
-        # 子进程 exec 前设定 PTY 尺寸：Node 启动时 stdout.columns 读到目标宽高
-        fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        configure_child(home, work, PORT, rows=rows, columns=cols)
         node = shutil.which("node")
         os.execv(node, [node, CLI])
 
     out = bytearray()
+    register_cleanup(lambda: (pid, fd, out), SCRATCH + "/typescript-typewin-" + tag)
 
     def drain(timeout):
         # out 是 run_case 的局部变量；`out += chunk` 会让它在本函数内被视为局部名，
@@ -163,9 +163,10 @@ def run_case(cols, rows, tag):
         time.sleep(0.4)
 
     # 1) 首轮对话：确保输入框已渲染（可能的首次引导已过），并激活 agent loop
-    drain(5.0)
+    check("[%s] input ready" % tag, wait_for(lambda: "❯" in clean_text(out), drain))
+    expected_reply = count + 1
     send("hi")
-    ok = wait_until("第%d次回复。" % (count + 1))
+    ok = wait_until("第%d次回复。" % expected_reply)
     check("[%s] first reply" % tag, ok)
 
     # 2) DSR：空闲时帧尾光标应在列 0（1-based 报第 1 列）——帧内全宽行修复的验证
@@ -208,8 +209,9 @@ def run_case(cols, rows, tag):
     drain(0.5)
 
     # 7) Enter 提交 → mock 回复，agent loop 存活
+    expected_reply = count + 1
     os.write(fd, b"\r")
-    check("[%s] reply after submit" % tag, wait_until("第%d次回复。" % (count + 1)))
+    check("[%s] reply after submit" % tag, wait_until("第%d次回复。" % expected_reply))
 
     # 8) 全流断言：无整屏清屏、无满宽行
     check("[%s] no screen clear (2J)" % tag, b"\x1b[2J" not in out)
@@ -230,22 +232,12 @@ def run_case(cols, rows, tag):
 
     # 9) 干净退出
     send("/exit")
-    deadline = time.time() + 10
-    code = None
-    while time.time() < deadline:
-        try:
-            wpid, status = os.waitpid(pid, os.WNOHANG)
-        except ChildProcessError:
-            code = 0
-            break
-        if wpid == pid:
-            code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-            break
-        drain(0.5)
+    code = child_exit(pid, drain)
     check("[%s] clean exit" % tag, code == 0, "code=%s" % code)
     if code is None:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
+    drain(0.1)
 
     with open(SCRATCH + "/typescript-typewin-" + tag, "wb") as f:
         f.write(out)

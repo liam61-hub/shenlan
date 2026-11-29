@@ -6,6 +6,7 @@
  * 盒里，保证 Ink 动态帧总高 ≤ maxDynamicRows（配合 InputBox ≤ rows-1），
  * 永不触发 Ink 整屏清空（\x1b[2J\x1b[3J\x1b[H）。
  */
+import { stripVTControlCharacters } from 'node:util';
 import { Box, Text, useAnimation } from 'ink';
 import { useContext } from 'react';
 import { AppContext } from '../context.js';
@@ -22,7 +23,9 @@ import { ConfigPanelView } from './ConfigPanel.js';
 import { OnboardingPanelView } from './OnboardingPanel.js';
 import { Spinner } from './Spinner.js';
 import { capLine } from '../streaming.js';
+import { QUEUE_UI, langOf } from '../i18n.js';
 import { renderStreamingLine } from './StreamingLine.js';
+import { hasPendingParagraphGap } from '../frozen-items.js';
 import {
   maxDynamicRows,
   fitDynamicBudget,
@@ -33,11 +36,12 @@ import {
 } from '../dynamic-budget.js';
 
 const TAIL_PREFIX_WIDTH = 4; // 四列左缩进，与 AssistantFrame 正文起始列对齐
+const QUEUE_PREVIEW_MAX = 3;
 /** 计划步骤在动态区最多显示行数 */
 export const PLAN_MAX = 5;
 
 export function DynamicRegion() {
-  const { state, termHeight, termWidth } = useContext(AppContext);
+  const { config, state, termHeight, termWidth } = useContext(AppContext);
   // 输入框多行时预算同步收缩：总输出 = 动态区 + 输入区 + 状态行 ≤ rows-1
   const inputLines = Math.max(1, state.inputValue.split('\n').length);
   // 斜杠联想渲染在输入框下方，占用输入区高度，动态区预算同步收缩
@@ -60,8 +64,9 @@ export function DynamicRegion() {
   ) && tail.length === 0 && !showTools;
   // tail 一旦存在就必须可见；即使 phase 已先切回 thinking，也不能留下空白帧。
   const showTail = tail.length > 0;
+  const paragraphGap = showTail && !!tail.trim() && hasPendingParagraphGap(state.history);
   const showConfirm = state.phase === 'confirming' && !!state.confirmPrompt;
-  const showError = !!state.error;
+  const errorLines = state.error ? state.error.split('\n', ERROR_MAX) : [];
   const taskItems = visibleTaskItems(state.todos, state.plan, state.taskListSource);
   const taskRows = taskTreeRows(taskItems, 10);
 
@@ -81,7 +86,7 @@ export function DynamicRegion() {
           overflow="hidden"
           flexShrink={0}
         >
-          <ConfirmPromptView prompt={state.confirmPrompt!} />
+          <ConfirmPromptView prompt={state.confirmPrompt!} width={termWidth} rows={Math.min(CONFIRM_MAX, confirmMaxRows)} />
         </Box>
       </Box>
     );
@@ -140,6 +145,9 @@ export function DynamicRegion() {
   }
 
   const sections: Array<{ key: string; priority: number; height: number }> = [];
+  if (state.queue.length) {
+    sections.push({ key: 'queue', priority: 4, height: Math.min(QUEUE_PREVIEW_MAX, state.queue.length) });
+  }
   if (showTools) {
     // 工具与后台任务合计 ≤ TOOL_STATUS_MAX 行（§26.5），溢出折叠行计入预算
     const total = runningTools.length + runningBg.length;
@@ -151,8 +159,8 @@ export function DynamicRegion() {
     });
   }
   if (showThinking) sections.push({ key: 'thinking', priority: 5, height: 1 });
-  if (showTail) sections.push({ key: 'tail', priority: 3, height: 1 });
-  if (showError) sections.push({ key: 'error', priority: 2, height: ERROR_MAX });
+  if (showTail) sections.push({ key: 'tail', priority: 3, height: paragraphGap ? 2 : 1 });
+  if (errorLines.length) sections.push({ key: 'error', priority: 2, height: errorLines.length });
   // One bounded task tree replaces the independent plan and todo lists.
   if (taskRows.length) sections.push({ key: 'tasks', priority: 5, height: taskRows.length });
 
@@ -164,6 +172,7 @@ export function DynamicRegion() {
   const tailRows = allocated.get('tail') ?? 0;
   const errorRows = allocated.get('error') ?? 0;
   const tasksRows = allocated.get('tasks') ?? 0;
+  const queueRows = allocated.get('queue') ?? 0;
 
   return (
     <Box flexDirection="column">
@@ -173,9 +182,31 @@ export function DynamicRegion() {
           <WorkingIndicator />
         </Box>
       )}
+      {paragraphGap && tailRows > 1 && <Box height={1} />}
       {showTail && tailRows > 0 && renderTail(tail, termWidth, state.streamFenceOpen)}
-      {showError && errorRows > 0 && renderError(state.error!, errorRows, termWidth)}
       {tasksRows > 0 && renderTaskTree(taskTreeRows(taskItems, tasksRows), termWidth)}
+      {queueRows > 0 && renderQueue(state.queue, queueRows, termWidth, QUEUE_UI[langOf(config.language)].preview)}
+      {errorRows > 0 && renderError(errorLines, errorRows, termWidth)}
+    </Box>
+  );
+}
+
+function renderQueue(queue: string[], rows: number, termWidth: number, label: string) {
+  const start = queue.length - rows;
+  const width = Math.max(1, termWidth - 1);
+  return (
+    <Box flexDirection="column" height={rows} overflow="hidden" flexShrink={0}>
+      {queue.slice(start).map((input, index) => {
+        const lineEnd = input.search(/[\r\n\u2028\u2029]/u);
+        const firstLine = lineEnd === -1 ? input : input.slice(0, lineEnd);
+        const preview = stripVTControlCharacters(firstLine).replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ');
+        const suffix = lineEnd === -1 ? '' : '…';
+        return (
+          <Text key={start + index} dimColor wrap="truncate-end">
+            {capLine(`  ${label} · ${preview}${suffix}`, width)}
+          </Text>
+        );
+      })}
     </Box>
   );
 }
@@ -243,13 +274,12 @@ function renderTail(tail: string, termWidth: number, inCode: boolean) {
 }
 
 /** 错误信息：最多 ERROR_MAX 行，逐行按宽度截断 */
-function renderError(error: string, lines: number, termWidth: number) {
+function renderError(errorLines: string[], lines: number, termWidth: number) {
   const maxWidth = Math.max(8, termWidth - 3);
-  const textLines = error.split('\n').slice(0, lines).map(l => capLine(l, maxWidth));
   return (
     <Box key="error" flexDirection="column" height={lines} overflow="hidden" flexShrink={0}>
-      {textLines.map((line, i) => (
-        <Text key={i} color="red">  {line}</Text>
+      {errorLines.slice(0, lines).map((line, i) => (
+        <Text key={i} color="red">  {capLine(line, maxWidth)}</Text>
       ))}
     </Box>
   );

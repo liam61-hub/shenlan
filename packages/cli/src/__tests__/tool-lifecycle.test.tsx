@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { render } from 'ink';
-import type { ShenlanConfig } from '@shenlan/core';
+import type { Message, ShenlanConfig } from '@shenlan/core';
 import type { AgentCallbacks } from '../repl.js';
 import type { AppAction, AppState } from '../context.js';
 import { baseState, makeTtyStream, TuiHarness } from './scrollback-harness.js';
 import { reducer } from '../app.js';
-import { useAgentLoop } from '../hooks/useAgentLoop.js';
+import { invalidateActiveLoop, useAgentLoop } from '../hooks/useAgentLoop.js';
 import { shellActivities } from '../shell-activity.js';
 
 vi.mock('../repl.js', async importOriginal => ({
@@ -19,8 +19,12 @@ const config: ShenlanConfig = {
   permissions: { mode: 'bypassPermissions', allow: [], deny: [] }, skills: [], mcpServers: [],
 };
 
-function Runner({ state, dispatch }: { state: AppState; dispatch: React.Dispatch<AppAction> }) {
-  useAgentLoop({ state, dispatch, config, model: 'test' });
+function Runner({ state, dispatch, checkpoint = () => {} }: {
+  state: AppState;
+  dispatch: React.Dispatch<AppAction>;
+  checkpoint?: (messages: Message[]) => void;
+}) {
+  useAgentLoop({ state, dispatch, config, checkpoint });
   return null;
 }
 
@@ -33,6 +37,7 @@ describe('tool lifecycle in live scrollback', () => {
     vi.mocked(runAgentLoop).mockImplementation(async (_input, _config, _messages, cb) => {
       callbacks = cb;
       await new Promise<void>(resolve => { release = resolve; });
+      return 'completed';
     });
     let state = baseState();
     const dispatch = (action: AppAction) => { state = reducer(state, action); };
@@ -40,7 +45,7 @@ describe('tool lifecycle in live scrollback', () => {
       stdout: makeTtyStream('stdout'), stdin: makeTtyStream('stdin'), patchConsole: false, exitOnCtrlC: false,
     });
     try {
-      state = baseState({ submitSeq: 1, messages: [{ role: 'user', content: 'work' }] });
+      state = baseState({ activeTurn: 1, submitSeq: 1, messages: [{ role: 'user', content: 'work' }] });
       app.rerender(<Runner state={state} dispatch={dispatch} />);
       await vi.waitFor(() => expect(callbacks).toBeDefined());
       const cb = callbacks!;
@@ -76,6 +81,62 @@ describe('tool lifecycle in live scrollback', () => {
       expect(bytes).toContain('5 passed');
       expect(bytes).not.toContain('\x1b[3J');
       expect(state.history.filter(item => item.content === 'cargo test started')).toHaveLength(2);
+    } finally {
+      release?.();
+      app.unmount();
+    }
+  });
+});
+
+describe('interactive turn lifecycle', () => {
+  it.each([false, true])('only checkpoints after the current loop returns (cleared=%s)', async cleared => {
+    let completeResponse!: () => void;
+    let release!: () => void;
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (_input, _config, messages, callbacks) => {
+      completeResponse = () => {
+        messages.push({ role: 'assistant', content: 'Final line' });
+        callbacks.onToken('Final line');
+        callbacks.onComplete();
+      };
+      await new Promise<void>(resolve => { release = resolve; });
+      return 'completed';
+    });
+    let state = reducer(baseState(), { type: 'SUBMIT_INPUT', input: 'first' });
+    state = reducer(state, { type: 'SUBMIT_INPUT', input: 'second' });
+    const dispatched: AppAction[] = [];
+    const dispatch = (action: AppAction) => {
+      dispatched.push(action);
+      state = reducer(state, action);
+    };
+    const checkpoint = vi.fn(() => expect(dispatched.some(action => action.type === 'TURN_FINISHED')).toBe(false));
+    const app = render(<Runner state={state} dispatch={dispatch} checkpoint={checkpoint} />, {
+      stdout: makeTtyStream('stdout'), stdin: makeTtyStream('stdin'), patchConsole: false, exitOnCtrlC: false,
+    });
+    try {
+      await vi.waitFor(() => expect(completeResponse).toBeDefined());
+      if (cleared) {
+        invalidateActiveLoop();
+        state = reducer(state, { type: 'CLEAR_SESSION' });
+      }
+      completeResponse();
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(dispatched.some(action => action.type === 'TURN_FINISHED')).toBe(false);
+      release();
+      if (cleared) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(dispatched).toEqual([]);
+        expect(state.messages).toEqual([]);
+        expect(checkpoint).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(state.activeTurn).toBeNull());
+        expect(checkpoint).toHaveBeenCalledWith([
+          { role: 'user', content: 'first', submittedAt: expect.any(Number) },
+          { role: 'assistant', content: 'Final line' },
+        ]);
+        expect(state.history.at(-1)?.content).toBe('Final line');
+        expect(state.queue).toEqual(['second']);
+        expect(state.queuePaused).toBe(false);
+      }
     } finally {
       release?.();
       app.unmount();

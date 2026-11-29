@@ -4,6 +4,7 @@ import { Box } from 'ink';
 import { render } from 'ink';
 import chalk from 'chalk';
 import { MessageItem, formatDivider, formatUserBlock, renderMarkdown } from '../components/MessageItem.js';
+import { setLightBackground } from '../terminal-background.js';
 import { makeTtyStream } from './scrollback-harness.js';
 import { displayWidth } from '../markdown-utils.js';
 import { StreamingLine } from '../components/StreamingLine.js';
@@ -54,6 +55,43 @@ describe('renderMarkdown（MessageItem 渲染器）', () => {
     const raw = renderToRaw(<MessageItem role="assistant" content={'## **位置**\n位于汉口。'} />);
     expect(raw).toContain('◆ ');
     expect(raw).not.toContain('1. ◆');
+  });
+
+  it('浅色背景下标题改用深色高对比配色（黑/蓝），◆ 标记保持品红', () => {
+    setLightBackground(true);
+    try {
+      const raw = renderToRaw(
+        <MessageItem
+          role="assistant"
+          content={'## **名称与来历**\n巴公房子由俄商投资兴建。\n\n## **位置**\n位于汉口。\n\n## **建筑特色**\n具有三角形平面。\n\n### 小节\n深色模式用青色。'}
+        />,
+      );
+      expect(raw).toContain('\x1b[34m1. ');
+      expect(raw).toContain('\x1b[34m3. ');
+      expect(raw).toContain('\x1b[35m◆ ');
+      expect(raw).toContain('\x1b[30m');
+      expect(raw).toContain('名称与来历');
+      expect(raw).toContain('小节');
+      // 深色主题的白色标题与青色编号在浅色模式不再出现
+      expect(raw).not.toContain('\x1b[37m');
+      expect(raw).not.toContain('\x1b[36m1. ');
+    } finally {
+      setLightBackground(false);
+    }
+  });
+
+  it('uses the light palette for streamed headings and ordered list titles', () => {
+    setLightBackground(true);
+    try {
+      expect(renderToRaw(<StreamingLine text="## Main heading" />)).toContain('\x1b[30mMain heading');
+      expect(renderToRaw(<StreamingLine text="### Subheading" />)).toContain('\x1b[34m  Subheading');
+      const ordered = renderToRaw(<StreamingLine text="1. Ordered heading: explanatory text." />);
+      expect(ordered).toContain('\x1b[34m1.');
+      expect(ordered).toContain('\x1b[34mOrdered heading:');
+    } finally {
+      setLightBackground(false);
+    }
+    expect(renderToRaw(<StreamingLine text="## Main heading" />)).toContain('\x1b[37mMain heading');
   });
 
   it('会话文本的重点词按语义着色，流式行沿用相同高亮', () => {
@@ -215,20 +253,22 @@ describe('renderMarkdown（MessageItem 渲染器）', () => {
     expect(raw).toContain('\x1b[33m'); // Yellow section title.
   });
 
-  it('标题在上一行非空时前加 1 空行，空行时不重复加', () => {
-    // 正文 + 标题 → 正文/空行/标题 3 个节点
-    expect(renderMarkdown('正文\n# 标题').length).toBe(3);
-    // 标题前已是空行 → 不额外加空行
+  it('uses only the paragraph breaks supplied before headings', () => {
+    expect(renderMarkdown('正文\n# 标题').length).toBe(2);
     expect(renderMarkdown('正文\n\n# 标题').length).toBe(3);
-    // 首行标题 → 不加空行
     expect(renderMarkdown('# 标题').length).toBe(1);
   });
 
-  it('表格在上一行非空时前加 1 空行', () => {
+  it('uses only the paragraph breaks supplied before tables', () => {
     const md = '正文\n| a | b |\n|---|---|\n| 1 | 2 |';
-    expect(renderMarkdown(md).length).toBe(3); // 正文 + 空行 + 表格块
+    expect(renderMarkdown(md).length).toBe(2);
     const mdWithBlank = '正文\n\n| a | b |\n|---|---|\n| 1 | 2 |';
-    expect(renderMarkdown(mdWithBlank).length).toBe(3); // 正文 + 空行 + 表格块
+    expect(renderMarkdown(mdWithBlank).length).toBe(3);
+  });
+
+  it('collapses repeated paragraph gaps and preserves empty source lines inside code', () => {
+    const text = renderToText(<MessageItem role="assistant" content={'\nFirst\n\n\nSecond\n```js\nalpha\n\nbeta\n```\nEnd\n\n'} />);
+    expect(text.replace(/^ +/gm, '').trim()).toBe('First\n\nSecond\njs\nalpha\n\nbeta\nEnd');
   });
 });
 

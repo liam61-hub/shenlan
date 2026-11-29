@@ -88,6 +88,24 @@ describe('routeModelAsync — LLM 一次性任务分类', () => {
     expect(joined).toContain('deep_reasoning');
   });
 
+  it('keeps the replacement turn model when an invalidated classifier finishes late', async () => {
+    let resolveOld!: (response: Awaited<ReturnType<typeof chat>>) => void;
+    const response = (content: string): Awaited<ReturnType<typeof chat>> => ({
+      id: 'x', model: 'm',
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
+    });
+    vi.mocked(chat).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    vi.mocked(chat).mockResolvedValueOnce(response('general'));
+    const config = configWith({ deepseek: 'sk-ds' });
+    const control = new AbortController();
+    const old = routeModelSticky('Old task', config, control.signal);
+    control.abort();
+    expect(await routeModelSticky('New task', config)).toBe('deepseek-v4-flash');
+    resolveOld(response('coding'));
+    await old;
+    expect(await routeModelSticky('Another task', config)).toBe('deepseek-v4-flash');
+  });
+
   it('routeModelSticky 会话粘性走分类路径（async）', async () => {
     vi.mocked(chat).mockResolvedValue({
       id: 'x', model: 'm',
@@ -138,5 +156,21 @@ describe('routeModelAsync — 输入模态检测（@图片 → 视觉模型）',
     });
     await routeModelAsync('你好', configWith({ deepseek: 'sk-ds' }));
     expect(consumeRouteDegradedNotice()).toBeNull();
+  });
+});
+
+describe('classifier cancellation', () => {
+  beforeEach(() => { vi.clearAllMocks(); enableAuto(); resetSessionSticky(); });
+  it('passes caller cancellation through to classification', async () => {
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+    vi.mocked(chat).mockImplementation(async (_config, _messages, _tools, signal) => {
+      receivedSignal = signal;
+      controller.abort();
+      throw new Error('cancelled');
+    });
+    await routeModelAsync('hello', configWith({ deepseek: 'test' }), controller.signal);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(receivedSignal?.aborted).toBe(true);
   });
 });

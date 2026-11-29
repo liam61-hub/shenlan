@@ -139,6 +139,9 @@ export { validateToolArguments } from './tools/schema-validation.js';
 export type { ArgumentValidationResult } from './tools/schema-validation.js';
 export { executeToolCall } from './tools/execute.js';
 export type { ToolExecutionOptions, ToolExecutionResult, ToolApprovalRequest } from './tools/execute.js';
+export { prepareReadOnlyShell } from './tools/read-only-shell.js';
+export type { ReadOnlyShellCommand } from './tools/read-only-shell.js';
+export { prepareShellCommand, verifyShellCommand, type PreparedShellCommand } from './tools/direct-shell.js';
 export {
   executeToolWithTimeout,
   TOOL_TIMEOUTS,
@@ -170,7 +173,7 @@ export {
 } from './background-tasks.js';
 export type { BackgroundRunner, BackgroundInjection, BackgroundEvent } from './background-tasks.js';
 
-export { isHighRiskCommand, HIGH_RISK_PATTERNS } from './tools/shell.js';
+export { canExecuteReadOnlyShell, isHighRiskCommand, HIGH_RISK_PATTERNS } from './tools/shell.js';
 export { IMAGE_MIMES, encodeImageAsDataUrl } from './tools/view-image.js';
 export { setTranscribeRunner, whisperTranscribeRunner } from './tools/transcribe-media.js';
 export type { TranscribeRequest, TranscribeRunner } from './tools/transcribe-media.js';

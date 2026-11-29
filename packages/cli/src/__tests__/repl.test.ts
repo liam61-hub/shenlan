@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Message, ShenlanConfig, StreamCallbacks } from '@shenlan/core';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { getToolDetail } from '../repl.js';
 
 // repl.ts 依赖的 core 模块：mock 掉网络与工具执行，其余保留真实实现
@@ -21,7 +18,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
     getTool: vi.fn(() => ({
       name: 'read',
       description: 'read a file',
-      parameters: {},
+      inputSchema: { type: 'object' },
       execute: async () => ({ content: '', isError: false }),
     })),
   };
@@ -578,10 +575,11 @@ describe('runAgentLoop — /goal 长任务模式', () => {
   });
 });
 
-describe('压缩摘要模型预算与 usage', () => {
+describe('压缩摘要模型 usage', () => {
   const summaryConfig: ShenlanConfig = {
     ...baseConfig,
     model: { ...baseConfig.model, apiKey: 'test-summary' },
+    providerKeys: { deepseek: 'test-summary' },
   };
 
   beforeEach(() => {
@@ -813,4 +811,91 @@ it('preserves the final test summary when polling a background check', async () 
   expect(onShellActivity).toHaveBeenCalledTimes(3);
   expect(onShellActivity.mock.calls[2][0]).toMatchObject({ id: 'poll', phase: 'finished', activities: [{ label: 'cargo test' }] });
   expect(onShellActivity.mock.calls[2][0].output).toContain('5 passed');
+});
+
+describe('interactive turn outcomes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStop();
+    resetSessionSticky();
+    resetCompressionState();
+    setMode('bypassPermissions');
+  });
+
+  const messages = (): Message[] => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Task' }];
+
+  it.each([
+    ['short answer', 'completed'],
+    ['', 'failed'],
+  ] as const)('reports the outcome of a final response %j', async (content, outcome) => {
+    installChatScript([() => textMsg(content), () => textMsg(content)]);
+    await expect(runAgentLoop('', baseConfig, messages(), harness().callbacks)).resolves.toBe(outcome);
+  });
+
+  it('reports cancellation even if the stream delivers a response after the signal', async () => {
+    const control = new AbortController();
+    vi.mocked(chatStream).mockImplementationOnce(async (_config, _messages, _tools, cb) => {
+      control.abort();
+      cb.onComplete(textMsg('late reply'));
+    });
+    const conversation = messages();
+    await expect(runAgentLoop('', baseConfig, conversation, harness().callbacks, control.signal)).resolves.toBe('cancelled');
+    expect(conversation.some(m => m.role === 'assistant')).toBe(false);
+  });
+
+  it('reports exhausted continuation budget as failure and retains the partial output', async () => {
+    vi.mocked(chatStream).mockImplementation(async (_config, _messages, _tools, cb) => {
+      cb.onComplete(textMsg('partial reply'), undefined, { finishReason: 'length' });
+    });
+    const conversation = messages();
+    await expect(runAgentLoop('', baseConfig, conversation, harness().callbacks)).resolves.toBe('failed');
+    expect(conversation.at(-1)?.content).toBe('partial reply');
+  });
+
+  it('reports loop guard stops as failures', async () => {
+    installChatScript(Array.from({ length: 11 }, () => () => toolCallMsg('{"file_path":"a.txt"}')));
+    await expect(runAgentLoop('', baseConfig, messages(), harness().callbacks)).resolves.toBe('failed');
+  });
+
+  it('retains partial text and pauses when a stream closes before its terminal event', async () => {
+    vi.mocked(chatStream).mockImplementationOnce(async (_config, _messages, _tools, cb) => {
+      cb.onComplete({ ...toolCallMsg('{}'), content: 'Partial text' }, undefined, { endedEarly: true });
+    });
+    const { callbacks } = harness();
+    const conversation = messages();
+    await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('failed');
+    expect(conversation.at(-1)).toEqual({ role: 'assistant', content: 'Partial text' });
+    expect(executeToolCall).not.toHaveBeenCalled();
+  });
+
+  it('carries an earlier prose plan into a fresh implementation requested by the handoff tool', async () => {
+    setMode('plan');
+    installChatScript([() => toolCallMsg('{}', 'exit_plan_mode'), () => textMsg('Implemented')]);
+    const conversation: Message[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'Old topic' },
+      { role: 'assistant', content: 'Old answer' }, { role: 'user', content: 'Plan request' },
+      { role: 'assistant', content: 'Plan: inspect, update, verify.' }, { role: 'user', content: 'Looks good' },
+    ];
+    const { callbacks } = harness();
+    callbacks.onConfirm = async () => { setMode('default'); return 'allow_clear'; };
+    await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
+    expect(conversation[1]?.content).toContain('Plan: inspect, update, verify.');
+    expect(conversation.some(m => m.content === 'Old answer')).toBe(false);
+  });
+
+  it('waits for plan approval and implements with fresh context when requested', async () => {
+    setMode('plan');
+    installChatScript([() => textMsg('The approved plan'), () => textMsg('Implemented')]);
+    const conversation: Message[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'Previous topic' },
+      { role: 'assistant', content: 'Previous answer' }, { role: 'user', content: 'Plan request' },
+    ];
+    const { callbacks } = harness();
+    callbacks.onConfirm = async () => { setMode('default'); return 'allow_clear'; };
+    await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
+    expect(conversation).toHaveLength(3);
+    expect(conversation[1]?.content).toContain('The approved plan');
+    expect(conversation[1]?.content).toContain('Plan request');
+    expect(conversation.some(m => m.content === 'Previous topic')).toBe(false);
+  });
 });

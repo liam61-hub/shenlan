@@ -5,7 +5,8 @@
  * 按输入模态、任务类型、上下文大小自动匹配
  */
 import type { ShenlanConfig, Message } from '@shenlan/core';
-import { hasProviderKey, getPrice, fallbackPriceFor, setActiveModel, chat, resolveApiKey, resolveBaseUrl, resolveModelProvider, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
+import { hasProviderKey, getPrice, fallbackPriceFor, setActiveModel, resolveApiKey, resolveModelProvider, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
+import { requestAuxiliary } from './auxiliary-request.js';
 import { getModel, setModel, DEFAULT_MODEL } from './commands/model.js';
 
 type RoutingPolicy = 'cost-first' | 'quality-first' | 'manual';
@@ -216,7 +217,7 @@ function classifierModel(config?: ShenlanConfig): CatalogModel | null {
  * LLM 一次性任务分类（flash 小 maxTokens 单次调用）：
  * 无可用 key / 调用失败 / 输出非枚举值 → 回退关键词启发式（detectTaskType）。
  */
-async function classifyTaskAsync(input: string, config?: ShenlanConfig): Promise<TaskType> {
+async function classifyTaskAsync(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<TaskType> {
   const classifier = classifierModel(config);
   if (!classifier || !config) return detectTaskType(input);
   const apiKey = resolveApiKey(config, classifier.provider);
@@ -227,19 +228,10 @@ async function classifyTaskAsync(input: string, config?: ShenlanConfig): Promise
     { role: 'user', content: input.slice(0, 2000) },
   ];
   try {
-    const withTimeout = new Promise<Awaited<ReturnType<typeof chat>>>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('classify timeout')), CLASSIFY_TIMEOUT_MS);
-      chat({
-        baseUrl: resolveBaseUrl(config, classifier.model),
-        apiKey,
-        model: classifier.model,
-        maxTokens: 16,
-      }, messages).then(
-        (resp) => { clearTimeout(timer); resolve(resp); },
-        (err) => { clearTimeout(timer); reject(err); },
-      );
+    const resp = await requestAuxiliary(config, classifier.model, messages, {
+      maxTokens: 16, timeoutMs: CLASSIFY_TIMEOUT_MS, signal,
     });
-    const resp = await withTimeout;
+    if (!resp) return detectTaskType(input);
     const text = (resp.choices[0]?.message?.content ?? '').trim().toLowerCase();
     if (['coding', 'deep_reasoning', 'long_context', 'general'].includes(text)) {
       return text as TaskType;
@@ -251,7 +243,7 @@ async function classifyTaskAsync(input: string, config?: ShenlanConfig): Promise
 }
 
 /** 异步路由：LLM 一次性分类（失败回退启发式）替代同步关键词路径（生产路径） */
-export async function routeModelAsync(input: string, config?: ShenlanConfig): Promise<string> {
+export async function routeModelAsync(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string> {
   if (policy === 'manual') return lockedModel || getModel();
 
   // 目录外模型 + 可用 key → 直接采用配置模型（与 routeModel 同步语义一致）
@@ -261,12 +253,14 @@ export async function routeModelAsync(input: string, config?: ShenlanConfig): Pr
   const available = availableModels(config);
 
   // 输入模态：图片 → 优先视觉模型（qwen-vl）；无视觉模型可用时降级文本模型并提示
+  let degradedNotice: string | null = null;
   if (detectModality(input) === 'image') {
-    const vision = pickVisionModel(config);
+    const vision = pickVisionModel(config, notice => { degradedNotice = notice; });
     if (vision) return vision;
   }
 
-  const taskType = await classifyTaskAsync(input, config);
+  const taskType = await classifyTaskAsync(input, config, signal);
+  if (degradedNotice && !signal?.aborted) routeDegradedNotice = degradedNotice;
   if (available.length === 0) return fallbackRoute(taskType, config);
   return routeWithTaskType(taskType, available, config);
 }
@@ -276,9 +270,11 @@ export async function routeModelAsync(input: string, config?: ShenlanConfig): Pr
  * 中途发图单向升级：sticky 为非视觉模型且输入含图片（policy 非 manual）→ 切换为可用视觉模型
  * 并提示（视觉 → 文本不降级，避免抖动）；manual 锁定尊重用户手选不升级。
  */
-export async function routeModelSticky(input: string, config?: ShenlanConfig): Promise<string> {
+export async function routeModelSticky(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string> {
   if (!sessionStickyModel) {
-    sessionStickyModel = await routeModelAsync(input, config);
+    const routedModel = await routeModelAsync(input, config, signal);
+    if (signal?.aborted) return routedModel;
+    sessionStickyModel = routedModel;
     setActiveModel(sessionStickyModel);
     return sessionStickyModel;
   }
@@ -307,13 +303,15 @@ export function isVisionModel(model: string): boolean {
  * 可用视觉模型择优（modalities 含 image 的目录模型按 tier/价选优）。
  * 无视觉模型但有可用文本集时写一次性降级提示；返回 null = 无可用视觉模型。
  */
-export function pickVisionModel(config?: ShenlanConfig): string | null {
+export function pickVisionModel(
+  config?: ShenlanConfig,
+  onDegraded: (notice: string) => void = notice => { routeDegradedNotice = notice; },
+): string | null {
   const available = availableModels(config);
   const visionModels = available.filter((m) => m.modalities.includes('image'));
   if (visionModels.length > 0) return pickBest(visionModels, true).model;
   if (available.length > 0) {
-    routeDegradedNotice =
-      '输入包含图片但无可用视觉模型（qwen-vl）——已按文本模型路由，图片内容不会被解读（可先 /config 配置 qwen key）';
+    onDegraded('输入包含图片但无可用视觉模型（qwen-vl）——已按文本模型路由，图片内容不会被解读（可先 /config 配置 qwen key）');
   }
   return null;
 }

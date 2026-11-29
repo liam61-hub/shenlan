@@ -782,6 +782,10 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     // 弹窗紧贴消息（标题在消息之后 5 行内，含时间分隔线/空行），中间无大片空白
     expect(titleIdx).toBeGreaterThan(msgIdx);
     expect(titleIdx - msgIdx).toBeLessThanOrEqual(5);
+    expect(lines[titleIdx]).toMatch(/^  │ Would you/);
+    expect(lines[titleIdx + 1]).toMatch(/^  │ +\$ npm run build/);
+    expect(lines.slice(titleIdx + 2, escIdx).every(line => /^  │ /.test(line))).toBe(true);
+    expect(lines[escIdx]).toMatch(/^  │ /);
     // 输入区隐藏：状态行只来自头部 StatusBar（弹窗之前），
     // 弹窗末行（Esc 提示）之后无输入框内容（提示符/输入行/状态行）
     expect(escIdx).toBeGreaterThan(titleIdx);

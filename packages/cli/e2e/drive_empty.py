@@ -18,9 +18,10 @@ import signal
 import socketserver
 import threading
 import time
-from terminal_text import plain_terminal_text
 
-PORT = 9905
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+
+PORT = 0  # Let the OS reserve an available local port.
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work12"
@@ -32,6 +33,8 @@ CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
+
+prepare_fixture(HOME, WORK)
 
 count = 0
 lock = threading.Lock()
@@ -80,13 +83,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(SCRATCH + "/empty-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         try:
             parsed = json.loads(body)
@@ -119,20 +124,17 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 server = Server(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ["HOME"] = HOME
-    os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-    os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-    os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-    os.environ["SHENLAN_API_KEY"] = "test-key"
-    os.chdir(WORK)
+    configure_child(HOME, WORK, PORT)
     node = shutil.which("node")
     os.execv(node, [node, CLI])
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -153,16 +155,11 @@ def drain(timeout):
 
 
 def wait_until(marker, timeout=10):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if marker in plain_terminal_text(out):
-            return True
-        if not drain(0.5):
-            return False
-    return marker in plain_terminal_text(out)
+    return wait_for(lambda: marker in clean_text(out), drain, timeout)
 
 
 def send(text):
+    drain(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.4)
     os.write(fd, b"\r")
@@ -181,7 +178,7 @@ drain(5.0)
 
 # 1) 工具轮 → 弹窗 → y → 模型返回空回复（应自动重试）
 send("写个文件")
-check("popup shown", wait_until("e1.txt"))
+check("popup shown", wait_until("要创建这个文件吗？") and wait_until("Esc 说明原因"))
 os.write(fd, b"y")
 check("empty reply retried", wait_until("第一次空回复已兜底。"))
 
@@ -200,24 +197,11 @@ with lock:
     reqs = count
 check("no empty assistant in any payload", bad_total == 0, "bad=%s" % bad_total)
 check("requests advanced", reqs >= 7, "reqs=%s" % reqs)
+check("tool write completed", pathlib.Path(WORK, "e1.txt").read_text(encoding="utf-8") == "x")
 
 send("/exit")
-deadline = time.time() + 10
-code = None
-while time.time() < deadline:
-    try:
-        wpid, status = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        code = 0
-        break
-    if wpid == pid:
-        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-        break
-    drain(0.5)
+code = wait_exit(pid, drain)
 check("clean exit", code == 0, "code=%s" % code)
-if code is None:
-    os.kill(pid, signal.SIGKILL)
-    os.waitpid(pid, 0)
 
 server.shutdown()
 with open(CAPTURE, "wb") as f:

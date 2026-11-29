@@ -19,7 +19,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
     getTool: vi.fn(() => ({
       name: 'shell',
       description: 'run a command',
-      parameters: {},
+      inputSchema: { type: 'object' },
       execute: async () => ({ content: 'executed ok', isError: false }),
     })),
   };

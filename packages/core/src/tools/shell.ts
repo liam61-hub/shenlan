@@ -13,11 +13,22 @@
  * Windows 编码处理：cmd.exe 输出为 GBK（代码页 936），Node.js 默认 UTF-8 解码会乱码。
  * 使用原始 Buffer 累积 + 检测到 UTF-8 解码失败时自动回退到 GBK。
  */
-import { spawn, spawnSync } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { devNull } from 'node:os';
+import { basename, join } from 'node:path';
+import {
+  readOnlyInvocation, readOnlyProgram, workspaceGitDirectory, type ReadOnlyShellCommand,
+} from './read-only-shell.js';
+import { splitShellWords } from './shell-words.js';
+import { verifyShellCommand, type PreparedShellCommand } from './direct-shell.js';
 import { maskSensitive } from '../security.js';
-import { registerTool } from './index.js';
+import { registerTool, type ToolResult } from './index.js';
+
+const gitNullDevice = process.platform === 'win32' ? 'NUL' : devNull;
 
 /** 默认超时（对齐 Claude Code BASH_DEFAULT_TIMEOUT_MS = 120s） */
 export const SHELL_DEFAULT_TIMEOUT_MS = 120_000;
@@ -47,10 +58,14 @@ export const HIGH_RISK_PATTERNS: RegExp[] = [
 ];
 
 /** 高危命令检测：命中返回对应 pattern（供错误提示），否则 null */
-export function isHighRiskCommand(command: string): RegExp | null {
+export function isHighRiskCommand(command: string, prepared?: PreparedShellCommand): RegExp | null {
   if (!command) return null;
+  const normalized = (program: string, args: readonly string[]) =>
+    [basename(program).replace(/\.(?:exe|com)$/iu, ''), ...args].join(' ');
+  const literalCommands = splitShellWords(command)?.map(([program, ...args]) => normalized(program!, args)) ?? [];
+  if (prepared) literalCommands.push(normalized(prepared.file, prepared.argv));
   for (const pattern of HIGH_RISK_PATTERNS) {
-    if (pattern.test(command)) return pattern;
+    if (pattern.test(command) || literalCommands.some(literal => pattern.test(literal))) return pattern;
   }
   return null;
 }
@@ -65,6 +80,7 @@ export interface BackgroundTask {
   chunks: Buffer[];
   totalBytes: number;
   child?: ChildProcess;
+  sanitizeOutput?: (text: string) => string;
 }
 
 /** 进程级后台任务注册表（模块内共享，TUI / headless / sub-agent 共用） */
@@ -112,7 +128,29 @@ function decodeBuffer(buf: Buffer): string {
 /** 读取任务输出（脱敏 + 取末尾 N 字符，避免撑爆上下文） */
 function readTaskOutput(task: BackgroundTask, maxChars: number): string {
   const text = decodeBuffer(Buffer.concat(task.chunks));
-  return maskSensitive(text).slice(-maxChars);
+  return maskSensitive(task.sanitizeOutput?.(text) ?? text).slice(-maxChars);
+}
+
+function sanitizeGitRemoteOutput(text: string): string {
+  return text.split('\n').map(line => {
+    if (!line.trim()) return line;
+    const match = /^([^\s]+\t)(.+?)( \((?:fetch|push)\)\r?)$/u.exec(line);
+    if (!match) return '[Unrecognized remote output omitted]';
+    const [, name = '', address = '', operation = ''] = match;
+    if (/^[a-z][a-z0-9+.-]*::/iu.test(address)) return name + '[Remote helper URL omitted]' + operation;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//iu.test(address)) return line;
+    try {
+      const parsed = new URL(address);
+      if (!parsed.username && !parsed.password && !parsed.search && !parsed.hash) return line;
+      parsed.username = '';
+      parsed.password = '';
+      parsed.search = '';
+      parsed.hash = '';
+      return name + parsed.href + operation;
+    } catch {
+      return name + '[Invalid remote URL omitted]' + operation;
+    }
+  }).join('\n');
 }
 
 /** 按进程组整体终止（Windows 用 taskkill /T，POSIX 用负 pid 发信号） */
@@ -132,6 +170,274 @@ function killProcessGroup(child: ChildProcess | undefined): void {
   try {
     child.kill('SIGTERM');
   } catch { /* 已退出 */ }
+}
+
+interface DirectCommand {
+  file: string;
+  argv: string[];
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  sanitizeOutput?: (text: string) => string;
+}
+
+async function directCommand(
+  invocation: NonNullable<ReturnType<typeof readOnlyInvocation>>,
+  command: NonNullable<ReturnType<typeof readOnlyInvocation>>['commands'][number],
+  signal?: AbortSignal,
+): Promise<DirectCommand | undefined> {
+  const { cwd } = invocation;
+  const { name, argv } = command;
+  const { file, env } = readOnlyProgram(name, invocation.workspace);
+  if (!file && name === 'pwd' && process.platform === 'win32') {
+    return { file: process.execPath, argv: ['-e', 'console.log(process.cwd())'], cwd, env };
+  }
+  if (!file) return;
+  if (name !== 'git') return { file, argv, cwd, env };
+
+  const root = workspaceGitDirectory(invocation.workspace, cwd);
+  if (!root) return;
+  const gitDir = join(root, '.git');
+  const config = join(gitDir, 'config');
+  if (!lstatSync(config, { throwIfNoEntry: false })?.isFile() ||
+      lstatSync(join(gitDir, 'commondir'), { throwIfNoEntry: false }) ||
+      lstatSync(join(gitDir, 'objects', 'info', 'alternates'), { throwIfNoEntry: false })) return;
+  const metadata = await readdir(gitDir, { withFileTypes: true, recursive: true });
+  if (metadata.some(entry => entry.isSymbolicLink()) || signal?.aborted) return;
+
+  const gitEnv = {
+    ...env,
+    GIT_DIR: gitDir,
+    GIT_WORK_TREE: root,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: gitNullDevice,
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: '',
+    GIT_LITERAL_PATHSPECS: '1',
+  };
+  // Inspect local config without following includes. Git can invoke clean filters
+  // during status/diff even with external diff and textconv turned off.
+  const localConfig = await new Promise<string | undefined>(resolve => {
+    execFile(file, ['--no-pager', 'config', '--file', config, '--no-includes', '--null', '--name-only', '--list'], {
+      cwd, env: gitEnv, windowsHide: true, encoding: 'utf8', timeout: 2_000, signal,
+    }, (error, stdout) => resolve(error ? undefined : stdout));
+  });
+  if (localConfig === undefined || localConfig.split('\0').some(key =>
+    /^(?:include(?:if)?\.|filter\.|core\.fsmonitor$|extensions\.(?:worktreeconfig|partialclone)$|remote\..+\.promisor$)/iu.test(key))) return;
+
+  return {
+    file, cwd, env: gitEnv,
+    sanitizeOutput: argv[0] === 'remote' && argv.length > 1 ? sanitizeGitRemoteOutput : undefined,
+    argv: ['--no-pager', '-c', 'submodule.recurse=false', '-c', 'color.ui=false',
+      '-c', 'diff.orderFile=' + gitNullDevice, '-c', 'core.attributesFile=' + gitNullDevice,
+      '-c', 'core.excludesFile=' + gitNullDevice, '-c', 'mailmap.file=' + gitNullDevice,
+      '-c', 'core.hooksPath=' + gitNullDevice, ...argv],
+  };
+}
+
+async function readOnlyCommands(
+  prepared: ReadOnlyShellCommand, params: Record<string, unknown>, workspace: string, signal?: AbortSignal,
+): Promise<DirectCommand[] | undefined> {
+  try {
+    const invocation = readOnlyInvocation(prepared, params, workspace);
+    if (!invocation) return;
+    const commands: DirectCommand[] = [];
+    for (const command of invocation.commands) {
+      const direct = await directCommand(invocation, command, signal);
+      if (!direct || signal?.aborted) return;
+      commands.push(direct);
+    }
+    return commands;
+  } catch {
+    return;
+  }
+}
+
+async function recheckReadOnlyCommand(
+  prepared: ReadOnlyShellCommand, params: Record<string, unknown>, workspace: string, index: number, signal?: AbortSignal,
+): Promise<DirectCommand | undefined> {
+  try {
+    const invocation = readOnlyInvocation(prepared, params, workspace);
+    if (invocation) return await directCommand(invocation, invocation.commands[index]!, signal);
+  } catch {
+    return;
+  }
+}
+
+export async function canExecuteReadOnlyShell(
+  prepared: ReadOnlyShellCommand, params: Record<string, unknown>, workspace: string, signal?: AbortSignal,
+): Promise<boolean> {
+  return !!await readOnlyCommands(prepared, params, workspace, signal);
+}
+
+export async function executeShell(
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+  direct?: { readOnly?: ReadOnlyShellCommand; approved?: PreparedShellCommand; workspace: string },
+): Promise<ToolResult> {
+  const command = params.command as string;
+  const cwd = params.cwd as string | undefined;
+  const timeoutParam = Number(params.timeout);
+  const timeoutMs = Number.isFinite(timeoutParam) && timeoutParam > 0
+    ? Math.min(timeoutParam, SHELL_MAX_TIMEOUT_MS)
+    : SHELL_DEFAULT_TIMEOUT_MS;
+
+  // 高危命令拦截（独立于权限模式，始终生效；检测函数提取供 CLI 预检复用）
+  const hit = isHighRiskCommand(command, direct?.approved);
+  if (hit) {
+    return {
+      content: `HIGH RISK COMMAND BLOCKED: "${command.slice(0, 100)}" matched security pattern "${hit.source.slice(0, 40)}". This action is blocked regardless of permission mode.`,
+      isError: true,
+    };
+  }
+
+  if (direct?.approved) {
+    const { approved, workspace } = direct;
+    if (!verifyShellCommand(approved, params, workspace)) {
+      return { content: 'The approved executable or working directory changed. Request a new confirmation.', isError: true };
+    }
+    return runShellCommand(command, cwd, timeoutMs, signal, { file: approved.file, cwd: approved.cwd, argv: [...approved.argv] });
+  }
+  if (!direct?.readOnly) return runShellCommand(command, cwd, timeoutMs, signal);
+
+  const commands = await readOnlyCommands(direct.readOnly, params, direct.workspace, signal);
+  if (signal?.aborted) return { content: 'Command aborted', isError: true };
+  if (!commands) {
+    return { content: 'Read-only command could not be executed safely. Use read, search, glob, or web_fetch where applicable.', isError: true };
+  }
+
+  const deadline = performance.now() + timeoutMs;
+  let output = '';
+  for (const [index, validated] of commands.entries()) {
+    const invocation = commands.length === 1 ? validated
+      : await recheckReadOnlyCommand(direct.readOnly, params, direct.workspace, index, signal);
+    const remaining = deadline - performance.now();
+    if (signal?.aborted) return { content: 'Command aborted', isError: true };
+    if (remaining <= 0) return { content: 'Read-only command timed out.\n' + output, isError: true };
+    if (!invocation || !readOnlyInvocation(direct.readOnly, params, direct.workspace)) {
+      return {
+        content: (output ? output.trimEnd() + '\n' : '')
+          + 'Read-only command could not be executed safely. Use read, search, glob, or web_fetch where applicable.',
+        isError: true,
+      };
+    }
+    const result = await runShellCommand(command, cwd, remaining, signal, invocation, commands.length > 1);
+    if (commands.length === 1) return result;
+    if (result.content) output = (output + (output && !output.endsWith('\n') ? '\n' : '') + result.content).slice(-MAX_RETURN_CHARS);
+    if (result.isError) return { content: output, isError: true };
+  }
+  return { content: output || '(no output)' };
+}
+
+function runShellCommand(
+  command: string, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal,
+  invocation?: DirectCommand, compound = false,
+): Promise<ToolResult> {
+  return new Promise((resolve) => {
+    const task: BackgroundTask = {
+      id: `bg-${randomUUID().slice(0, 8)}`,
+      command,
+      startedAt: Date.now(),
+      status: 'running',
+      exitCode: null,
+      chunks: [],
+      totalBytes: 0,
+      sanitizeOutput: invocation?.sanitizeOutput,
+    };
+    let settled = false;
+    let backgrounded = false;
+    let timer: NodeJS.Timeout | undefined;
+    const onAbort = () => {
+      if (settled) return;
+      killProcessGroup(child);
+      finish(`Command aborted: ${command.slice(0, 120)}`, true);
+    };
+
+    const finish = (content: string, isError: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ content, isError });
+    };
+
+    const options: SpawnOptions = {
+      // POSIX process groups keep cancellation and background task behavior consistent.
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    };
+    const child = invocation
+      ? spawn(invocation.file, invocation.argv, { ...options, cwd: invocation.cwd, env: invocation.env, shell: false })
+      : spawn(command, { ...options, cwd, shell: true });
+    task.child = child;
+
+    // 累积输出（丢旧保新，防后台任务无限增长）
+    const pushChunk = (chunk: Buffer) => {
+      let buf = chunk;
+      if (task.totalBytes + buf.length > TASK_OUTPUT_CAP) {
+        while (task.chunks.length > 1 && task.totalBytes + buf.length > TASK_OUTPUT_CAP) {
+          task.totalBytes -= task.chunks.shift()!.length;
+        }
+        if (task.totalBytes + buf.length > TASK_OUTPUT_CAP && buf.length > 0) {
+          buf = buf.slice(buf.length - (TASK_OUTPUT_CAP - task.totalBytes));
+        }
+      }
+      task.chunks.push(buf);
+      task.totalBytes += buf.length;
+    };
+    child.stdout?.on('data', pushChunk);
+    child.stderr?.on('data', pushChunk);
+
+    // 超时 → 转后台继续运行，不杀进程（Claude Code 方案）
+    timer = setTimeout(() => {
+      if (compound) {
+        killProcessGroup(child);
+        finish(`Read-only command timed out after ${formatTimeout(timeoutMs)}`, true);
+        return;
+      }
+      backgrounded = true;
+      pruneBackgroundTasks();
+      backgroundTasks.set(task.id, task);
+      const partial = readTaskOutput(task, 4000);
+      const notice =
+        `Command timed out after ${formatTimeout(timeoutMs)} — still running in the background (id: ${task.id}).\n` +
+        `Check its status with shell_status(id), or terminate with shell_kill(id).` +
+        (partial ? `\n--- partial output ---\n${partial}` : '');
+      finish(notice, false);
+    }, timeoutMs);
+
+    // 用户中止：整组终止（前台未超时场景）
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', (err) => {
+      finish(`Command failed to start: ${err.message}`, true);
+    });
+
+    child.on('close', (code, sig) => {
+      if (!settled) {
+        // 前台正常结束（未超时）
+        const output = readTaskOutput(task, MAX_RETURN_CHARS);
+        if (code === 0) {
+          finish(output || (compound ? '' : '(no output)'), false);
+        } else {
+          finish(
+            `Command exited with code ${code}${sig ? ` (signal ${sig})` : ''}\n${output || `Command failed: ${command.slice(0, 100)}`}`,
+            true,
+          );
+        }
+        return;
+      }
+      // 已转后台：更新任务状态供 shell_status 查询
+      if (backgrounded) {
+        task.exitCode = code;
+        if (task.status !== 'killed') {
+          task.status = code === 0 ? 'completed' : 'failed';
+        }
+      }
+    });
+  });
 }
 
 registerTool({
@@ -159,120 +465,7 @@ registerTool({
     },
     required: ['command'],
   },
-  async execute(params, signal?) {
-    const command = params.command as string;
-    const cwd = params.cwd as string | undefined;
-    const timeoutParam = Number(params.timeout);
-    const timeoutMs = Number.isFinite(timeoutParam) && timeoutParam > 0
-      ? Math.min(timeoutParam, SHELL_MAX_TIMEOUT_MS)
-      : SHELL_DEFAULT_TIMEOUT_MS;
-
-    // 高危命令拦截（独立于权限模式，始终生效；检测函数提取供 CLI 预检复用）
-    const hit = isHighRiskCommand(command);
-    if (hit) {
-      return {
-        content: `HIGH RISK COMMAND BLOCKED: "${command.slice(0, 100)}" matched security pattern "${hit.source.slice(0, 40)}". This action is blocked regardless of permission mode.`,
-        isError: true,
-      };
-    }
-
-    return new Promise((resolve) => {
-      const task: BackgroundTask = {
-        id: `bg-${randomUUID().slice(0, 8)}`,
-        command,
-        startedAt: Date.now(),
-        status: 'running',
-        exitCode: null,
-        chunks: [],
-        totalBytes: 0,
-      };
-      let settled = false;
-      let backgrounded = false;
-      let timer: NodeJS.Timeout | undefined;
-
-      const finish = (content: string, isError: boolean) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve({ content, isError });
-      };
-
-      const child = spawn(command, {
-        shell: true,
-        cwd,
-        // POSIX：独立进程组，便于超时后整组 kill 与后台存活；Windows 用 taskkill 兜底
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      task.child = child;
-
-      // 累积输出（丢旧保新，防后台任务无限增长）
-      const pushChunk = (chunk: Buffer) => {
-        let buf = chunk;
-        if (task.totalBytes + buf.length > TASK_OUTPUT_CAP) {
-          while (task.chunks.length > 1 && task.totalBytes + buf.length > TASK_OUTPUT_CAP) {
-            task.totalBytes -= task.chunks.shift()!.length;
-          }
-          if (task.totalBytes + buf.length > TASK_OUTPUT_CAP && buf.length > 0) {
-            buf = buf.slice(buf.length - (TASK_OUTPUT_CAP - task.totalBytes));
-          }
-        }
-        task.chunks.push(buf);
-        task.totalBytes += buf.length;
-      };
-      child.stdout?.on('data', pushChunk);
-      child.stderr?.on('data', pushChunk);
-
-      // 超时 → 转后台继续运行，不杀进程（Claude Code 方案）
-      timer = setTimeout(() => {
-        backgrounded = true;
-        pruneBackgroundTasks();
-        backgroundTasks.set(task.id, task);
-        const partial = readTaskOutput(task, 4000);
-        const notice =
-          `Command timed out after ${formatTimeout(timeoutMs)} — still running in the background (id: ${task.id}).\n` +
-          `Check its status with shell_status(id), or terminate with shell_kill(id).` +
-          (partial ? `\n--- partial output ---\n${partial}` : '');
-        finish(notice, false);
-      }, timeoutMs);
-
-      // 用户中止：整组终止（前台未超时场景）
-      const onAbort = () => {
-        if (settled) return;
-        killProcessGroup(child);
-        finish(`Command aborted: ${command.slice(0, 120)}`, true);
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-
-      child.on('error', (err) => {
-        finish(`Command failed to start: ${err.message}`, true);
-      });
-
-      child.on('close', (code, sig) => {
-        if (!settled) {
-          // 前台正常结束（未超时）
-          const output = readTaskOutput(task, MAX_RETURN_CHARS);
-          if (code === 0) {
-            finish(output || '(no output)', false);
-          } else {
-            finish(
-              `Command exited with code ${code}${sig ? ` (signal ${sig})` : ''}\n${output || `Command failed: ${command.slice(0, 100)}`}`,
-              true,
-            );
-          }
-          return;
-        }
-        // 已转后台：更新任务状态供 shell_status 查询
-        if (backgrounded) {
-          task.exitCode = code;
-          if (task.status !== 'killed') {
-            task.status = code === 0 ? 'completed' : 'failed';
-          }
-        }
-      });
-    });
-  },
+  execute: executeShell,
 });
 
 /** 查询后台命令状态与输出（对齐 Claude Code BashOutput） */

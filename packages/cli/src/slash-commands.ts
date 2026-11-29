@@ -32,6 +32,7 @@ export const SLASH_COMMANDS = [
   '/clear',
   '/stop',
   '/quit', '/exit', '/q',
+  '/queue',
 ] as const;
 
 /** 斜杠命令说明（联想列表展示用，对齐 Claude Code /mcp 的 name + description 行） */
@@ -46,7 +47,7 @@ export const SLASH_COMMAND_DESCRIPTIONS: Record<string, string> = {
   '/skills': '列出已安装 skills',
   '/memory': '查看本地记忆（edit <name> 编辑 / rm 删除 / open 目录）',
   '/config': '查看/修改配置项（get|set|unset，Tab 补全键路径）',
-  '/permissions': '查看权限模式',
+  '/permissions': '查看权限模式和项目授权，revoke <id> 可撤销',
   '/sessions': '列出会话',
   '/plan': '计划模式 / 计划落盘',
   '/agents': '子代理分解执行任务',
@@ -63,6 +64,7 @@ export const SLASH_COMMAND_DESCRIPTIONS: Record<string, string> = {
   '/cleanup': '清理快照文件',
   '/clear': '清空会话',
   '/stop': '停止当前任务',
+  '/queue': 'View, resume, or clear queued messages',
   '/quit': '退出',
   '/exit': '退出',
   '/q': '退出',

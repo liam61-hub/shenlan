@@ -25,7 +25,9 @@ import socketserver
 import threading
 import time
 
-PORT = 9888
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+
+PORT = 0
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
 WORK = SCRATCH + "/work2"
@@ -43,6 +45,8 @@ try:
     os.remove(LOG)
 except FileNotFoundError:
     pass
+
+prepare_fixture(HOME, WORK)
 
 count = 0
 lock = threading.Lock()
@@ -106,13 +110,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global count
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
+        record_request(SCRATCH + "/mock-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
-        if b"task classifier" in body:
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
             return
         try:
             parsed = json.loads(body)
@@ -145,20 +151,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 server = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), Handler)
+PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ["HOME"] = HOME
-    os.environ["XDG_DATA_HOME"] = HOME + "/.local/share"
-    os.environ["XDG_CONFIG_HOME"] = HOME + "/.config"
-    os.environ["SHENLAN_BASE_URL"] = "http://127.0.0.1:%d" % PORT
-    os.environ["SHENLAN_API_KEY"] = "test-key"
-    os.chdir(WORK)
+    configure_child(HOME, WORK, PORT)
     node = shutil.which("node")
     os.execv(node, [node, CLI])
 
 out = bytearray()
+register_cleanup(lambda: (pid, fd, out), CAPTURE)
 
 
 def drain(timeout):
@@ -179,54 +182,54 @@ def drain(timeout):
 
 
 def send(text):
+    drain(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.4)
     os.write(fd, b"\r")
 
 
-drain(5.0)  # 启动 + 渲染
+failed = []
+
+
+def expect(cond, label):
+    print(("PASS:" if cond else "FAIL:"), label, flush=True)
+    if not cond:
+        failed.append(label)
+
+
+def wait_text(text, offset=0, timeout=20):
+    return wait_for(lambda: text in clean_text(out[offset:]), drain, timeout)
+
+
+expect(wait_text("❯"), "input ready")
 send("权益卡逻辑介绍一下")
+expect(wait_text("任务完成，这是最终答案。", timeout=60), "35 tool rounds completed")
 
-# 等待第一轮完成：连续 6 秒无新输出视为静止（上限 120s）
-deadline = time.time() + 120
-while time.time() < deadline:
-    before = len(out)
-    if not drain(6.0):
-        break
-    if len(out) == before:
-        break
-
+before = len(out)
 send("你好")
-deadline = time.time() + 60
-while time.time() < deadline:
-    before = len(out)
-    if not drain(6.0):
-        break
-    if len(out) == before:
-        break
+expect(wait_text("任务完成，这是最终答案。", before), "follow-up completed")
 
 # 斜杠命令端到端验证：/context 构成 → /compact 压缩（LLM 摘要走 mock 会失败降级规则）→ /model 切换
 send("/context")
 drain(2.0)
 send("/compact")
-drain(4.0)
+expect(wait_text("上下文已压缩"), "compact completed")
 send("/model deepseek-v4-pro")
-drain(2.0)
+expect(wait_text("switched to:"), "model command completed")
 send("/model")
-drain(2.0)
+drain(0.5)
+# /model opens an interactive selector; close it before submitting another task.
+os.write(fd, b"\x1b")
+drain(0.3)
 
 # ---- 权限模式端到端验证 ----
 # 阶段 A：default 模式 → write 工具应弹出确认
+before = len(out)
 send("写个文件")
-drain(3.0)          # 等确认弹窗出现
+expect(wait_text("要创建这个文件吗？"), "default mode requests write confirmation")
 os.write(fd, b"y")  # Yes, proceed
-deadline = time.time() + 60
-while time.time() < deadline:
-    before = len(out)
-    if not drain(6.0):
-        break
-    if len(out) == before:
-        break
+expect(wait_for(lambda: count >= 40 and pathlib.Path(WORK, "perm.txt").exists(), drain) and wait_text("任务完成，这是最终答案。", before), "approved write completed")
+expect(pathlib.Path(WORK, "perm.txt").read_text(encoding="utf-8") == "hi", "approved file content")
 
 # Shift+Tab x3: default -> acceptEdits -> plan -> bypassPermissions.
 os.write(fd, b"\x1b[Z")
@@ -234,34 +237,16 @@ time.sleep(0.5)
 os.write(fd, b"\x1b[Z")
 time.sleep(0.5)
 os.write(fd, b"\x1b[Z")
-drain(1.5)
+expect(wait_text("BYPASS"), "bypass mode selected")
 
 # 阶段 B：bypass 模式 → write 工具不再弹确认
+before = len(out)
 send("再写一个文件")
-deadline = time.time() + 60
-while time.time() < deadline:
-    before = len(out)
-    if not drain(6.0):
-        break
-    if len(out) == before:
-        break
+expect(wait_for(lambda: count >= 42, drain) and wait_text("任务完成，这是最终答案。", before), "bypass write finishes without approval")
+expect("要修改这些文件吗？" not in clean_text(out[before:]), "bypass write does not prompt")
 
 send("/quit")
-time.sleep(0.5)
-send("")
-alive = drain(8.0)
-if alive:
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    drain(1.0)
-
-try:
-    _, status = os.waitpid(pid, 0)
-    exit_code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
-except ChildProcessError:
-    exit_code = 0
+exit_code = wait_exit(pid, drain)
 
 server.shutdown()
 bytes_out = bytes(out)
@@ -270,17 +255,6 @@ with open(CAPTURE, "wb") as f:
     f.write(bytes_out)
 print("captured bytes:", len(out))
 print("requests:", count)
-
-failed = []
-
-
-def expect(cond, label):
-    if cond:
-        print("PASS:", label)
-    else:
-        print("FAIL:", label)
-        failed.append(label)
-
 
 # 请求数：35 轮 noop + 3 文本 + 2 次 write 权限阶段 + /compact 等，合计应 ≥ 40
 expect(count >= 40, "请求数 ≥ 40（实际 %d）" % count)

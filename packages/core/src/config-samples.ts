@@ -33,6 +33,7 @@ const SAMPLE_BASE: Record<string, unknown> = {
     maxSteps: 80,
   },
   context: {
+    taskIsolation: { enabled: true },
     autoCompactTokenLimit: 200_000,
     keepRecentTurns: 20,
     toolOutputLimitChars: 8000,
@@ -117,6 +118,10 @@ export const CONFIG_README_MD = `# shenlan 配置目录
    DEEPSEEK_API_KEY=sk-xxx
    QWEN_API_KEY=sk-xxx
    \`\`\`
+
+## Task relevance checks
+
+\`context.taskIsolation.enabled\` defaults to true, including for existing configs without this field. Set it to false with \`/config set context.taskIsolation.enabled false\`; \`/config unset context.taskIsolation.enabled\` restores the inherited default. Checks use one same-provider lightweight request with a 128-token output limit and a 3-second deadline. Missing credentials, pricing or budget, cancellation and invalid answers are treated as uncertain. Only bounded recent text and raw input are sent; tool results, system messages, images and appended file expansions are excluded. Only clearly unrelated tasks ask whether to keep the current context or start fresh; keeping the current context is the default.
 
 ## 安全
 

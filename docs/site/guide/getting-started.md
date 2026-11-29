@@ -1,20 +1,47 @@
-# 快速开始
+# Getting started
 
-## 发布状态
+## Distribution and prerequisites
 
-公开 npm 版本仍在准备中。正式开放后，安装、升级与版本验证命令会统一发布在本页；开放前不提供私有 registry 凭据或私有仓库访问方式。
+The public preview is available from the [GitHub source repository](https://github.com/liam61-hub/shenlan). There is no public npm package yet. Install Git and Node.js 22+ with npm. Model tasks also require your own provider API key.
 
-## 使用前准备
+## Install from a clean checkout
 
-- Node.js 22 或更高版本。
-- 至少一个受支持模型的 API Key。
-- 一个需要读取、分析或修改的本地工作目录。
+Run these commands in a terminal on macOS/Linux or Windows PowerShell:
 
-## 首次运行流程
+```bash
+git clone https://github.com/liam61-hub/shenlan.git
+cd shenlan
+npm ci
+npm run build
+npm link --workspace @shenlan/cli
+shenlan --version
+shenlan --help
+```
 
-1. 启动 `shenlan`，进入首次配置向导。
-2. 选择模型提供方并粘贴自己的 API Key。
-3. 完成连通性测试后，在目标项目目录中输入任务。
-4. 使用 `Shift+Tab` 切换权限模式；写文件和执行命令默认需要确认。
+`npm link` creates a global command linked to this checkout. Keep the checkout and its `node_modules` directory. The bare command can then run from any project directory.
 
-深蓝支持交互会话、单次 headless 任务、会话恢复和长任务目标模式。公开版本开放时，本页将补充可直接复制的安装命令。
+If `shenlan` is not found, run `npm prefix -g`. Add `<prefix>/bin` to PATH on macOS/Linux, or `<prefix>` on Windows, then reopen the terminal. If linking reports a permissions error, configure a user-writable npm prefix and add its executable directory to PATH. You can also invoke `node /absolute/path/to/shenlan/packages/cli/dist/index.js` from your target project without a link.
+
+## Upgrade the source installation
+
+Return to the checkout used above. Commit or stash any local work, then run each command only after the previous one succeeds:
+
+```bash
+git pull --ff-only
+npm ci
+npm run build
+npm link --workspace @shenlan/cli
+shenlan --version
+shenlan --help
+```
+
+Resolve a failed pull before rebuilding. `/update` checks configured npm registries; it does not pull or rebuild this source checkout. `npm install -g @shenlan/cli@latest` is only for existing users of an authorized private registry until a public package is announced.
+
+## First run
+
+1. Change into the local project you want to work on and run `shenlan`.
+2. Use the onboarding prompt or `shenlan --setup` to select a provider and enter your own API key. Connectivity checks and model tasks send requests to that provider and may incur fees.
+3. Enter a task; use `/help` for available commands. `Shift+Tab` switches permission modes; the default mode asks before editing files or executing commands.
+4. For a read-only task, use `shenlan run --readonly "Read README.md and summarize the project"`.
+
+Version/help checks do not require an API key. A successful source build verifies installation; live model compatibility is a separate check.
