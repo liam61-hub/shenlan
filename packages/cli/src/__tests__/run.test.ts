@@ -79,6 +79,22 @@ describe('runTask — 循环检测', () => {
     resetSessionSticky();
   });
 
+  it('stops an image task before calling a text-only model', async () => {
+    installChatScript([() => textMsg('A text-only response')]);
+    const environment = ['SHENLAN_API_KEY', 'QWEN_API_KEY', 'BAILIAN_API_KEY', 'OPENAI_API_KEY', 'GPT_API_KEY'];
+    for (const name of environment) vi.stubEnv(name, undefined);
+    try {
+      const result = await runTask('Describe @图像.png', {
+        ...baseConfig,
+        providerKeys: { deepseek: 'fixture-key' },
+      });
+      expect(result).toMatchObject({ status: 'failed', steps: 0, error: expect.stringContaining('vision model') });
+      expect(chatStream).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('同一签名连续出现 5 次 → failed 且含 Tool loop', async () => {
     const same = () => toolCallMsg('{"file_path":"a.txt"}');
     installChatScript(Array.from({ length: 5 }, () => same));

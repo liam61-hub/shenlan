@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from '
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { debugLog } from './debug-logger.js';
+import { catalogModel } from './model-catalog.js';
 import type { Lang } from './config-schema.js';
 import {
   CONFIG_SAMPLE_GLOBAL,
@@ -382,7 +383,12 @@ export function resolveModelProvider(config: ShenlanConfig, model: string): stri
   if (owners.length > 1) {
     throw new Error(`Model "${model}" is assigned to multiple providers: ${owners.join(', ')}`);
   }
-  return owners[0] ?? detectProvider(model);
+  if (owners[0]) return owners[0];
+  // The two built-in entries share DashScope. Respect an explicit Qwen key first.
+  if (catalogModel(model)?.bailianVision && hasProviderKey(config, 'bailian') && !hasProviderKey(config, 'qwen')) {
+    return 'bailian';
+  }
+  return detectProvider(model);
 }
 
 /**

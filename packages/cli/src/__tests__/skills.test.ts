@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { formatSkillList, skillSourceLabel, sortSkills } from '../skills.js';
+import { describe, it, expect, vi } from 'vitest';
+import { formatSkillList, runSkillsCommand, skillSourceLabel, sortSkills } from '../skills.js';
 import type { SkillEntry } from '@shenlan/core';
 
 function entry(partial: Partial<SkillEntry> & Pick<SkillEntry, 'name' | 'source'>): SkillEntry {
@@ -10,6 +10,16 @@ function entry(partial: Partial<SkillEntry> & Pick<SkillEntry, 'name' | 'source'
     ...partial,
   };
 }
+
+it('reports an invalid installation source as a GitHub URL error', async () => {
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runSkillsCommand(['install', 'https://example.com/owner/skill'])).toBe(2);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('GitHub repository URL'));
+  } finally {
+    stderr.mockRestore();
+  }
+});
 
 describe('skills 列表展示（锁标识 + 双语来源标签 + 排序）', () => {
   it('来源标签：中文（内置 🔒 / 用户级 / 项目级）与英文（Built-in 🔒 / Global / Project）', () => {

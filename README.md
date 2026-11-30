@@ -161,6 +161,8 @@ Once started, MCP tools are registered automatically with names of the form `mcp
 
 ### Using skills
 
+Use `shenlan skills install https://github.com/owner/repo [--project]` to install a repository with a root `SKILL.md`. Run `shenlan skills list` to confirm the installation.
+
 Each skill is a directory containing `SKILL.md`:
 
 ```
@@ -194,7 +196,8 @@ Specific instructions telling the AI how to use this skill
 | Location | Scope |
 |------|------|
 | `.shenlan/skills/` | Current project, follows the repository |
-| `~/.config/shenlan/skills/` | All projects on this machine |
+| `~/.shenlan/skills/` or `$SHENLAN_CONFIG_DIR/skills/` | Global installs |
+| Platform configuration directory `skills/` | Existing global skills |
 
 shenlan ships with a built-in `$create-skill` skill — let the AI create new skills for you.
 

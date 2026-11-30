@@ -51,11 +51,12 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 |------|----------|
 | 普通闲聊 | 可用集中**最便宜**（如 qwen-turbo 0.9 < gpt-5.4-mini） |
 | 编码 / 推理 / 长上下文 | 同档**最强**（如 qwen3.7-max / gpt-5.4） |
-| 发 `@图片.png` | 自动切**视觉模型**（qwen-vl-max / gpt-5.4），图片以 image_url 直传 |
+| 发 `@图片.png` | 通过 `image_url` 把图片发给已确认的视觉模型；找不到合适模型时停止该任务 |
 | `quality-first` 策略 | 一律最强 |
 
 要点：
 - **会话粘性**：本会话首轮路由结果在后续轮次沿用；中途发图会**单向升级**为视觉模型（文本轮不回退）
+- **图片理解**：百炼候选模型需同时有明确的视觉理解能力和图片输入模态；其他厂商根据内置模型目录确认图片输入能力。图片任务可自动切换到合适的视觉模型，纯文本会话仍使用手动锁定的模型。
 - **价格驱动**：按生效价格（手动 > 自动同步 > 内置）择优；`/prices check` 联网同步官方价后立即影响下次路由
 - **目录外模型**（自定义录入的）：直接采用为默认模型，不参与自动路由；内置目录见 README 模型表（`npm run docs:models` 从代码自动生成）
 - **故障转移**（可选）：`/config set providerFailover.enabled true` —— 当前模型 5xx/402/429/网络/超时错误时自动切同档模型重试一次
@@ -138,8 +139,16 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 
 ```
 .shenlan/skills/my-skill/SKILL.md    # 当前项目（跟仓库走）
-~/.config/shenlan/skills/...          # 本机所有项目
+~/.shenlan/skills/my-skill/SKILL.md   # 全局安装
 ```
+
+```sh
+shenlan skills install https://github.com/owner/repo
+shenlan skills install https://github.com/owner/repo --project
+shenlan skills list
+```
+
+安装需要本机 PATH 中有 Git，仓库根目录应包含正文可读取的 `SKILL.md`。设置 `SHENLAN_CONFIG_DIR` 后，全局安装写入该目录下的 `skills/`。安装会保留已有 Skill，并复制新 Skill 所需的仓库文件。
 
 - **显式触发**：输入 `$my-skill` 强制调用
 - **自动触发**：AI 根据 description 匹配

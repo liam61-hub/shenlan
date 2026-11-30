@@ -6,6 +6,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { configDir } from './platform.js';
+import { globalConfigPath } from './config.js';
 import { expandHome } from './tools/paths.js';
 
 export interface SkillEntry {
@@ -16,12 +17,11 @@ export interface SkillEntry {
   source: 'builtin' | 'global' | 'project';
 }
 
-/**
- * 计算 skill 扫描目录：
- * - global：内置目录 + config.skills 自定义目录 + 平台全局目录（macOS ~/.config/shenlan/skills，Windows %APPDATA%/shenlan/skills）
- * - project：<cwd>/.shenlan/skills
- * config.skills 中的 `~` 按主目录展开；相对路径按 cwd 解析；绝对路径原样使用。
- */
+export function skillInstallDir(cwd: string, project: boolean): string {
+  return resolve(project ? join(cwd, '.shenlan') : dirname(globalConfigPath()), 'skills');
+}
+
+/** Include the managed install directory and the original platform directory. */
 export function buildSkillScanDirs(
   cwd: string,
   config: { skills?: string[] } = {},
@@ -38,28 +38,29 @@ export function buildSkillScanDirs(
     });
   return {
     builtin: builtinDirs,
-    global: [...custom, join(configDir(), 'skills')],
-    project: [join(cwd, '.shenlan', 'skills')],
+    global: [...new Set([...custom, join(configDir(), 'skills'), skillInstallDir(cwd, false)])],
+    project: [skillInstallDir(cwd, true)],
   };
+}
+
+function readSkillDocument(filePath: string): { frontmatter?: string; body: string } {
+  const content = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(filePath)).replace(/\r\n/g, '\n');
+  const header = content.match(/^---[ \t]*\n((?:[^\n]*\n)*?)---[ \t]*(?:\n|$)/);
+  return { frontmatter: header?.[1], body: content.slice(header?.[0].length ?? 0).trim() };
 }
 
 /** 解析 SKILL.md frontmatter */
 function parseSkillMd(filePath: string): { name: string; description: string } | null {
   try {
-    // Windows 签出的 SKILL.md 常见 CRLF：统一行尾，否则 frontmatter 正则失配，
-    // description 退化为带换行的原始文本（面板/列表/索引展示全部受影响）
-    const content = readFileSync(filePath, 'utf-8').replace(/\r\n/g, '\n');
-    // frontmatter: ---\nname: xxx\ndescription: xxx\n---
-    const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
-    if (!fmMatch) {
+    const { frontmatter, body } = readSkillDocument(filePath);
+    if (frontmatter === undefined) {
       // No frontmatter — use directory name
       const dirName = basename(dirname(filePath));
-      const desc = content.slice(0, 100).replace(/\n/g, ' ').trim();
+      const desc = body.slice(0, 100).replace(/\n/g, ' ').trim();
       return { name: dirName, description: desc || dirName };
     }
-    const fm = fmMatch[1];
-    const nameMatch = fm.match(/^name:\s*(.+)$/m);
-    const descMatch = fm.match(/^description:\s*(.+)$/m);
+    const nameMatch = frontmatter.match(/^name:[ \t]*(.+)$/m);
+    const descMatch = frontmatter.match(/^description:[ \t]*(.+)$/m);
     return {
       name: nameMatch?.[1]?.trim() || basename(dirname(filePath)),
       description: descMatch?.[1]?.trim() || '(no description)',
@@ -134,9 +135,8 @@ export function loadSkillContent(name: string, skills: SkillEntry[]): string | n
   const skill = skills.find(s => s.name === name);
   if (!skill) return null;
   try {
-    const content = readFileSync(skill.path, 'utf-8');
-    // 去掉 frontmatter
-    const body = content.replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
+    const { body } = readSkillDocument(skill.path);
+    if (!body || body.includes('\0')) return null;
     return `## Skill: ${skill.name}\n> ${skill.description}\n\n${body}`;
   } catch {
     return null;

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +16,7 @@ describe('skill-loader 目录解析与扫描', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -32,10 +33,22 @@ describe('skill-loader 目录解析与扫描', () => {
   });
 
   it('空 skills 配置时仍含默认全局与项目目录', () => {
+    vi.stubEnv('SHENLAN_CONFIG_DIR', undefined);
     const dirs = buildSkillScanDirs(cwd);
     expect(dirs.builtin).toEqual([]);
-    expect(dirs.global).toEqual([join(configDir(), 'skills')]);
+    expect(dirs.global).toContain(join(configDir(), 'skills'));
+    expect(dirs.global).toContain(join(homedir(), '.shenlan', 'skills'));
     expect(dirs.project).toEqual([join(cwd, '.shenlan', 'skills')]);
+  });
+
+  it('discovers installed skills in the overridden config directory', () => {
+    const configDirOverride = join(tmp, 'alternate');
+    const skillDir = join(configDirOverride, 'skills', 'overridden');
+    vi.stubEnv('SHENLAN_CONFIG_DIR', configDirOverride);
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), 'Load the overridden skill.');
+    const skills = loadSkillIndex(buildSkillScanDirs(cwd));
+    expect(skills).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'overridden', source: 'global' })]));
   });
 
   it('loadSkillIndex 按 source 标记来源，loadSkillContent 返回正文', () => {
@@ -77,6 +90,7 @@ describe('skill-loader 目录解析与扫描', () => {
     writeFileSync(join(crlfSkill, 'SKILL.md'), '---\r\nname: crlf\ndescription: crlf skill desc\r\n---\r\n# Crlf\nbody');
     const skills = loadSkillIndex({ global: [], project: [join(cwd, '.shenlan', 'skills')] });
     expect(skills.find(s => s.name === 'crlf')?.description).toBe('crlf skill desc');
+    expect(loadSkillContent('crlf', skills)).toBe('## Skill: crlf\n> crlf skill desc\n\n# Crlf\nbody');
   });
 
   it('buildSkillIndexText：内置 skill 加 🔒 标记，提示不可覆盖', () => {

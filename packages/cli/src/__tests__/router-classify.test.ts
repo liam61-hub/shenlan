@@ -137,15 +137,10 @@ describe('routeModelAsync — 输入模态检测（@图片 → 视觉模型）',
     expect(consumeRouteDegradedNotice()).toBeNull();
   });
 
-  it('图片输入但无视觉模型可用：降级文本模型路由 + degraded notice 只消费一次', async () => {
-    vi.mocked(chat).mockResolvedValue({
-      id: 'x', model: 'm',
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'general' } }],
-    });
+  it('rejects an image task without invoking the text classifier', async () => {
     const model = await routeModelAsync('看看 @p.png', configWith({ deepseek: 'sk-ds' }));
-    expect(model).toBe('deepseek-v4-flash'); // 降级：文本模型 general → cost 最低
-    const notice = consumeRouteDegradedNotice();
-    expect(notice).toContain('视觉模型');
+    expect(model).toBeNull();
+    expect(chat).not.toHaveBeenCalled();
     expect(consumeRouteDegradedNotice()).toBeNull();
   });
 

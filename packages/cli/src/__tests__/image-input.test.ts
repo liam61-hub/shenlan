@@ -58,6 +58,19 @@ describe('attachInputImages — 首轮图片直传', () => {
     expect(messages[0]!.content).toBe('看图 @missing.png');
   });
 
+  it('attaches consecutive quoted and Unicode image paths', () => {
+    writeFileSync(join(tmp, 'space in name.png'), PNG_BYTES);
+    writeFileSync(join(tmp, '图片.png'), PNG_BYTES);
+    const input = 'Describe @"space in name.png" @图片.png。';
+    const messages: Message[] = [{ role: 'user', content: input }];
+    expect(attachInputImages(messages, input, 'qwen-vl-max', tmp)).toBe(true);
+    expect(messages[0]!.content).toEqual([
+      { type: 'text', text: input },
+      expect.objectContaining({ type: 'image_url' }),
+      expect.objectContaining({ type: 'image_url' }),
+    ]);
+  });
+
   it('输入无图片 → 返回 false 不展开', () => {
     const messages: Message[] = [{ role: 'user', content: '帮我写代码' }];
     const ok = attachInputImages(messages, '帮我写代码', 'qwen-vl-max', tmp);

@@ -5,9 +5,10 @@
  * 按输入模态、任务类型、上下文大小自动匹配
  */
 import type { ShenlanConfig, Message } from '@shenlan/core';
-import { hasProviderKey, getPrice, fallbackPriceFor, setActiveModel, resolveApiKey, resolveModelProvider, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
+import { hasProviderKey, getPrice, fallbackPriceFor, setActiveModel, resolveApiKey, resolveBaseUrl, resolveModelProvider, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
 import { requestAuxiliary } from './auxiliary-request.js';
 import { getModel, setModel, DEFAULT_MODEL } from './commands/model.js';
+import { imageReferences } from './image-input.js';
 
 type RoutingPolicy = 'cost-first' | 'quality-first' | 'manual';
 
@@ -243,7 +244,8 @@ async function classifyTaskAsync(input: string, config?: ShenlanConfig, signal?:
 }
 
 /** 异步路由：LLM 一次性分类（失败回退启发式）替代同步关键词路径（生产路径） */
-export async function routeModelAsync(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string> {
+export async function routeModelAsync(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string | null> {
+  if (detectModality(input) === 'image') return pickVisionModel(config);
   if (policy === 'manual') return lockedModel || getModel();
 
   // 目录外模型 + 可用 key → 直接采用配置模型（与 routeModel 同步语义一致）
@@ -252,68 +254,76 @@ export async function routeModelAsync(input: string, config?: ShenlanConfig, sig
 
   const available = availableModels(config);
 
-  // 输入模态：图片 → 优先视觉模型（qwen-vl）；无视觉模型可用时降级文本模型并提示
-  let degradedNotice: string | null = null;
-  if (detectModality(input) === 'image') {
-    const vision = pickVisionModel(config, notice => { degradedNotice = notice; });
-    if (vision) return vision;
-  }
-
   const taskType = await classifyTaskAsync(input, config, signal);
-  if (degradedNotice && !signal?.aborted) routeDegradedNotice = degradedNotice;
   if (available.length === 0) return fallbackRoute(taskType, config);
   return routeWithTaskType(taskType, available, config);
 }
 
-/**
- * 会话级模型粘性：本会话首个路由结果在后续轮次沿用（生产路径走 LLM 分类，/model 切换时重置）。
- * 中途发图单向升级：sticky 为非视觉模型且输入含图片（policy 非 manual）→ 切换为可用视觉模型
- * 并提示（视觉 → 文本不降级，避免抖动）；manual 锁定尊重用户手选不升级。
- */
-export async function routeModelSticky(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string> {
+/** Preserve the session route, allowing image turns to select a compatible model. */
+export async function routeModelSticky(
+  input: string, config?: ShenlanConfig, signal?: AbortSignal, requiresVision = detectModality(input) === 'image',
+): Promise<string | null> {
+  if (requiresVision) {
+    const current = sessionStickyModel ?? (policy === 'manual' ? lockedModel || getModel() : undefined);
+    const vision = pickVisionModel(config, current);
+    if (!vision || signal?.aborted) return vision;
+    if (current && current !== vision) {
+      routeDegradedNotice = config?.language === 'zh-CN'
+        ? `输入包含图片，已切换至视觉模型 ${vision}`
+        : `Switched to vision model ${vision} for image input.`;
+    }
+    if (policy !== 'manual') {
+      sessionStickyModel = vision;
+      setActiveModel(vision);
+    }
+    return vision;
+  }
   if (!sessionStickyModel) {
     const routedModel = await routeModelAsync(input, config, signal);
-    if (signal?.aborted) return routedModel;
+    if (!routedModel || signal?.aborted) return routedModel;
     sessionStickyModel = routedModel;
     setActiveModel(sessionStickyModel);
     return sessionStickyModel;
   }
-  if (detectModality(input) === 'image' && policy !== 'manual' && !isVisionModel(sessionStickyModel)) {
-    const vision = pickVisionModel(config);
-    if (vision) {
-      sessionStickyModel = vision;
-      setActiveModel(vision);
-      routeDegradedNotice = `输入包含图片，已切换至视觉模型 ${vision}`;
-    }
-  }
   return sessionStickyModel;
 }
 
-/** 输入模态检测：@图片路径（png/jpg/jpeg/webp/gif/bmp）→ image */
 export function detectModality(input: string): 'image' | 'text' {
-  return /@[\w./\\-]+\.(png|jpe?g|webp|gif|bmp)\b/i.test(input) ? 'image' : 'text';
+  return imageReferences(input).length > 0 ? 'image' : 'text';
 }
 
-/** 是否为目录内的视觉模型（modalities 含 image）；目录外模型视为 false */
-export function isVisionModel(model: string): boolean {
-  return MODEL_CATALOG.some((c) => c.model === model && c.modalities.includes('image'));
+export function isVisionModel(model: string, config?: ShenlanConfig): boolean {
+  const entry = catalogModel(model);
+  if (!entry?.modalities.includes('image')) return false;
+  const provider = config ? resolveModelProvider(config, model) : entry.provider;
+  return provider === 'bailian' ? entry.bailianVision === true : provider === entry.provider;
 }
 
-/**
- * 可用视觉模型择优（modalities 含 image 的目录模型按 tier/价选优）。
- * 无视觉模型但有可用文本集时写一次性降级提示；返回 null = 无可用视觉模型。
- */
-export function pickVisionModel(
-  config?: ShenlanConfig,
-  onDegraded: (notice: string) => void = notice => { routeDegradedNotice = notice; },
-): string | null {
-  const available = availableModels(config);
-  const visionModels = available.filter((m) => m.modalities.includes('image'));
-  if (visionModels.length > 0) return pickBest(visionModels, true).model;
-  if (available.length > 0) {
-    onDegraded('输入包含图片但无可用视觉模型（qwen-vl）——已按文本模型路由，图片内容不会被解读（可先 /config 配置 qwen key）');
-  }
-  return null;
+function availableVisionModels(config: ShenlanConfig): CatalogModel[] {
+  return MODEL_CATALOG.filter(({ model }) => {
+    try {
+      if (!isVisionModel(model, config)) return false;
+      const provider = resolveModelProvider(config, model);
+      const knownModels = config.providerModels?.[provider];
+      if (knownModels?.length && !knownModels.includes(model)) return false;
+      if (!hasProviderKey(config, provider) && (
+        provider !== resolveModelProvider(config, config.model.model) || !resolveApiKey(config, provider)
+      )) return false;
+      return Boolean(resolveBaseUrl(config, model));
+    } catch {
+      // An ambiguous owner or missing endpoint cannot confirm a usable model.
+      return false;
+    }
+  });
+}
+
+/** Prefer a compatible selected model, then rank confirmed candidates by tier and cost. */
+export function pickVisionModel(config?: ShenlanConfig, preferred?: string): string | null {
+  if (!config) return null;
+  const models = availableVisionModels(config);
+  if (models.length === 0) return null;
+  const current = preferred ?? (policy === 'manual' ? lockedModel || getModel() : config.model.model);
+  return models.some(entry => entry.model === current) ? current : pickBest(models, true).model;
 }
 
 /**
@@ -321,17 +331,20 @@ export function pickVisionModel(
  * 规则：同 tier 优先；无同 tier 取最高 tier；并列按成本升序、再按目录序。
  * 备用 provider 无 key / 当前模型不在目录 → null（不切换）。
  */
-export function findFailoverTarget(model: string, config?: ShenlanConfig): string | null {
+export function findFailoverTarget(model: string, config?: ShenlanConfig, requiresVision = false): string | null {
   const current = MODEL_CATALOG.find((c) => c.model === model);
   if (!current || !config) return null;
-  const candidates = MODEL_CATALOG.filter((c) => c.provider !== current.provider && hasProviderKey(config, c.provider));
+  const candidates = requiresVision
+    ? availableVisionModels(config).filter(candidate =>
+      resolveModelProvider(config, candidate.model) !== resolveModelProvider(config, model))
+    : availableModels(config).filter(candidate => candidate.provider !== current.provider);
   if (candidates.length === 0) return null;
   const sameTier = candidates.filter((c) => c.tier === current.tier);
   const pool = sameTier.length > 0 ? sameTier : candidates;
   return pickBest(pool, true).model;
 }
 
-/** 降级路由提示（图片输入但无视觉模型）：set 于路由时，consume 后清空（只提示一次） */
+/** Report a compatible model switch once. */
 let routeDegradedNotice: string | null = null;
 
 export function consumeRouteDegradedNotice(): string | null {
@@ -343,6 +356,7 @@ export function consumeRouteDegradedNotice(): string | null {
 /** 重置会话级模型粘性（/model 切换、策略变更时调用） */
 export function resetSessionSticky(): void {
   sessionStickyModel = null;
+  routeDegradedNotice = null;
   // 粘性清除后生效模型回到基准，同步活动模型（web_search 等 core 工具保持路由一致）
   setActiveModel(getEffectiveModel());
 }

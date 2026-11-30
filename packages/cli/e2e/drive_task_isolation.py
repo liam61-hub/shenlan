@@ -10,12 +10,13 @@ import select
 import shutil
 import signal
 import socketserver
+import tempfile
 import threading
 import time
 
-PORT = 9924
-SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
-ROOT = pathlib.Path(SCRATCH) / ("task-isolation-%d" % os.getpid())
+SCRATCH = pathlib.Path(os.environ.get("SHENLAN_E2E_SCRATCH", tempfile.gettempdir()))
+SCRATCH.mkdir(parents=True, exist_ok=True)
+ROOT = pathlib.Path(tempfile.mkdtemp(prefix="task-isolation-", dir=SCRATCH))
 WORK = ROOT / "work"
 HOME = ROOT / "home"
 CAPTURE = ROOT / "terminal-output"
@@ -28,7 +29,7 @@ HOME.mkdir(parents=True, exist_ok=True)
     json.dumps({
         "language": "zh-CN",
         "updateCheck": {"enabled": False},
-        "costGuardrails": {"balanceCheckBeforeStart": False},
+        "balanceCheck": {"enabled": False},
     }),
     encoding="utf-8",
 )
@@ -101,29 +102,48 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
-server = Server(("127.0.0.1", PORT), Handler)
+server = Server(("127.0.0.1", 0), Handler)
+port = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ.update({
+    env = {
+        "PATH": os.environ["PATH"],
         "HOME": str(HOME),
         "XDG_CONFIG_HOME": str(HOME / ".config"),
         "XDG_DATA_HOME": str(HOME / ".local" / "share"),
+        "TERM": "xterm-256color",
+        "SHENLAN_TERMINAL_BACKGROUND": "dark",
         "SHENLAN_CONFIG_DIR": str(HOME / ".config" / "shenlan"),
         "SHENLAN_COST_LEDGER": str(HOME / "ledger.json"),
-        "SHENLAN_BASE_URL": "http://127.0.0.1:%d" % PORT,
+        "SHENLAN_BASE_URL": "http://127.0.0.1:%d" % port,
         "SHENLAN_API_KEY": "fixture-key",
         "NO_UPDATE_NOTIFIER": "1",
-    })
+    }
     os.chdir(WORK)
     import fcntl
     import termios
     import struct
     fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 48, 0, 0))
     node = shutil.which("node")
-    os.execv(node, [node, CLI])
+    os.execve(node, [node, CLI], env)
 
 output = bytearray()
+child_exited = threading.Event()
+exit_code = None
+
+
+def reap_child():
+    global exit_code
+    try:
+        _, status = os.waitpid(pid, 0)
+        exit_code = os.waitstatus_to_exitcode(status)
+    finally:
+        child_exited.set()
+
+
+# Drain the PTY separately while one blocking wait collects the child's exit status.
+threading.Thread(target=reap_child, daemon=True).start()
 
 
 def drain(timeout):
@@ -142,13 +162,13 @@ def drain(timeout):
     return True
 
 
-def clean_output():
-    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(output)).decode("utf-8", errors="replace")
+def clean_output(start=0):
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(output[start:])).decode("utf-8", errors="replace")
 
 
-def normalized_output():
-    # Wrapped assistant lines each include the frozen-history gutter.
-    without_gutters = re.sub(r"(?m)^[ \t]*│ ?", "", clean_output())
+def normalized_output(start=0):
+    # Wrapped prompts and saved notices repeat their display markers on each row.
+    without_gutters = re.sub(r"(?m)^[ \t]*[│ℹ] ?", "", clean_output(start))
     return re.sub(r"\s+", " ", without_gutters)
 
 
@@ -198,6 +218,20 @@ def wait_for_normalized(text, timeout=12):
     return expected in normalized_output()
 
 
+def wait_for_resume_id(prefix, start=0, timeout=12):
+    # Narrow terminals may wrap both the command and the UUID.
+    pattern = re.compile(re.escape(prefix) + r"\s*shenlan\s+--resume\s+([0-9a-f-](?:\s*[0-9a-f-]){35})(?![0-9a-f-])")
+    deadline = time.monotonic() + timeout
+    while True:
+        match = pattern.search(normalized_output(start))
+        if match:
+            session_id = re.sub(r"\s+", "", match.group(1))
+            if re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", session_id):
+                return session_id
+        if time.monotonic() >= deadline or not drain(0.2):
+            return None
+
+
 def send(text):
     # Let Ink finish the previous response/frame before the first byte is typed.
     time.sleep(0.2)
@@ -245,8 +279,8 @@ check("preflight cancellation sends no user request", before_streams == 2)
 # Retrying the retained draft reaches the prompt; Ctrl+C there also cancels submission.
 os.write(fd, b"\r")
 check("unrelated prompt appears", wait_for_count(is_relevance, 3) and wait_for_occurrences("检测到新任务可能与当前会话无关", 1))
-old_match = re.search(r"shenlan --resume ([0-9a-f-]{36})", normalized_output())
-check("old-session recovery command shown", old_match is not None)
+old_id = wait_for_resume_id("恢复当前任务：")
+check("old-session recovery command shown", old_id is not None)
 os.write(fd, b"\x03")
 time.sleep(0.25)
 check("confirmation Ctrl+C preserves the pending draft", wait_for("cancel draft task"))
@@ -284,31 +318,35 @@ check("retry request contains retained input and old context", "persist failure 
 # Explicit isolation persists both sessions and sends the next request without old task messages.
 send("fresh isolated task")
 check("second unrelated prompt appears", wait_for_count(is_relevance, 7) and wait_for_occurrences("检测到新任务可能与当前会话无关", 5))
+switch_start = len(output)
 os.write(fd, b"2")
 check("isolated task completes", wait_for_count(is_stream, before_failed_isolation + 2) and wait_for_normalized("reply for fresh isolated task"))
 new_body = next((r for r in reversed(requests) if r.get("stream")), {})
 serialized_new = json.dumps(new_body, ensure_ascii=False)
 check("new request excludes old context", "first task history" not in serialized_new and "cancel draft task" not in serialized_new)
 check("old task remains in terminal scrollback", "first task history" in clean_output())
-check("resume path remains in terminal scrollback", old_match is not None and f"shenlan --resume {old_match.group(1)}" in normalized_output())
+saved_id = wait_for_resume_id("Previous task saved. Resume with:", switch_start)
+check("resume path remains in terminal scrollback", old_id is not None and saved_id == old_id)
 check("terminal history did not clear", b"\x1b[2J" not in output and b"\x1b[3J" not in output)
 
 send("/exit")
-deadline = time.time() + 10
-exit_code = None
-while time.time() < deadline:
-    waited, status = os.waitpid(pid, os.WNOHANG)
-    if waited == pid:
-        exit_code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
+deadline = time.monotonic() + 10
+while not child_exited.is_set() and time.monotonic() < deadline:
+    if not drain(0.2):
+        child_exited.wait(max(0, deadline - time.monotonic()))
         break
-    drain(0.2)
+drain(0.2)
 check("clean exit", exit_code == 0, "code=%s" % exit_code)
-if exit_code is None:
-    os.kill(pid, signal.SIGKILL)
-    os.waitpid(pid, 0)
+if not child_exited.is_set():
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child_exited.wait(2)
+os.close(fd)
 
-if old_match:
-    old_path = session_dir / (old_match.group(1) + ".jsonl")
+if old_id:
+    old_path = session_dir / (old_id + ".jsonl")
     old_text = old_path.read_text(encoding="utf-8") if old_path.exists() else ""
     check("old session checkpoint remains resumable", "first task history" in old_text and "cancel draft task" in old_text and "persist failure task" in old_text)
     fresh_paths = [path for path in session_dir.glob("*.jsonl") if "fresh isolated task" in path.read_text(encoding="utf-8")]

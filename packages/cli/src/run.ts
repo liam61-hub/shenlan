@@ -31,8 +31,8 @@ import {
   messageTextOf,
   resolveMaxOutputTokens,
 } from '@shenlan/core';
-import { routeModel, getModelContextWindow, detectModality, isVisionModel, pickVisionModel } from './router.js';
-import { attachInputImages } from './image-input.js';
+import { routeModel, getModelContextWindow, isVisionModel, pickVisionModel } from './router.js';
+import { attachInputImages, imageReferences, imageTaskError } from './image-input.js';
 import { computeToolSig, RepeatTracker, LOOP_REPEAT_THRESHOLD } from './loop-detect.js';
 
 function outputBudgetFor(config: ShenlanConfig, model: string): number {
@@ -53,6 +53,10 @@ export interface RunResult {
   localEstimateCny: number | null;
   output?: string;
   error?: string;
+}
+
+function failedImageTask(error: string): RunResult {
+  return { status: 'failed', summary: error, steps: 0, cost: { promptTokens: 0, completionTokens: 0 }, localEstimateCny: null, error };
 }
 
 /** 执行一次 LLM 调用并返回完整 assistant 消息 */
@@ -122,7 +126,7 @@ async function executeTools(
         toolCallId: tc.id,
         content: result.content,
         images: result.images,
-        modelVision: isVisionModel(model),
+        modelVision: isVisionModel(model, config),
       }));
     } catch (err) {
       results.push({
@@ -145,6 +149,9 @@ export async function runTask(
   config: ShenlanConfig,
   options: { readonly?: boolean } = {},
 ): Promise<RunResult> {
+  const imageRefs = imageReferences(task);
+  const routedModel = imageRefs.length > 0 ? pickVisionModel(config) : routeModel(task, config);
+  if (!routedModel) return failedImageTask(imageTaskError(config.language));
   const messages: Message[] = [];
 
   // @file 引用注入（图片跳过：走视觉直传，防止二进制乱码进上下文）
@@ -174,6 +181,9 @@ export async function runTask(
   });
   messages.push({ role: 'system', content: systemPrompt });
   messages.push({ role: 'user', content: enriched });
+  if (imageRefs.length > 0 && !attachInputImages(messages, enriched, routedModel, process.cwd(), imageRefs)) {
+    return failedImageTask(imageTaskError(config.language, true));
+  }
 
   const tools = getAvailableTools(config);
   // goal_complete 仅属于交互式 /goal 模式，headless run 不注册
@@ -188,14 +198,6 @@ export async function runTask(
   const repeatTracker = new RepeatTracker();
   let noProgressRounds = 0;
 
-  let routedModel = routeModel(task, config);
-  // 图片输入：同步路由无模态分支，显式切视觉模型（与交互路径语义一致）
-  if (detectModality(task) === 'image' && !isVisionModel(routedModel)) {
-    const vision = pickVisionModel(config);
-    if (vision) routedModel = vision;
-  }
-  // 首轮直传：@图片 + 视觉模型 → user 消息展开为 content parts
-  attachInputImages(messages, enriched, routedModel, process.cwd());
   // 压缩阈值：min(配置, 90% × 模型窗口)，默认 200k
   const compactLimit = Math.min(
     config.context?.autoCompactTokenLimit ?? 200_000,

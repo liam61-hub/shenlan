@@ -16,13 +16,14 @@ import {
   lockModel,
   initRoutingFromConfig,
   getEffectiveModel,
+  getLockedModel,
   consumeRouteDegradedNotice,
 } from '../router.js';
 
 /** 路由测试需要干净的环境变量（防止宿主 shell 的 key 影响可用集判断） */
 const savedEnv: Record<string, string | undefined> = {};
 beforeAll(() => {
-  for (const k of ['DEEPSEEK_API_KEY', 'QWEN_API_KEY', 'SHENLAN_API_KEY', 'OPENAI_API_KEY', 'GPT_API_KEY']) {
+  for (const k of ['DEEPSEEK_API_KEY', 'QWEN_API_KEY', 'BAILIAN_API_KEY', 'SHENLAN_API_KEY', 'OPENAI_API_KEY', 'GPT_API_KEY']) {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
@@ -288,7 +289,7 @@ describe('routeModelSticky — 中途发图单向升级视觉模型', () => {
     const upgraded = await routeModelSticky('看下这张图 @./test.png', qwenOnlyConfig);
     expect(upgraded).toBe('qwen-vl-max');
     expect(getActiveModel()).toBe('qwen-vl-max');
-    expect(consumeRouteDegradedNotice()).toContain('已切换至视觉模型');
+    expect(consumeRouteDegradedNotice()).toContain('Switched to vision model');
   });
 
   it('sticky 已是视觉模型 → 后续文本轮不回退', async () => {
@@ -297,22 +298,50 @@ describe('routeModelSticky — 中途发图单向升级视觉模型', () => {
     expect(await routeModelSticky('总结一下')).toBe('qwen-vl-max');
   });
 
-  it('manual 锁定文本模型 → 图片输入不升级', async () => {
+  it('uses a vision model for an image turn while preserving the manual text model', async () => {
     lockModel('deepseek-v4-flash');
     expect(await routeModelSticky('帮我实现一个排序函数', qwenOnlyConfig)).toBe('deepseek-v4-flash');
-    expect(await routeModelSticky('看下这张图 @./test.png', qwenOnlyConfig)).toBe('deepseek-v4-flash');
+    expect(await routeModelSticky('看下这张图 @./test.png', qwenOnlyConfig)).toBe('qwen-vl-max');
+    expect(getLockedModel()).toBe('deepseek-v4-flash');
+    expect(await routeModelSticky('Next text task', qwenOnlyConfig)).toBe('deepseek-v4-flash');
   });
 
-  it('无视觉模型可用（仅 deepseek key）→ 保持 sticky 且产生降级提示', async () => {
+  it('stops the image turn when no vision model is available and retains the text route', async () => {
     expect(await routeModelSticky('帮我实现一个排序函数')).toBe('deepseek-v4-pro');
     const deepseekOnly = { ...baseConfig, providerKeys: { deepseek: 'sk-ds' } };
-    expect(await routeModelSticky('看下这张图 @./test.png', deepseekOnly)).toBe('deepseek-v4-pro');
-    expect(consumeRouteDegradedNotice()).toContain('无可用视觉模型');
+    expect(await routeModelSticky('看下这张图 @./test.png', deepseekOnly)).toBeNull();
+    expect(await routeModelSticky('Next text task', deepseekOnly)).toBe('deepseek-v4-pro');
   });
 
   it('首次调用即图片输入 → 直接路由视觉模型（不先定文本）', async () => {
     expect(await routeModelSticky('看下这张图 @./test.png', qwenOnlyConfig)).toBe('qwen-vl-max');
     expect(getActiveModel()).toBe('qwen-vl-max');
+  });
+
+  it('routes a confirmed Bailian vision model and rejects unconfirmed and text-only candidates', async () => {
+    const config: ShenlanConfig = {
+      ...baseConfig,
+      providerKeys: { bailian: 'fixture-key' },
+      providerModels: { bailian: ['qwen3.7-plus', 'qwen3.7-max', 'gpt-5.4', 'unlisted-vl'] },
+    };
+    expect(await routeModelAsync('Describe @图像.png', config)).toBe('qwen3.7-plus');
+    expect(await routeModelAsync('Describe @图像.png', {
+      ...config,
+      providerModels: { bailian: ['qwen3.7-max', 'gpt-5.4', 'unlisted-vl'] },
+    })).toBeNull();
+  });
+
+  it('can select a confirmed DashScope model with only a Bailian API key', async () => {
+    const config = { ...baseConfig, providerKeys: { bailian: 'fixture-key' } };
+    expect(await routeModelAsync('Describe @photo.png', config)).toBe('qwen-vl-max');
+  });
+
+  it('keeps image requests on vision models when a provider fails', () => {
+    const config = { ...baseConfig, providerKeys: { qwen: 'fixture-key', deepseek: 'fixture-key' } };
+    expect(findFailoverTarget('qwen-vl-max', config, true)).toBeNull();
+    expect(findFailoverTarget('qwen-vl-max', {
+      ...config, providerKeys: { ...config.providerKeys, openai: 'fixture-key' },
+    }, true)).toBe('gpt-5.4');
   });
 });
 

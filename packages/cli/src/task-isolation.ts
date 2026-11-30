@@ -7,6 +7,7 @@ import {
   type Session,
 } from '@shenlan/core';
 import { isSlashCommand } from './slash-commands.js';
+import { imageReferences } from './image-input.js';
 
 /** Decide whether an idle user submission needs task relevance preflight. */
 export function shouldCheckTaskRelevance(state: Pick<AppState, 'messages' | 'phase' | 'goal'>, enabled: boolean, input: string): boolean {
@@ -14,6 +15,7 @@ export function shouldCheckTaskRelevance(state: Pick<AppState, 'messages' | 'pha
     && state.phase === 'idle'
     && state.messages.some(message => message.role === 'user')
     && state.goal?.status !== 'active'
+    && imageReferences(input).length === 0
     && !isSlashCommand(input);
 }
 

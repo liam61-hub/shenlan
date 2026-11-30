@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isPriceTableExpired, resetPrices } from '../pricing.js';
+import { getEffectivePrices, isPriceTableExpired, resetPrices } from '../pricing.js';
 
 describe('isPriceTableExpired', () => {
   let dir: string;
@@ -12,6 +12,7 @@ describe('isPriceTableExpired', () => {
     resetPrices();
   });
   afterEach(() => {
+    vi.useRealTimers();
     delete process.env.SHENLAN_CONFIG_DIR;
     resetPrices();
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -22,8 +23,11 @@ describe('isPriceTableExpired', () => {
     expect(typeof result).toBe('boolean');
   });
 
-  it('current price table is not expired (effective 2026-08)', () => {
-    // 我们的价格表是 2026-08，当前日期也是 2026-08，不应过期
-    expect(isPriceTableExpired()).toBe(false);
+  it.each([[90, false], [91, true]] as const)('evaluates a %d-day-old price table', (age, expired) => {
+    const latest = Math.max(...getEffectivePrices()
+      .map(price => Date.parse(price.effectiveDate)).filter(Number.isFinite));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(latest + age * 86_400_000));
+    expect(isPriceTableExpired()).toBe(expired);
   });
 });

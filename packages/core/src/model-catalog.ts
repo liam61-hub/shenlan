@@ -38,6 +38,8 @@ export interface CatalogModel {
   model: string;
   /** 能力模态：text | image */
   modalities: string[];
+  /** Alibaba Cloud documents visual understanding for this exact model ID. */
+  bailianVision?: boolean;
   contextWindow: number;
   supportsTools: boolean;
   /** 思考/推理模型标记（路由与 UI 标签用，请求体不传 thinking 参数） */
@@ -163,7 +165,8 @@ export const MODEL_CATALOG: CatalogModel[] = [
   {
     provider: 'qwen',
     model: 'qwen3.7-flash',
-    modalities: ['text'],
+    modalities: ['text', 'image'],
+    bailianVision: true,
     contextWindow: 1_000_000,
     supportsTools: true,
     thinking: false,
@@ -173,7 +176,8 @@ export const MODEL_CATALOG: CatalogModel[] = [
   {
     provider: 'qwen',
     model: 'qwen3.7-plus',
-    modalities: ['text'],
+    modalities: ['text', 'image'],
+    bailianVision: true,
     contextWindow: 128_000,
     supportsTools: true,
     thinking: false,
@@ -194,7 +198,8 @@ export const MODEL_CATALOG: CatalogModel[] = [
   {
     provider: 'qwen',
     model: 'qwen3.8-max',
-    modalities: ['text'],
+    modalities: ['text', 'image'],
+    bailianVision: true,
     contextWindow: 128_000,
     supportsTools: true,
     thinking: true,
@@ -219,6 +224,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     provider: 'qwen',
     model: 'qwen-vl-max',
     modalities: ['text', 'image'],
+    bailianVision: true,
     contextWindow: 131_072,
     supportsTools: true,
     thinking: false,

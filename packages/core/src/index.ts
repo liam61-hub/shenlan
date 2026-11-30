@@ -84,7 +84,7 @@ export type { SessionCost, ModelUsage } from './cost-tracker.js';
 
 export { takeSnapshot, undoS, snapshotCount, listSnapshots } from './snapshot.js';
 
-export { loadSkillIndex, buildSkillIndexText, loadSkillContent, buildSkillScanDirs } from './skill-loader.js';
+export { loadSkillIndex, buildSkillIndexText, loadSkillContent, buildSkillScanDirs, skillInstallDir } from './skill-loader.js';
 export type { SkillEntry } from './skill-loader.js';
 
 export { loadMemories, injectMemories, loadMemoryIndex, updateMemoryIndex, removeMemoryIndex, injectMemoryIndex, buildMemorySection, MEMORY_BLOCK_START, MEMORY_BLOCK_END, globalMemoryDir, projectMemoryDir, DEFAULT_MEMORY_TOKEN_BUDGET } from './memory.js';

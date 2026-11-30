@@ -160,6 +160,8 @@ shenlan --version
 
 ### 使用 Skill
 
+运行 `shenlan skills install https://github.com/owner/repo [--project]` 安装根目录含 `SKILL.md` 的仓库。运行 `shenlan skills list` 查看安装结果。
+
 每个 skill 是一个目录，包含 `SKILL.md`：
 
 ```
@@ -193,7 +195,8 @@ description: 一句话描述，AI 据此决定何时触发
 | 位置 | 范围 |
 |------|------|
 | `.shenlan/skills/` | 当前项目，跟仓库走 |
-| `~/.config/shenlan/skills/` | 本机所有项目 |
+| `~/.shenlan/skills/` 或 `$SHENLAN_CONFIG_DIR/skills/` | 全局安装 |
+| 平台配置目录下的 `skills/` | 已有全局 Skill |
 
 shenlan 内置了 `$create-skill` skill，可直接让 AI 帮你创建新 skill。
 

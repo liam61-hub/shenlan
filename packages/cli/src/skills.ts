@@ -40,7 +40,9 @@ export function formatSkillList(skills: SkillEntry[], lang: Lang = 'en'): string
     .join('\n');
 }
 
-/** CLI 入口：shenlan skills list [--json] */
+const INSTALL_USAGE = 'Usage: shenlan skills install <GitHub repository URL> [--project]';
+
+/** Manage installed skills from the non-interactive CLI. */
 export async function runSkillsCommand(argv: string[]): Promise<number> {
   const sub = argv[0];
   if (sub === 'list' || sub === undefined) {
@@ -52,6 +54,23 @@ export async function runSkillsCommand(argv: string[]): Promise<number> {
     }
     return 0;
   }
-  console.error('Usage: shenlan skills list [--json]');
+  if (sub === 'install') {
+    const args = argv.slice(1);
+    const sources = args.filter(arg => arg !== '--project');
+    if (sources.length !== 1 || args.length > 2) {
+      console.error(INSTALL_USAGE);
+      return 2;
+    }
+    try {
+      const { installSkill } = await import('./skill-install.js');
+      const { name, destination } = await installSkill(sources[0]!, process.cwd(), args.includes('--project'), [BUILTIN_SKILLS_DIR]);
+      console.log(`Installed skill "${name}" in ${destination}`);
+      return 0;
+    } catch (error) {
+      console.error(`skills install: ${(error as Error).message}`);
+      return 2;
+    }
+  }
+  console.error(`Usage: shenlan skills list [--json]\n${INSTALL_USAGE}`);
   return 2;
 }

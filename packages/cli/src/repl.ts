@@ -69,7 +69,7 @@ import {
 } from '@shenlan/core';
 import { routeModelSticky, getModelContextWindow, getEffectiveModel, consumeRouteDegradedNotice, findFailoverTarget, isVisionModel } from './router.js';
 import { requestAuxiliary } from './auxiliary-request.js';
-import { attachInputImages } from './image-input.js';
+import { attachInputImages, hasImageParts, imageReferences, imageTaskError } from './image-input.js';
 import { isPlanBlocked, isPlanSensitiveCommand, getMode } from './mode.js';
 import { ProgressCheck, PROGRESS_CHECK_MESSAGE } from './progress-check.js';
 import { shellActivities, type ShellActivityEvent } from './shell-activity.js';
@@ -685,6 +685,14 @@ export async function runAgentLoop(
   const userMsgs = messages.filter(m => m.role === 'user');
   const lastInput = userMsgs.length > 0 ? messageTextOf(userMsgs[userMsgs.length - 1]!) : _input;
   const confirmLanguage = approvalLanguage(lastInput, config.language ?? 'en');
+  const imageRefs = imageReferences(lastInput);
+  const requiresVision = imageRefs.length > 0 || hasImageParts(messages);
+  const stickyModel = await routeModelSticky(lastInput, config, signal, requiresVision);
+  if (cancelled()) return 'cancelled';
+  if (!stickyModel) {
+    callbacks.onError(new Error(imageTaskError(config.language)));
+    return 'failed';
+  }
 
   const enriched = injectFileRefs(lastInput, process.cwd());
 
@@ -737,15 +745,13 @@ export async function runAgentLoop(
   else unregisterExitPlanModeTool();
 
   let tools = getInteractiveTools(config);
-  // 会话级模型粘性：本会话首个路由结果在后续轮次沿用（/model 切换时重置）
-  const stickyModel = await routeModelSticky(lastInput, config, signal);
-  if (cancelled()) return 'cancelled';
-  callbacks.onModel?.(stickyModel);
-  // 首轮直传：@图片 + 视觉模型 → 最后一条 user 消息展开为 content parts
-  attachInputImages(messages, finalInput, stickyModel, process.cwd());
-  const originalRequest = [...messages].reverse().find(message => message.role === 'user')?.content;
-  // 图片降级路由提示（只提示一次）
   const degradedNotice = consumeRouteDegradedNotice();
+  if (imageRefs.length > 0 && !attachInputImages(messages, finalInput, stickyModel, process.cwd(), imageRefs)) {
+    callbacks.onError(new Error(imageTaskError(config.language, true)));
+    return 'failed';
+  }
+  callbacks.onModel?.(stickyModel);
+  const originalRequest = [...messages].reverse().find(message => message.role === 'user')?.content;
   if (degradedNotice) callbacks.onNotice?.(degradedNotice);
   // 交互式普通任务与 /goal 均持续运行到模型完成、用户中断或安全检测停止。
   // agent.maxSteps 只保留给 headless run；交互式长任务依赖自动压缩和显式安全护栏。
@@ -934,7 +940,7 @@ export async function runAgentLoop(
     }
     if (cancelled()) return 'cancelled';
     if (result.error && config.providerFailover?.enabled === true) {
-      const failoverTarget = findFailoverTarget(stickyModel, config);
+      const failoverTarget = findFailoverTarget(stickyModel, config, requiresVision || hasImageParts(messages));
       if (failoverTarget && isFailoverRetryable(result.error)) {
         const second = await callAndRecordUsage(failoverTarget, budgetFor(failoverTarget));
         if (!second.error) {
@@ -1440,7 +1446,7 @@ export async function runAgentLoop(
           toolCallId: tc.id,
           content,
           images: result.images,
-          modelVision: isVisionModel(stickyModel),
+          modelVision: isVisionModel(stickyModel, config),
         }));
 
         progressCheck.observe(toolName, args, !result.isError && result.status === 'executed');
