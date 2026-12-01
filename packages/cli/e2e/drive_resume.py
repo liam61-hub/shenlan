@@ -209,7 +209,7 @@ send_turn(fd, out, "第一轮对话")
 send(fd, "/exit")
 exited, code = wait_exit(pid, fd, out)
 check("p1 exit code", exited and code == 0, "code=%s" % code)
-check("p1 normal exit has no reason notice", b"Shenlan stopped (" not in out)
+check("p1 normal exit has no reason notice", "Shenlan 已停止（" not in out.decode("utf-8", errors="replace"))
 text = out.decode("utf-8", errors="replace")
 sid1 = resume_id_from(out)
 check("p1 resume hint printed", sid1 is not None, "sid=%s" % sid1)
@@ -229,7 +229,7 @@ with lock:
 pid, fd = spawn(["--resume", sid1])
 out = bytearray()
 wait_ready(fd, out)
-check("p2 resumed banner", "Resumed session" in out.decode("utf-8", errors="replace"))
+check("p2 resumed banner", "已恢复会话" in out.decode("utf-8", errors="replace"))
 send_turn(fd, out, "第二轮追问")
 with lock:
     reqs = list(requests)[base_req_count:]
@@ -278,7 +278,7 @@ check("p3 input works after resume", send_turn(fd, out, "挂起后继续"))
 os.kill(pid, signal.SIGTERM)
 exited, code = wait_exit(pid, fd, out)
 check("p3 SIGTERM exit code", exited and code == 0, "code=%s" % code)
-check("p3 SIGTERM exit reason", b"Shenlan stopped (SIGTERM)." in out)
+check("p3 SIGTERM exit reason", "Shenlan 已停止（SIGTERM）。" in out.decode("utf-8", errors="replace"))
 sid3 = resume_id_from(out)
 check("p3 SIGTERM resume hint", sid3 is not None, "sid3=%s" % sid3)
 msgs3 = jsonl_messages(sid3) if sid3 else None
@@ -307,7 +307,9 @@ def check_external_exit(label, trigger_exit, expected_code, node_args=()):
         wait_exit_called = True
         exited, code = wait_exit(pid, fd, out)
         check(f"p4 {label} exit code", exited and code == expected_code, f"code={code}")
-        check(f"p4 {label} exit reason", f"Shenlan stopped ({label}).".encode() in out)
+        error_type = "（Error）" if expected_code else ""
+        notice = f"Shenlan 已停止（{label}{error_type}）。"
+        check(f"p4 {label} exit reason", notice.encode("utf-8") in out)
         sid = resume_id_from(out)
         check(f"p4 {label} resume hint", sid is not None, f"sid={sid}")
         msgs = jsonl_messages(sid) if sid else None

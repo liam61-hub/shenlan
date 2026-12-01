@@ -143,7 +143,7 @@ def exercise_modes(terminal, server, work):
         if mode == "plan":
             terminal.wait_for("要实施这个计划吗？", start)
             terminal.send(b"5")
-            terminal.wait_for("Staying in PLAN mode", start)
+            terminal.wait_for("继续留在计划模式", start)
 
     for mode, label in MODES:
         if label:
@@ -204,10 +204,10 @@ def first_session(terminal, server, work, ahead):
     terminal.wait_for("Hold this stream", start)
     start = len(terminal.raw)
     terminal.send(b"\x1b")
-    terminal.wait_for("Stopped", start)
+    terminal.wait_for("已停止", start)
     terminal.wait_for("█", start)
     lines = terminal.visible(start).splitlines()
-    stopped = next(i for i, line in enumerate(lines) if "Stopped" in line)
+    stopped = next(i for i, line in enumerate(lines) if "已停止" in line)
     cursor = next(i for i, line in enumerate(lines[stopped + 1:], stopped + 1) if "█" in line)
     check(cursor - stopped <= 2, "Esc renders one Stopped line next to the input")
     terminal.exit()
@@ -229,13 +229,13 @@ def next_session(terminal, server, work, ahead):
         done(terminal, key, start)
         check("User feedback:" in server.results[key][0], f"{key} returns to manual confirmation")
     start = terminal.submit("/permissions")
-    terminal.wait_for("Revoke with", start)
-    prefix_id = re.search(r"([0-9a-f-]{36}) \(prefix\)", terminal.visible(start)).group(1)
+    terminal.wait_for("使用 /permissions revoke <id> 撤销", start)
+    prefix_id = re.search(r"([0-9a-f-]{36})（prefix）", terminal.visible(start)).group(1)
     start = len(terminal.raw)
     terminal.send(("/permissions revoke " + prefix_id).encode())
     terminal.wait_for(prefix_id + "█", start)
     terminal.send(b"\r")
-    terminal.wait_for("Revoked command permission", start)
+    terminal.wait_for("已撤销命令权限", start)
     start = invoke(terminal, "revoked")
     deny_with_feedback(terminal, start)
     done(terminal, "revoked", start)

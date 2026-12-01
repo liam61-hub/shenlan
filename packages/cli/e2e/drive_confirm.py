@@ -225,7 +225,7 @@ before = len(out)
 send("写一个文件 d")
 check("popup D shown", wait_for(lambda: "要创建这个文件吗？" in clean_text(out[before:]), drain))
 os.write(fd, b"\x03")
-check("abort error shown", wait_until("已终止"))
+check("abort error shown", wait_for(lambda: "已停止" in clean_text(out[before:]), drain))
 
 # 5) shell 弹窗：按 y（sleep 2）
 send("跑个命令")

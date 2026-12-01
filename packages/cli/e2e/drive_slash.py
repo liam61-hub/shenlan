@@ -6,8 +6,8 @@
      断言后段命令（/quit）出现在帧中且指示器显示剩余命令数
      （修复前固定 slice(0,8)：/quit 永不渲染、高亮消失）
   2. Esc 关闭联想后执行 /model → 断言 `model: deepseek-v4-flash (auto · cost-first)`
-  3. /permissions → 断言 Mode / Config allow / Config deny 三行带标签输出
-  4. /memory（空目录）→ 断言 No memories + 全局/项目记忆目录两行提示
+  3. /permissions → 断言 模式 / 配置允许 / 配置拒绝 三行带标签输出
+  4. /memory（空目录）→ 断言 暂无记忆 + 全局/项目记忆目录两行提示
   5. /help 列出 /status；/status 显示会话与 mock token 用量且不发新模型请求
   6. /quit 正常退出；全程无整屏清空序列（帧高 ≤ rows-1）
 
@@ -176,16 +176,16 @@ drain(1.0)
 send("/permissions")
 check(
     "permissions mode line",
-    wait_until("Mode: NORMAL（default · 标准（写操作需确认））"),
+    wait_until("模式：NORMAL（default · 标准（写操作需确认））"),
 )
-check("permissions allow line", wait_until("Config allow: read, search"))
-check("permissions deny line", wait_until("Config deny: (none)"))
+check("permissions allow line", wait_until("配置允许：read, search"))
+check("permissions deny line", wait_until("配置拒绝：无"))
 
-# 4) /memory 空结果：No memories + 记忆目录两行提示
+# 4) /memory 空结果：暂无记忆 + 记忆目录两行提示
 send("/memory")
-check("memory empty result", wait_until("No memories"))
-check("memory global dir hint", wait_until("全局: ~/.shenlan/memory/"))
-check("memory project dir hint", wait_until("项目: .shenlan/memory/"))
+check("memory empty result", wait_until("暂无记忆"))
+check("memory global dir hint", wait_until("全局：~/.shenlan/memory/"))
+check("memory project dir hint", wait_until("项目：.shenlan/memory/"))
 
 # 5) /help exposes /status and /status reports the session without another model request
 help_start = len(out)
@@ -203,13 +203,13 @@ drain(1.5)
 status_output = plain_terminal_text(out[status_start:])
 check("status report has one info marker", status_output.count("ℹ") == 1)
 status_text = " ".join(plain_terminal_text(out).split())
-check("status model", "Model: deepseek-v4-flash" in status_text)
-check("status provider", "Provider: DeepSeek" in status_text)
-check("status permission mode", "Permission mode: default" in status_text)
-check("status context estimate", "Context: ~" in status_text)
+check("status model", "模型: deepseek-v4-flash" in status_text)
+check("status provider", "提供商: DeepSeek" in status_text)
+check("status permission mode", "权限模式: default" in status_text)
+check("status context estimate", "上下文：~" in status_text)
 check(
     "status reports mock usage",
-    "Session token usage (current process): 15 total (10 input, 5 output) · 1 API call" in status_text,
+    "本会话 Token 用量（当前进程）：15（输入 10，输出 5）· 1 次 API 调用" in status_text,
 )
 check("status does not call model", model_requests == requests_before_status)
 if model_requests > requests_before_status:
@@ -222,7 +222,7 @@ drain(0.8)
 warning_output = plain_terminal_text(out[warning_start:])
 check(
     "missing memory uses one warning marker",
-    "Memory not found" in warning_output and warning_output.count("⚠") == 1,
+    "未找到记忆：shenlan-e2e-missing" in warning_output and warning_output.count("⚠") == 1,
 )
 
 success_start = len(out)
@@ -231,7 +231,7 @@ drain(0.8)
 success_output = plain_terminal_text(out[success_start:])
 check(
     "memory setting uses one success marker",
-    "Auto memory: ON" in success_output and success_output.count("✓") == 1,
+    "自动记忆：开启" in success_output and success_output.count("✓") == 1,
 )
 
 # 6) 退出

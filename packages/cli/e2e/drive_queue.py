@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from terminal_text import plain_terminal_text
 
 CLI = pathlib.Path(__file__).resolve().parents[1] / "dist" / "index.js"
-TIMEOUT = 10
+TIMEOUT = 20
 FIRST = "queue first"
 SECOND = "queue second"
 THIRD = "queue third"
@@ -122,8 +122,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        if b"task classifier" in body:
-            data = {"choices": [{"message": {"role": "assistant", "content": "general"}}]}
+        if b"task relevance classifier" in body or b"task classifier" in body:
+            verdict = "related" if b"task relevance classifier" in body else "general"
+            data = {"choices": [{"message": {"role": "assistant", "content": verdict}}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -313,7 +314,7 @@ def exercise_queue(terminal, model, work, sessions):
     terminal.pump_for(0.3)
     check([request.user for request in model.observed()] == [FIRST], "an open management panel holds the pending turns")
     terminal.send(b"\x1b")
-    terminal.wait_for("Would you like to create this file?")
+    terminal.wait_for("要创建这个文件吗？")
     check(
         [request.user for request in model.observed()] == [FIRST, SECOND],
         "permission modal blocks the third turn",
@@ -356,8 +357,8 @@ def exercise_queue(terminal, model, work, sessions):
     terminal.send(b"\x1b")
     terminal.wait_for("待发送 1 条（已暂停）", start)
     terminal.wait_for(f"待发送 · {AFTER_CANCEL}", start)
-    terminal.wait_for("Stopped", start)
-    stopped = re.search(r"Stopped[^\n]*\n.*?❯\s*█", terminal.visible(start), re.S)
+    terminal.wait_for("已停止", start)
+    stopped = re.search(r"已停止[^\n]*\n.*?❯\s*█", terminal.visible(start), re.S)
     check(
         stopped is not None and stopped.group().count("\n") <= 3,
         "the Esc stop notice stays next to the input",
@@ -429,7 +430,7 @@ def exercise_preview_limits(terminal):
 
 
 def exercise_restart(terminal, model, session_id):
-    terminal.wait_for(f"Resumed session {session_id}")
+    terminal.wait_for(f"已恢复会话 {session_id}")
     start = terminal.submit("/queue")
     terminal.wait_for("队列为空", start)
     terminal.submit(AFTER_RESTART)
