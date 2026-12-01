@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isSlashCommand, SLASH_COMMANDS, parseShellArgs } from '../slash-commands.js';
+import { isSlashCommand, SLASH_COMMANDS, SLASH_COMMAND_DESCRIPTIONS, parseShellArgs } from '../slash-commands.js';
 
 describe('isSlashCommand（斜杠命令路由判定）', () => {
+  it('registers /status for dispatch and autocomplete', () => {
+    expect(isSlashCommand('/status')).toBe(true);
+    expect(SLASH_COMMANDS).toContain('/status');
+    expect(SLASH_COMMAND_DESCRIPTIONS['/status']).toBeTruthy();
+  });
+
   it('已注册命令（含别名、带参数）识别为命令', () => {
     expect(isSlashCommand('/exit')).toBe(true);
     expect(isSlashCommand('/quit')).toBe(true);

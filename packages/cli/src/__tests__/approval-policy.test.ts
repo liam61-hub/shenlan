@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { approvalLanguage, commandGrant, commandMatchesGrant } from '../approval-policy.js';
+import { commandGrant, commandMatchesGrant } from '../approval-policy.js';
 
 describe('approval policy', () => {
-  it('uses the user task language and falls back for code-only input', () => {
-    expect(approvalLanguage('请修改这个文件', 'en')).toBe('zh-CN');
-    expect(approvalLanguage('Please edit this file', 'zh-CN')).toBe('en');
-    expect(approvalLanguage('npm run build', 'zh-CN')).toBe('zh-CN');
-  });
-
   it('never grants a command prefix for compound or appended commands', () => {
     const stable = commandGrant('git status --short');
     expect(stable.family).toBe(true);

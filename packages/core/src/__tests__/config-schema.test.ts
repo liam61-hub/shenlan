@@ -124,28 +124,39 @@ describe('parseConfigValue — 类型/取值校验', () => {
 
   it('boolean 拒绝非布尔输入', () => {
     const r = parseConfigValue('balanceCheck.enabled', 'yes');
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('boolean');
+    expect(r).toEqual({
+      ok: false,
+      error: { code: 'invalid_boolean', params: { key: 'balanceCheck.enabled', value: 'yes' } },
+    });
   });
 
   it('number 解析数字串，拒绝非数字', () => {
     expect(parseConfigValue('agent.maxSteps', '120')).toEqual({ ok: true, value: 120 });
     const r = parseConfigValue('agent.maxSteps', 'abc');
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('number');
+    expect(r).toEqual({
+      ok: false,
+      error: { code: 'invalid_number', params: { key: 'agent.maxSteps', value: 'abc' } },
+    });
   });
 
   it('string 带 allowedValues 时拒绝取值外输入', () => {
     expect(parseConfigValue('routing.policy', 'manual')).toEqual({ ok: true, value: 'manual' });
     const r = parseConfigValue('routing.policy', 'random');
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('cost-first');
+    expect(r).toEqual({
+      ok: false,
+      error: {
+        code: 'invalid_allowed_value',
+        params: { key: 'routing.policy', value: 'random', allowedValues: ['cost-first', 'quality-first', 'manual'] },
+      },
+    });
   });
 
   it('未知键报错', () => {
     const r = parseConfigValue('unknown.key', 'x');
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('未知');
+    expect(r).toEqual({
+      ok: false,
+      error: { code: 'unknown_config_key', params: { key: 'unknown.key' } },
+    });
   });
 });
 

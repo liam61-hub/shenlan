@@ -15,9 +15,10 @@ interface ShellGrant {
   argv: string[];
 }
 
+export type ShellGrantIssue = 'invalid_store' | 'executable_changed';
+
 const ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const READ_ERROR = 'Saved Shell permissions could not be read or validated. Check /permissions.';
-const IDENTITY_ERROR = 'The executable for a saved Shell permission changed. Review it in /permissions.';
 
 function projectFolder(project: string, create = false): string | undefined {
   const configDirectory = dirname(globalConfigPath());
@@ -45,7 +46,7 @@ function isGrant(value: unknown, project: string, id: string): value is ShellGra
     && grant.argv.every(arg => typeof arg === 'string' && !/[\x00-\x08\x0a-\x1f\x7f]/u.test(arg));
 }
 
-export function listShellGrants(workspace: string): { grants: ShellGrant[]; error?: string } {
+export function listShellGrants(workspace: string): { grants: ShellGrant[]; error?: ShellGrantIssue } {
   const grants: ShellGrant[] = [];
   let invalid = false;
   try {
@@ -70,7 +71,7 @@ export function listShellGrants(workspace: string): { grants: ShellGrant[]; erro
   } catch {
     invalid = true;
   }
-  return { grants, error: invalid ? READ_ERROR : undefined };
+  return { grants, error: invalid ? 'invalid_store' : undefined };
 }
 
 export function saveShellGrant(command: PreparedShellCommand, prefixLength?: number): ShellGrant {
@@ -110,7 +111,7 @@ export function revokeShellGrant(workspace: string, id: string): boolean {
   }
 }
 
-export function matchShellGrant(command: PreparedShellCommand): { grant?: ShellGrant; error?: string } {
+export function matchShellGrant(command: PreparedShellCommand): { grant?: ShellGrant; error?: ShellGrantIssue } {
   const { grants, error } = listShellGrants(command.project);
   if (error) return { error };
   let grant: ShellGrant | undefined;
@@ -127,5 +128,5 @@ export function matchShellGrant(command: PreparedShellCommand): { grant?: ShellG
       grant = candidate;
     }
   }
-  return grant ? { grant } : changed ? { error: IDENTITY_ERROR } : {};
+  return grant ? { grant } : changed ? { error: 'executable_changed' } : {};
 }

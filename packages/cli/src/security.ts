@@ -16,10 +16,14 @@ import {
   isBlockedPath,
   type SecretMatch,
 } from '@shenlan/core';
+import type { Lang } from '@shenlan/core';
+import { langOf, SECURITY_COMMAND_UI } from './i18n.js';
 
 export const PRE_COMMIT_MARKER = '# shenlan-security-hook';
 
-const HOOK_TEMPLATE = `#!/bin/sh
+function hookTemplate(language: Lang): string {
+  const ui = SECURITY_COMMAND_UI[language];
+  return `#!/bin/sh
 ${PRE_COMMIT_MARKER} — shenlan 提交时安全检查（自动安装，可运行 /security 卸载）
 # 只拦截疑似密钥；无 shenlan 环境的机器不阻塞提交。
 # 20s 超时保护：旧版 shenlan 无 security 子命令时可能进入 TUI，绝不能挂起提交。
@@ -28,7 +32,7 @@ run_scan() {
     perl -e 'alarm shift; exec @ARGV' 10 "$@" 2>/dev/null
     code=$?
     if [ "$code" -eq 142 ] || [ "$code" -eq 124 ]; then
-      echo "shenlan-security-hook: scan timed out (10s) - skip check" >&2
+      echo "${ui.hookTimeout}" >&2
       return 0
     fi
     return $code
@@ -44,9 +48,10 @@ if command -v shenlan-dev >/dev/null 2>&1; then
   run_scan shenlan-dev security scan --staged
   exit $?
 fi
-echo "shenlan-security-hook: shenlan not found - skip check (run /security to inspect)" >&2
+echo "${ui.hookMissing}" >&2
 exit 0
 `;
+}
 
 /** 查找 git 仓库根（含 .git 目录），非仓库返回 null */
 export function gitRoot(cwd = process.cwd()): string | null {
@@ -86,11 +91,12 @@ export function hookStatus(cwd = process.cwd()): HookStatus {
  */
 export function installPreCommitHook(
   cwd = process.cwd(),
-  opts: { silent?: boolean } = {},
+  opts: { silent?: boolean; language?: Lang } = {},
 ): { installed: boolean; overwritten: boolean; reason?: string; path?: string } {
+  const ui = SECURITY_COMMAND_UI[langOf(opts.language)];
   const root = gitRoot(cwd);
   if (!root) {
-    if (!opts.silent) console.log('  Not a git repository — pre-commit hook skipped.');
+    if (!opts.silent) console.log(ui.noRepository);
     return { installed: false, overwritten: false, reason: 'no-git' };
   }
   const hooksDir = join(root, '.git', 'hooks');
@@ -104,18 +110,17 @@ export function installPreCommitHook(
     existedOurs = content.includes(PRE_COMMIT_MARKER);
     if (!content.includes(PRE_COMMIT_MARKER)) {
       if (!opts.silent) {
-        console.log(`  ⚠ ${path} 已存在非 shenlan 钩子，未覆盖。`);
-        console.log('  可在 shenlan 内运行 /security 查看，或手动合并安全检查。');
+        console.log(ui.installExisting(path));
       }
       return { installed: false, overwritten: false, reason: 'existing-hook', path };
     }
   }
 
   mkdirSync(hooksDir, { recursive: true });
-  writeFileSync(path, HOOK_TEMPLATE, { encoding: 'utf-8', mode: 0o755 });
+  writeFileSync(path, hookTemplate(langOf(opts.language)), { encoding: 'utf-8', mode: 0o755 });
   try { chmodSync(path, 0o755); } catch { /* Windows 忽略 chmod */ }
   if (!opts.silent) {
-    console.log(`  ✓ shenlan pre-commit hook installed: ${path}`);
+    console.log(ui.installSuccess(path));
   }
   return { installed: true, overwritten: existed && existedOurs, path };
 }
@@ -123,15 +128,16 @@ export function installPreCommitHook(
 /** 卸载钩子：仅移除带本产品标记的文件；其他钩子不动 */
 export function uninstallPreCommitHook(
   cwd = process.cwd(),
-  opts: { silent?: boolean } = {},
+  opts: { silent?: boolean; language?: Lang } = {},
 ): { removed: boolean; reason?: string; path?: string } {
+  const ui = SECURITY_COMMAND_UI[langOf(opts.language)];
   const st = hookStatus(cwd);
   if (!st.gitRepo) return { removed: false, reason: 'no-git' };
   if (!st.hookExists) return { removed: false, reason: 'no-hook' };
   if (!st.ours) return { removed: false, reason: 'not-ours', path: st.path };
   try {
     unlinkSync(st.path);
-    if (!opts.silent) console.log(`  ✓ shenlan pre-commit hook removed: ${st.path}`);
+    if (!opts.silent) console.log(ui.removeSuccess(st.path));
     return { removed: true, path: st.path };
   } catch (err) {
     return { removed: false, reason: (err as Error).message, path: st.path };
@@ -260,48 +266,50 @@ export function scanPath(file: string, cwd = process.cwd()): { hits: SecretMatch
   }
 }
 
-function printUsage(): void {
-  console.error('Usage:');
-  console.error('  shenlan security status');
-  console.error('  shenlan security install');
-  console.error('  shenlan security uninstall');
-  console.error('  shenlan security scan --staged');
-  console.error('  shenlan security scan --path <file>');
+function printUsage(language: Lang): void {
+  for (const line of SECURITY_COMMAND_UI[language].usage) console.error(line);
 }
 
 /** CLI 入口：shenlan security ... */
-export async function runSecurityCommand(argv: string[]): Promise<number> {
+export async function runSecurityCommand(argv: string[], language: Lang = 'en'): Promise<number> {
+  const lang = langOf(language);
+  const ui = SECURITY_COMMAND_UI[lang];
   const op = argv[0]?.toLowerCase();
   switch (op) {
     case 'status': {
       const st = hookStatus();
       if (!st.gitRepo) {
-        console.log('  Not a git repository — pre-commit hook not applicable.');
+        console.log(ui.noRepository);
       } else {
-        console.log(`  pre-commit hook: ${st.hookExists ? (st.ours ? '已安装 (shenlan)' : '已存在（非 shenlan）') : '未安装'}`);
-        console.log(`  path: ${st.path}`);
+        const status = !st.hookExists
+          ? (lang === 'zh-CN' ? '未安装' : 'not installed')
+          : st.ours
+            ? (lang === 'zh-CN' ? '已安装（shenlan）' : 'installed (shenlan)')
+            : (lang === 'zh-CN' ? '已存在（非 shenlan）' : 'existing hook (not shenlan)');
+        console.log(ui.hookStatus(status));
+        console.log(ui.path(st.path));
       }
       const tracked = trackedSensitiveFiles();
       if (tracked.length > 0) {
-        console.log('  ⚠ 仓库已跟踪敏感配置文件（建议 git rm --cached 移除）：');
+        console.log(ui.trackedHeader);
         for (const f of tracked) console.log(`    ${f}`);
       } else {
-        console.log('  tracked sensitive files: none');
+        console.log(ui.noTracked);
       }
       return 0;
     }
     case 'install': {
-      const r = installPreCommitHook();
+      const r = installPreCommitHook(process.cwd(), { language: lang });
       return r.installed ? 0 : r.reason === 'existing-hook' ? 1 : 0;
     }
     case 'uninstall': {
-      const r = uninstallPreCommitHook();
+      const r = uninstallPreCommitHook(process.cwd(), { language: lang });
       if (r.removed) return 0;
       if (r.reason === 'not-ours') {
-        console.log(`  ⚠ ${r.path} 不是 shenlan 安装的钩子，未删除。`);
+        console.log(ui.notOurs(r.path ?? ''));
         return 1;
       }
-      console.log(`  Nothing to uninstall (${r.reason || 'unknown'}).`);
+      console.log(ui.nothingToUninstall(r.reason || 'unknown'));
       return 0;
     }
     case 'scan': {
@@ -313,25 +321,25 @@ export async function runSecurityCommand(argv: string[]): Promise<number> {
         const pi = rest.indexOf('--path');
         const file = pi >= 0 ? rest[pi + 1] : undefined;
         if (!file) {
-          printUsage();
+          printUsage(lang);
           return 2;
         }
         result = scanPath(file);
       }
       if (result.error) {
-        console.error(`  security scan: ${result.error}`);
+        console.error(ui.scanError(result.error));
         return 2;
       }
       if (result.hits.length > 0) {
         console.log(formatHits(result.hits));
-        console.log('  ⚠ 疑似密钥被拦截 — 请移除后再提交（确认误报可用 git commit --no-verify 绕过）。');
+        console.log(ui.scanBlocked);
         return 1;
       }
-      console.log('  ✓ 未发现疑似密钥');
+      console.log(ui.scanClean);
       return 0;
     }
     default:
-      printUsage();
+      printUsage(lang);
       return 2;
   }
 }

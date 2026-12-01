@@ -4,11 +4,11 @@
 import { Text, Box } from 'ink';
 import { useInput, usePaste } from 'ink';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength } from '../context.js';
+import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength, type SystemMessageKind } from '../context.js';
 import { modeLabel, getMode, setMode, type RunMode } from '../mode.js';
 import { getCompressionHistory, resetCompressionState, clearSessionApprovals } from '../repl.js';
 import { abortActiveLoop } from '../hooks/useAgentLoop.js';
-import { isSlashCommand, SLASH_COMMANDS, SLASH_COMMAND_DESCRIPTIONS } from '../slash-commands.js';
+import { isSlashCommand, SLASH_COMMANDS, slashCommandDescriptions } from '../slash-commands.js';
 import {
   expandInputEvents,
   normalizePastedText,
@@ -44,7 +44,6 @@ import { dividerText } from './Divider.js';
 import { buildConfirmTitle, buildConfirmOptions } from '../confirm-options.js';
 import { confirmationDetails, shellScopeRows } from './ConfirmPrompt.js';
 import { listShellGrants, revokeShellGrant } from '../shell-grants.js';
-import { approvalLanguage } from '../approval-policy.js';
 import {
   listSessions, listTrash, emptyTrash,
   snapshotCount, undoS,
@@ -52,10 +51,12 @@ import {
   clearTodos, clearPlan, clearBackgroundTasks,
   getSessionCost, resetSessionCost, savePlan,
   updateConfig,
-  describePermissionMode, projectMemoryDir, loadConfig, messageTextOf,
+  projectMemoryDir, loadConfig, messageTextOf,
+  resolveModelProvider, catalogModel,
   setSafetyConfig, setAgentConfig,
 } from '@shenlan/core';
 import { modelCommand, buildModelOptions } from '../commands/model.js';
+import { buildStatusReport } from '../commands/status.js';
 import {
   configCommand,
   completeConfigKey,
@@ -65,6 +66,7 @@ import {
   reloadConfigInPlace,
 } from '../commands/config.js';
 import { auditReport } from '../commands/audit.js';
+import { providerById } from '../providers.js';
 import { buildContextReport } from '../commands/context-report.js';
 import { pitfallReport, pitfallAdd, importPitfallsFromAgentDocs } from '../commands/pitfall.js';
 import {
@@ -88,7 +90,7 @@ import {
   formatHits,
 } from '../security.js';
 import { securityMenu } from './SecurityPanel.js';
-import { QUEUE_UI, UI, langOf } from '../i18n.js';
+import { KEYS_UI, MODEL_UI, MCP_UI, ONBOARDING_UI, QUEUE_UI, REPL_UI, SECURITY_UI, SLASH_UI, UI, langOf } from '../i18n.js';
 import { formatPricesReport, runPricesCheck } from '../commands/prices.js';
 import {
   memoryAutoSave,
@@ -98,7 +100,7 @@ import {
   openMemoryDir,
   editMemory,
 } from '../commands/memory.js';
-import { getModelContextWindow, getEffectiveModel, lockModel, resetSessionSticky, initRoutingFromConfig } from '../router.js';
+import { getModelContextWindow, getEffectiveModel, getPolicy, lockModel, resetSessionSticky, initRoutingFromConfig } from '../router.js';
 import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatTokens } from '../render.js';
@@ -167,10 +169,6 @@ export function InputBox() {
   const isConfirming = phase === 'confirming';
   const panelOpen = isManagementPanelOpen(state);
   const language = langOf(config.language);
-  const recentApprovalLanguage = () => {
-    const last = [...state.messages].reverse().find(m => m.role === 'user');
-    return approvalLanguage(last ? messageTextOf(last) : '', langOf(config.language));
-  };
 
   /** 引导完成/跳过：持久化到全局配置（0600），下次启动不再自动弹出 */
   const markOnboardingDone = (tipsSeen: boolean) => {
@@ -221,31 +219,42 @@ export function InputBox() {
   function handleSlash(cmd: string): boolean {
     const [name, ...rest] = cmd.trim().split(/\s+/);
     const args = rest.join(' ');
-    function reply(s: string) { dispatch({ type: 'ADD_SYSTEM_MSG', content: s }); }
+    const ui = REPL_UI[language];
+    function reply(s: string, systemKind: SystemMessageKind = 'info') {
+      dispatch({ type: 'ADD_SYSTEM_MSG', content: s, systemKind });
+    }
     // modelCommand 返回 chalk 着色文本，system 消息渲染器不做 ANSI 剥离，这里去掉颜色码
-    function replyPlain(s: string) {
-      reply(`  ${s.replace(/\u001b\[[0-9;]*m/g, '')}`);
+    function replyPlain(s: string, systemKind: SystemMessageKind = 'info') {
+      reply(`  ${s.replace(/\u001b\[[0-9;]*m/g, '')}`, systemKind);
     }
 
     switch (name.toLowerCase()) {
       case '/quit': case '/exit': case '/q': doExit(); return true;
       case '/help': case '/h':
-        reply('  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit'); return false;
+        reply(ui.help); return false;
       case '/queue': {
         switch (args.toLowerCase()) {
           case '': dispatch({ type: 'QUEUE_SHOW', language }); break;
           case 'resume': dispatch({ type: 'QUEUE_RESUME', language }); break;
           case 'clear': dispatch({ type: 'QUEUE_CLEAR', language }); break;
-          default: reply('  Usage: /queue [resume|clear]');
+          default: reply(ui.queueUsage);
         }
         return false;
       }
       case '/update': {
-        reply('  Checking for updates...');
+        reply(ui.checkingUpdates);
         checkForUpdate(VERSION, { force: true }).then(result => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ${formatUpdateResult(result)}` });
+          dispatch({
+            type: 'ADD_SYSTEM_MSG',
+            content: `  ${formatUpdateResult(result, language)}`,
+            systemKind: result.status === 'error' ? 'error' : 'info',
+          });
         }).catch(err => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  Update check failed: ${(err as Error).message}` });
+          dispatch({
+            type: 'ADD_SYSTEM_MSG',
+            content: ui.updateFailed((err as Error).message),
+            systemKind: 'error',
+          });
         });
         return false;
       }
@@ -254,7 +263,19 @@ export function InputBox() {
           dispatch({ type: 'CONFIG_PANEL_OPEN', rows: buildConfigRows(config, process.cwd()) });
           return false;
         }
-        replyPlain(configCommand(args, process.cwd()));
+        const output = configCommand(args, process.cwd());
+        const [subcommand, key] = args.trim().split(/\s+/);
+        if (subcommand?.toLowerCase() === 'set' || subcommand?.toLowerCase() === 'unset') {
+          reloadConfigInPlace(config);
+          if (key === 'permissions.mode') setMode(config.permissions.mode);
+          if (key?.startsWith('routing.')) {
+            initRoutingFromConfig(config);
+            dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+          }
+          setSafetyConfig(config);
+          setAgentConfig(config, getEffectiveModel());
+        }
+        replyPlain(output);
         return false;
       }
       case '/model': {
@@ -262,7 +283,7 @@ export function InputBox() {
           dispatch({ type: 'MODEL_PANEL_OPEN', models: buildModelOptions(config) });
           return false;
         }
-        const out = modelCommand(args);
+        const out = modelCommand(args, language);
         replyPlain(out);
         // 状态行/顶部头部与实际生效模型同步（/model 会重置会话粘性）
         dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
@@ -273,8 +294,12 @@ export function InputBox() {
           dispatch({ type: 'MCP_PANEL_OPEN', servers: listMcpServers(process.cwd()) });
           return false;
         }
-        runMcpSlashCommand(args, reply, process.cwd()).catch(err => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  MCP error: ${(err as Error).message}` });
+        runMcpSlashCommand(args, reply, process.cwd(), language).catch(err => {
+          dispatch({
+            type: 'ADD_SYSTEM_MSG',
+            content: ui.mcpError((err as Error).message),
+            systemKind: 'error',
+          });
         });
         return false;
       }
@@ -298,29 +323,29 @@ export function InputBox() {
         const arg = args.trim();
         if (!arg) {
           if (state.goal) {
-            const st = state.goal.status === 'active' ? '执行中' : state.goal.status === 'paused' ? '已暂停' : '已完成';
-            reply(`  goal: ${st} — ${state.goal.text}\n  /goal pause|resume|clear`);
+            const st = state.goal.status === 'active' ? ui.goal.active : state.goal.status === 'paused' ? ui.goal.paused : ui.goal.completed;
+            reply(ui.goal.status(st, state.goal.text));
           } else {
-            reply('  未设置目标。用法：/goal <可验证目标>；/goal pause|resume|clear');
+            reply(ui.goal.unsetUsage, 'warning');
           }
           return false;
         }
         if (arg === 'pause') {
-          if (!state.goal) { reply('  未设置目标'); return false; }
+          if (!state.goal) { reply(ui.goal.unset, 'warning'); return false; }
           dispatch({ type: 'GOAL_PAUSE' });
-          reply(`  目标已暂停（在途任务可 Esc 中断，/goal resume 继续）`);
+          reply(ui.goal.pausedNotice, 'success');
           return false;
         }
         if (arg === 'resume') {
-          if (!state.goal) { reply('  未设置目标'); return false; }
-          if (state.goal.status === 'active') { reply('  目标已在执行中'); return false; }
+          if (!state.goal) { reply(ui.goal.unset, 'warning'); return false; }
+          if (state.goal.status === 'active') { reply(ui.goal.alreadyActive); return false; }
           dispatch({ type: 'GOAL_RESUME' });
           return false;
         }
         if (arg === 'clear') {
           if (state.activeTurn !== null) stopTurn();
           dispatch({ type: 'GOAL_CLEAR' });
-          reply('  目标已清除');
+          reply(ui.goal.cleared, 'success');
           return false;
         }
         // 设置新目标：作为用户消息提交，触发 agent 循环（goal 模式）
@@ -339,19 +364,19 @@ export function InputBox() {
               model,
               cwd: process.cwd(),
             });
-            reply(`  Plan saved: ${saved.filename} (${saved.steps} steps)`);
+            reply(ui.plan.saved(saved.filename, saved.steps), 'success');
           } catch (e) {
-            reply(`  ${(e as Error).message}`);
+            reply(`  ${(e as Error).message}`, 'error');
           }
           return false;
         }
         if (args === 'off') {
           if (getMode() === 'plan') {
             if (state.activeTurn !== null || state.compactRequest) {
-              reply('  Wait for the current task before leaving Plan mode.');
+              reply(ui.plan.wait, 'warning');
               return false;
             }
-            const language = recentApprovalLanguage();
+            const language = langOf(config.language);
             // 已处于 plan 模式：询问是否进入实施（Codex CLI 的 Implement this plan?）
             dispatch({
               type: 'CONFIRM_PROMPT',
@@ -359,7 +384,7 @@ export function InputBox() {
                 kind: 'plan',
                 language,
                 title: buildConfirmTitle('plan', language),
-                detail: [language === 'zh-CN' ? '计划已就绪，要切换到实施吗？' : 'Your plan is ready. Switch to implementation?'],
+                detail: [ui.plan.implement],
                 toolName: 'plan',
                 description: 'Exit plan mode',
                 options: buildConfirmOptions('plan', {}, language),
@@ -370,12 +395,12 @@ export function InputBox() {
             });
           } else {
             dispatch({ type: 'SET_MODE', mode: 'default' as any });
-            reply('  Mode: NORMAL');
+            reply(ui.plan.normal);
           }
           return false;
         }
         dispatch({ type: 'SET_MODE', mode: 'plan' as any });
-        reply('  PLAN MODE');
+        reply(ui.plan.planMode);
         return false;
       case '/memory': {
         const arg = args.trim().toLowerCase();
@@ -385,29 +410,29 @@ export function InputBox() {
             const { file } = setMemoryAutoSave(enabled, process.cwd());
             // 立即影响下次 LLM 调用的工具可见性：同步内存中的 config 对象
             config.memory = { autoSave: enabled };
-            reply(`  Auto memory: ${enabled ? 'ON' : 'OFF'}（已写入 ${file}）`);
+            reply(ui.memory.auto(enabled, file), 'success');
           } catch (err) {
-            reply(`  ${(err as Error).message}`);
+            reply(`  ${(err as Error).message}`, 'error');
           }
           return false;
         }
         if (arg.startsWith('rm ')) {
           if (state.activeTurn !== null) {
-            reply('  Wait for the current task before opening a deletion confirmation.');
+            reply(ui.memory.waitForDelete, 'warning');
             return false;
           }
           const target = arg.slice(3).trim();
           if (!target) {
-            reply('  Usage: /memory rm <name>');
+            reply(ui.memory.usageRm);
             return false;
           }
           const entry = listMemories(process.cwd()).find((e) => e.name === target);
           if (!entry) {
-            reply(`  Memory not found: ${target}`);
+            reply(ui.memory.notFound(target), 'warning');
             return false;
           }
           pendingMemoryDelete = entry;
-          const language = recentApprovalLanguage();
+          const language = langOf(config.language);
           dispatch({
             type: 'CONFIRM_PROMPT',
             prompt: {
@@ -426,13 +451,14 @@ export function InputBox() {
           return false;
         }
         if (arg === 'open') {
-          reply('  ⬡ Opening memory dir...');
+          reply(ui.memory.openingDirectory);
           openMemoryDir(process.cwd()).then((r) => {
             dispatch({
               type: 'ADD_SYSTEM_MSG',
               content: r.opened
-                ? `  Opened memory dir: ${projectMemoryDir(process.cwd())}`
-                : `  Failed to open memory dir: ${r.message || 'unknown error'}`,
+                ? ui.memory.directoryOpened(projectMemoryDir(process.cwd()))
+                : ui.memory.openFailed(r.message || 'unknown error'),
+              systemKind: r.opened ? 'success' : 'error',
             });
           });
           return false;
@@ -440,16 +466,17 @@ export function InputBox() {
         if (arg.startsWith('edit ')) {
           const target = arg.slice(5).trim();
           if (!target) {
-            reply('  Usage: /memory edit <name>');
+            reply(ui.memory.usageEdit);
             return false;
           }
-          reply(`  ⬡ Opening memory "${target}"...`);
+          reply(ui.memory.opening(target));
           editMemory(target, process.cwd()).then((r) => {
             dispatch({
               type: 'ADD_SYSTEM_MSG',
               content: r.opened
-                ? `  Opened memory: ${target}（外部编辑后下一条消息生效）`
-                : `  Failed to open memory: ${r.message || 'unknown error'}`,
+                ? ui.memory.opened(target)
+                : ui.memory.openFailed(r.message || 'unknown error'),
+              systemKind: r.opened ? 'success' : 'error',
             });
           });
           return false;
@@ -457,65 +484,85 @@ export function InputBox() {
         try {
           const auto = memoryAutoSave(config);
           const entries = listMemories(process.cwd());
-          const lines = [`  Auto memory: ${auto ? 'ON' : 'OFF'}（/memory on|off 切换）`];
+          const lines = [language === 'zh-CN'
+            ? `  自动记忆：${auto ? '开启' : '关闭'}（/memory on|off 切换）`
+            : `  Auto memory: ${auto ? 'ON' : 'OFF'} (/memory on|off to toggle)`];
           if (entries.length > 0) {
-            lines.push(...entries.map((e) => `  ${e.name} — ${e.description} (${e.scope})`));
+            lines.push(...entries.map((e) => `  ${e.name} — ${e.description} (${UI[language].scopeLabel(e.scope)})`));
           } else {
-            lines.push('  No memories');
-            lines.push('  全局: ~/.shenlan/memory/（.md）');
-            lines.push('  项目: .shenlan/memory/（.md）');
+            lines.push(ui.memory.noMemories);
+            lines.push(ui.memory.globalLocation);
+            lines.push(ui.memory.projectLocation);
           }
           reply(lines.join('\n'));
-        } catch { reply('  Error'); }
+        } catch { reply(ui.memory.error, 'error'); }
         return false;
       }
       case '/permissions': {
         const p = config.permissions;
         const mode = getMode();
-        const modeDesc = mode === 'plan'
-          ? 'read-only planning'
-          : describePermissionMode(mode);
+        const modeDesc = ui.permissions.modeDescription(mode);
         const subcommand = rest[0];
         if (subcommand === 'revoke' && rest.length === 2) {
           try {
-            reply(revokeShellGrant(projectPath, rest[1]!)
-              ? '  Revoked command permission ' + rest[1]
-              : '  Command permission ID not found in this project.');
-          } catch { reply('  Could not revoke the command permission.'); }
+            const revoked = revokeShellGrant(projectPath, rest[1]!);
+            reply(
+              revoked
+                ? ui.permissions.revokeSuccess(rest[1]!)
+                : ui.permissions.revokeMissing,
+              revoked ? 'success' : 'warning',
+            );
+          } catch { reply(ui.permissions.revokeFailed, 'error'); }
           return false;
         }
-        if (subcommand) { reply('  /permissions\n  /permissions revoke <id>'); return false; }
+        if (subcommand) { reply(ui.permissions.usage); return false; }
         const { grants, error } = listShellGrants(projectPath);
         reply(
-          `  Mode: ${modeLabel(mode)}（${mode} · ${modeDesc}）\n` +
-          `  Config allow: ${p.allow.length ? p.allow.join(', ') : '(none)'}\n` +
-          `  Config deny: ${p.deny.length ? p.deny.join(', ') : '(none)'}\n` +
+          ui.permissions.mode(modeLabel(mode), mode, modeDesc) + '\n' +
+          ui.permissions.allow(p.allow.length ? p.allow.join(', ') : (language === 'zh-CN' ? '无' : 'none')) + '\n' +
+          ui.permissions.deny(p.deny.length ? p.deny.join(', ') : (language === 'zh-CN' ? '无' : 'none')) + '\n' +
           (grants.length ? grants.map(grant => [
-            `  ${grant.id} (${grant.kind})`,
+            ui.permissions.grant(grant.id, grant.kind),
             `  ${[grant.file, ...grant.argv].map(word => JSON.stringify(word)).join(' ')}${grant.kind === 'prefix' ? ' …' : ''}`,
-            `  cwd ${JSON.stringify(grant.cwd)}`,
-          ].join('\n')).join('\n') + '\n  Revoke with /permissions revoke <id>' : '  No saved project command permissions.') +
-          (error ? '\n  ' + error : ''),
+            ui.permissions.cwd(JSON.stringify(grant.cwd)),
+          ].join('\n')).join('\n') + '\n' + ui.permissions.revokeTip : ui.permissions.none) +
+          (error ? `\n  ${error === 'invalid_store' ? ui.permissions.savedGrantReadError : ui.permissions.savedGrantExecutableChanged}` : ''),
         );
         return false;
       }
       case '/sessions': {
-        const ss = listSessions(); reply(ss.length ? ss.slice(0,10).map(s => `  ${s.id} ${(s.title||'').slice(0,40)}`).join('\n') : '  None'); return false;
+        const ss = listSessions(); reply(ss.length ? ss.slice(0,10).map(s => `  ${s.id} ${(s.title||'').slice(0,40)}`).join('\n') : ui.sessionsNone); return false;
+      }
+      case '/status': {
+        const providerId = resolveModelProvider(config, model);
+        const provider = providerById(providerId)?.name ?? providerId;
+        reply(buildStatusReport({
+          model,
+          provider,
+          routing: getPolicy(),
+          mode: getMode(),
+          cwd: projectPath,
+          sessionId: state.sessionId,
+          messages: state.messages,
+          contextWindow: catalogModel(model)?.contextWindow ?? 0,
+          usage: getSessionCost(),
+        }, language).join('\n'));
+        return false;
       }
       case '/cost': {
         const c = getSessionCost();
         if (c.calls > 0) {
-          const lines = [`  本会话：${formatTokens(c.promptTokens)} 输入 + ${formatTokens(c.completionTokens)} 输出 = ${formatTokens(c.promptTokens + c.completionTokens)} tokens · ${c.calls} 次调用`];
+          const lines = [ui.cost.session(formatTokens(c.promptTokens), formatTokens(c.completionTokens), formatTokens(c.promptTokens + c.completionTokens), c.calls)];
           for (const item of c.byModel) {
             const amount = item.estimatedCostCny === null
-              ? '费用未知'
-              : `${item.hasFallbackEstimate ? '本地估算（回退价）' : '本地估算'} ${formatCost(item.estimatedCostCny)}`;
-            lines.push(`  ${item.model}：${formatTokens(item.promptTokens)} 输入 + ${formatTokens(item.completionTokens)} 输出 · ${item.calls} 次 · ${amount}`);
+              ? ui.cost.unknown
+              : `${item.hasFallbackEstimate ? ui.cost.estimateFallback : ui.cost.estimate} ${formatCost(item.estimatedCostCny)}`;
+            lines.push(ui.cost.model(item.model, formatTokens(item.promptTokens), formatTokens(item.completionTokens), item.calls, amount));
           }
-          lines.push('  金额为本地价格估算，不代表供应商实际账单。');
+          lines.push(ui.cost.disclaimer);
           reply(lines.join('\n'));
         } else {
-          reply('  本会话尚无 API 返回的 token usage。');
+          reply(ui.cost.noUsage);
         }
         return false;
       }
@@ -526,7 +573,7 @@ export function InputBox() {
           model,
           contextWindow: getModelContextWindow(model),
           history: getCompressionHistory(),
-        }).join('\n'));
+        }, language).join('\n'));
         return false;
       }
       case '/compact': {
@@ -534,41 +581,57 @@ export function InputBox() {
         return false;
       }
       case '/undo': {
-        const c = snapshotCount(); if(!c){reply('  None');return false;} const s=undoS(); reply(s?`  Restored: ${s.file}`:'  Failed'); return false;
+        const count = snapshotCount();
+        if (!count) { reply(ui.undo.none, 'warning'); return false; }
+        const restored = undoS();
+        reply(
+          restored ? ui.undo.restored(restored.file) : ui.undo.failed,
+          restored ? 'success' : 'warning',
+        );
+        return false;
       }
       case '/pitfall': {
         const pfArgs = args.trim();
         if (pfArgs.startsWith('add ')) {
           const title = pitfallAdd(process.cwd(), pfArgs.slice(4).trim());
-          reply(title ? `  Added: ${title}` : '  Empty entry');
+          reply(title ? ui.pitfall.added(title) : ui.pitfall.empty, title ? 'success' : 'warning');
         } else if (pfArgs === 'import') {
           const r = importPitfallsFromAgentDocs(process.cwd());
-          reply(`  Imported ${r.imported} pitfall(s)${r.skipped > 0 ? `, skipped ${r.skipped} (重复标题)` : ''} from CLAUDE.md/AGENTS.md`);
+          reply(
+            ui.pitfall.imported(r.imported, r.skipped),
+            r.imported > 0 ? 'success' : 'info',
+          );
         } else {
-          replyPlain(pitfallReport(process.cwd()));
+          replyPlain(pitfallReport(process.cwd(), language));
         }
         return false;
       }
       case '/trash': {
-        if(args==='empty'){reply(`  Emptied ${emptyTrash()} files`);}else{const ti=listTrash();reply(ti.length?`  ${ti.length} items\n  /trash empty`:'  Empty');} return false;
+        if (args === 'empty') {
+          reply(ui.trash.emptied(emptyTrash()), 'success');
+        } else {
+          const items = listTrash();
+          reply(items.length ? `${ui.trash.items(items.length)}\n  /trash empty` : ui.trash.empty);
+        }
+        return false;
       }
       case '/cleanup': {
         const sd=join(process.cwd(),'.shenlan','snapshots');let c=0;if(existsSync(sd)){for(const f of readdirSync(sd)){try{unlinkSync(join(sd,f));c++;}catch{}}}
-        reply(`  Cleaned ${c}`); return false;
+        reply(ui.cleanup(c), 'success'); return false;
       }
       case '/agents': case '/a': {
-        if (!args) { reply('  Usage: /agents <task with numbered sub-tasks>'); return false; }
-        reply(`  ⬡ Decomposing and running sub-agents...`);
+        if (!args) { reply(ui.agents.usage); return false; }
+        reply(ui.agents.starting);
         runAgents(args, config, progress => {
           dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ⬡ ${progress}` });
         }).then(result => {
           dispatch({ type: 'ADD_SYSTEM_MSG', content: result });
         }).catch(err => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  Agent error: ${err.message}` });
+          dispatch({ type: 'ADD_SYSTEM_MSG', content: ui.agents.error(err.message), systemKind: 'error' });
         });
         return false;
       }
-      case '/stop': stopTurn(); reply('  Stopped'); return false;
+      case '/stop': stopTurn(); reply(ui.stopped); return false;
       case '/clear': {
         resetCompressionState();
         clearTodos();
@@ -586,25 +649,25 @@ export function InputBox() {
       }
       case '/prices': {
         if (args.trim() === 'check') {
-          reply('  ⬡ Checking official prices...');
+          reply(ui.checkingPrices);
           runPricesCheck(config).then((text) => {
             dispatch({ type: 'ADD_SYSTEM_MSG', content: text });
           }).catch((err) => {
-            dispatch({ type: 'ADD_SYSTEM_MSG', content: `  价格同步失败: ${(err as Error).message}` });
+            dispatch({ type: 'ADD_SYSTEM_MSG', content: ui.priceSyncFailed((err as Error).message), systemKind: 'error' });
           });
           return false;
         }
-        reply(formatPricesReport(config));
+        reply(formatPricesReport(config, language));
         return false;
       }
       case '/audit':
-        reply(`  Sessions: ${listSessions().length}  Model: ${model}`);
-        replyPlain(auditReport(process.cwd()));
+        reply(ui.audit(listSessions().length, model));
+        replyPlain(auditReport(process.cwd(), language));
         return false;
       case '/temp': {
-        const td=join(process.cwd(),'.shenlan','snapshots'); reply(existsSync(td)?`  ${readdirSync(td).length} files`:'  None'); return false;
+        const td=join(process.cwd(),'.shenlan','snapshots'); reply(existsSync(td)?ui.temp.files(readdirSync(td).length):ui.temp.none); return false;
       }
-      default: reply(`  Unknown: ${name}. /help`); return false;
+      default: reply(ui.unknownCommand(name)); return false;
     }
   }
 
@@ -658,7 +721,7 @@ export function InputBox() {
               markOnboardingDone(true);
               dispatch({ type: 'ONBOARDING_CLOSE' });
               // 关闭后给一行常驻提示（下次提交清除）
-              dispatch({ type: 'SET_NOTICE', text: '配置完成，欢迎使用 shenlan！输入 /help 查看全部命令' });
+              dispatch({ type: 'SET_NOTICE', text: ONBOARDING_UI[language].finishedNotice });
               break;
             }
             break;
@@ -692,7 +755,7 @@ export function InputBox() {
                   const keyText = kp.inputText.trim();
                   if (!keyText) {
                     dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
-                    dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: '未输入 API Key，已取消' });
+                    dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].cancelNoKey });
                     break;
                   }
                   dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: 2, apiKey: keyText });
@@ -708,13 +771,13 @@ export function InputBox() {
                   break;
                 }
                 // step 2：序号/模型名 → 保存 + 连通性测试 + 刷新列表（派生行立即可见）
-                const choice = resolveModelChoice(kp.inputText, kp.customModels);
+                const choice = resolveModelChoice(kp.inputText, kp.customModels, language);
                 if ('error' in choice) {
                   dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: choice.error });
                   break;
                 }
                 const model = choice.model;
-                dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: '保存中...' });
+                dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].saving });
                 (async () => {
                   try {
                     const { provider } = saveCustomProvider(
@@ -730,19 +793,19 @@ export function InputBox() {
                     const discovered = [...new Set([...(test.models ?? []), model])];
                     saveProviderModels(provider, discovered, kp.scope);
                     config.providerModels = { ...(config.providerModels ?? {}), [provider]: discovered };
-                    const connText = test.ok ? '连通性 ✓' : `连通性 ⚠ ${test.status ?? test.error ?? 'unknown'}`;
+                    const connText = test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? 'unknown');
                     dispatch({
                       type: 'KEYS_PANEL_SAVED',
                       provider,
                       masked: maskKey(kp.customApiKey),
-                      notice: `${provider} 已保存（${kp.scope === 'global' ? '全局' : '项目级'}，0600） · ${connText}`,
+                      notice: KEYS_UI[language].saved(provider, KEYS_UI[language].scope(kp.scope), connText),
                     });
                     dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig()) });
                   } catch (err) {
                     dispatch({
                       type: 'KEYS_PANEL_BUSY',
                       busy: false,
-                      notice: `保存失败: ${(err as Error).message}`,
+                      notice: KEYS_UI[language].saveFailed((err as Error).message),
                     });
                   }
                 })();
@@ -768,7 +831,7 @@ export function InputBox() {
                 break;
               }
               // 保存（0600 原子写）→ 连通性测试（失败仅黄色提示）
-              dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: '保存中...' });
+              dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].saving });
               (async () => {
                 try {
                   saveProviderKey(provider.id, keyText, kp.scope);
@@ -779,19 +842,19 @@ export function InputBox() {
                     config.providerModels = { ...(config.providerModels ?? {}), [provider.id]: test.models };
                   }
                   const connText = test
-                    ? test.ok ? '连通性 ✓' : `连通性 ⚠ HTTP ${test.status ?? test.error ?? 'unknown'}`
+                    ? test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? 'unknown')
                     : '';
                   dispatch({
                     type: 'KEYS_PANEL_SAVED',
                     provider: provider.id,
                     masked: maskKey(keyText),
-                    notice: `${provider.name} 已保存（${kp.scope === 'global' ? '全局' : '项目级'}，0600）${connText ? ' · ' + connText : ''}`,
+                    notice: KEYS_UI[language].saved(provider.name, KEYS_UI[language].scope(kp.scope), connText),
                   });
                 } catch (err) {
                   dispatch({
                     type: 'KEYS_PANEL_BUSY',
                     busy: false,
-                    notice: `保存失败: ${(err as Error).message}`,
+                    notice: KEYS_UI[language].saveFailed((err as Error).message),
                   });
                 }
               })();
@@ -847,16 +910,16 @@ export function InputBox() {
                   deleteProviderKey(provider.id, kp.scope);
                   // 派生行（自定义录入）删除时连带清理 providerBaseUrls
                   if (provider.baseUrl) deleteProviderBaseUrl(provider.id, kp.scope);
-                  dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: `${provider.name} 已删除` });
+                  dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: KEYS_UI[language].deleted(provider.name) });
                   if (provider.derived) {
                     dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig()) });
                   }
                 } catch (err) {
-                  dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: `删除失败: ${(err as Error).message}` });
+                  dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].deleteFailed((err as Error).message) });
                 }
               })();
             } else {
-              dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: `${provider?.name ?? ''} 未配置 key` });
+              dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].notConfigured(provider?.name ?? '') });
             }
             break;
           }
@@ -897,7 +960,7 @@ export function InputBox() {
               const row = cp.rows[cp.selected];
               const raw = cp.editText.trim();
               if (!row) { dispatch({ type: 'CONFIG_PANEL_EDIT_CANCEL' }); break; }
-              const result = configPanelSet(row.key, raw, cp.scope);
+              const result = configPanelSet(row.key, raw, cp.scope, process.cwd(), language);
               if (!result.ok) {
                 dispatch({ type: 'CONFIG_PANEL_NOTICE', text: result.error });
                 break;
@@ -954,7 +1017,7 @@ export function InputBox() {
               dispatch({ type: 'CONFIG_PANEL_NOTICE', text: ui.enterToEdit });
               break;
             }
-            const result = configPanelSet(row.key, nextRaw, cp.scope);
+            const result = configPanelSet(row.key, nextRaw, cp.scope, process.cwd(), language);
             if (!result.ok) {
               dispatch({ type: 'CONFIG_PANEL_NOTICE', text: result.error });
               break;
@@ -1018,52 +1081,52 @@ export function InputBox() {
           }
           if (key.return || input === '1' || input === '2' || input === '3') {
             const idx = key.return ? securitySelRef.current : Math.min(Number(input) - 1, securityMenuLength(sp) - 1);
-            const op = securityMenu(sp).map(m => m.op)[idx];
+            const op = securityMenu(sp, language).map(m => m.op)[idx];
             if (!op) break;
             const cwd = process.cwd();
             if (op === 'inspect') {
-              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: false, notice: '已保留现有钩子（不覆盖），可手动合并安全检查逻辑' });
+              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: false, notice: SECURITY_UI[language].inspectNotice });
               break;
             }
             if (op === 'install') {
-              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: '安装中...' });
+              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: SECURITY_UI[language].installing });
               (async () => {
-                const r = installPreCommitHook(cwd, { silent: true });
+                const r = installPreCommitHook(cwd, { silent: true, language });
                 dispatch({
                   type: 'SECURITY_PANEL_UPDATE',
                   busy: false,
                   hook: hookStatus(cwd),
                   notice: r.installed
-                    ? `✓ 钩子已${r.overwritten ? '重装' : '安装'}（${r.path}）`
+                    ? SECURITY_UI[language].installSuccess(r.overwritten ? (language === 'zh-CN' ? '重装' : 'reinstalled') : (language === 'zh-CN' ? '安装' : 'installed'), r.path ?? '')
                     : r.reason === 'existing-hook'
-                      ? '⚠ 已有非 shenlan 钩子，未覆盖'
-                      : `⚠ 安装失败: ${r.reason || 'unknown'}`,
+                      ? SECURITY_UI[language].foreignHook
+                      : SECURITY_UI[language].installFailed(r.reason || 'unknown'),
                 });
               })();
               break;
             }
             if (op === 'uninstall') {
-              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: '卸载中...' });
+              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: SECURITY_UI[language].uninstalling });
               (async () => {
                 const r = uninstallPreCommitHook(cwd, { silent: true });
                 dispatch({
                   type: 'SECURITY_PANEL_UPDATE',
                   busy: false,
                   hook: hookStatus(cwd),
-                  notice: r.removed ? `✓ 钩子已卸载（${r.path}）` : `⚠ 未卸载: ${r.reason || 'unknown'}`,
+                  notice: r.removed ? SECURITY_UI[language].uninstallSuccess(r.path ?? '') : SECURITY_UI[language].uninstallFailed(r.reason || 'unknown'),
                 });
               })();
               break;
             }
             if (op === 'scan') {
-              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: '扫描暂存区...' });
+              dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: true, notice: SECURITY_UI[language].scanning });
               (async () => {
                 const r = scanStaged(cwd);
                 const notice = r.error
-                  ? `⚠ ${r.error}`
+                  ? SECURITY_UI[language].scanFailed(r.error)
                   : r.hits.length > 0
-                    ? `⚠ 发现 ${r.hits.length} 处疑似密钥：${formatHits(r.hits).split('\n').slice(0, 3).join(' | ')}`
-                    : '✓ 未发现疑似密钥';
+                    ? SECURITY_UI[language].scanHits(r.hits.length, formatHits(r.hits).split('\n').slice(0, 3).join(' | '))
+                    : SECURITY_UI[language].scanClean;
                 dispatch({ type: 'SECURITY_PANEL_UPDATE', busy: false, notice });
               })();
               break;
@@ -1086,13 +1149,14 @@ export function InputBox() {
             const opt = models[index];
             if (!opt || !opt.available) return;
             if (opt.kind === 'auto') {
-              panelReply(modelCommand('auto'));
+              panelReply(modelCommand('auto', language));
             } else if (sessionOnly) {
               lockModel(opt.model);
               resetSessionSticky();
-              panelReply(`switched to: ${opt.model} (this session only)`);
+              const modelUi = MODEL_UI[language].command;
+              panelReply(`${modelUi.switched}${opt.model} (${modelUi.sessionOnly})`);
             } else {
-              panelReply(modelCommand(opt.model));
+              panelReply(modelCommand(opt.model, language));
             }
             dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
             dispatch({ type: 'MODEL_PANEL_CLOSE' });
@@ -1140,20 +1204,21 @@ export function InputBox() {
 
           const runDetailOp = (server: McpServerStatus, op: 'enable' | 'disable' | 'connect') => {
             const cwd = process.cwd();
-            const label = op === 'enable' ? 'Enabling...' : op === 'disable' ? 'Disabling...' : 'Reconnecting...';
+            const mcpUi = MCP_UI[language];
+            const label = op === 'enable' ? mcpUi.enableBusy : op === 'disable' ? mcpUi.disableBusy : mcpUi.connectBusy;
             dispatch({ type: 'MCP_PANEL_UPDATE', servers: p.servers, busy: true, notice: label });
             (async () => {
               try {
                 let notice: string;
                 if (op === 'enable') {
                   const r = await setMcpServerEnabled(server.name, true, cwd);
-                  notice = r.connected ? `✔ ${server.name} enabled (${r.toolCount} tools)` : `✗ ${server.name} enable failed: ${r.error || 'unknown error'}`;
+                  notice = r.connected ? mcpUi.enableSuccess(server.name, r.toolCount) : mcpUi.enableFailed(server.name, r.error || 'unknown error');
                 } else if (op === 'disable') {
                   await setMcpServerEnabled(server.name, false, cwd);
-                  notice = `○ ${server.name} disabled for this session`;
+                  notice = mcpUi.disableSuccess(server.name);
                 } else {
                   const r = await connectMcpServer(server.name, cwd);
-                  notice = r.connected ? `✔ ${server.name} connected (${r.toolCount} tools)` : `✗ ${server.name} connect failed: ${r.error || 'unknown error'}`;
+                  notice = r.connected ? mcpUi.connectSuccess(server.name, r.toolCount) : mcpUi.connectFailed(server.name, r.error || 'unknown error');
                 }
                 dispatch({ type: 'MCP_PANEL_UPDATE', servers: listMcpServers(cwd), busy: false, notice });
               } catch (err) {
@@ -1161,7 +1226,7 @@ export function InputBox() {
                   type: 'MCP_PANEL_UPDATE',
                   servers: listMcpServers(cwd),
                   busy: false,
-                  notice: `✗ ${(err as Error).message}`,
+                  notice: mcpUi.operationFailed((err as Error).message),
                 });
               }
             })();
@@ -1169,7 +1234,8 @@ export function InputBox() {
 
           const runRefreshAll = () => {
             const cwd = process.cwd();
-            dispatch({ type: 'MCP_PANEL_UPDATE', servers: p.servers, busy: true, notice: 'Refreshing all MCP servers' });
+            const mcpUi = MCP_UI[language];
+            dispatch({ type: 'MCP_PANEL_UPDATE', servers: p.servers, busy: true, notice: mcpUi.refreshAllBusy });
             (async () => {
               try {
                 const r = await refreshMcpServers(cwd);
@@ -1177,14 +1243,14 @@ export function InputBox() {
                   type: 'MCP_PANEL_UPDATE',
                   servers: listMcpServers(cwd),
                   busy: false,
-                  notice: `⇄ refresh: ${r.connected}/${r.total} connected${r.errors.length ? ` (${r.errors.length} failed)` : ''}`,
+                  notice: mcpUi.refreshAllSummary(r.connected, r.total, r.errors.length),
                 });
               } catch (err) {
                 dispatch({
                   type: 'MCP_PANEL_UPDATE',
                   servers: listMcpServers(cwd),
                   busy: false,
-                  notice: `✗ ${(err as Error).message}`,
+                  notice: mcpUi.operationFailed((err as Error).message),
                 });
               }
             })();
@@ -1324,9 +1390,9 @@ export function InputBox() {
                 if (p.toolName === 'plan') dispatch({ type: 'CLEAR_CONTEXT' });
               }
               const modeName = modeLabel(nextMode);
-              dispatch({ type: 'ADD_SYSTEM_MSG', content: `  Implement plan — mode: ${modeName}` });
+              dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ${language === 'zh-CN' ? `实施计划 — 模式：${modeName}` : `Implement plan — mode: ${modeName}`}` });
             } else {
-              dispatch({ type: 'ADD_SYSTEM_MSG', content: '  Staying in PLAN mode' });
+              dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ${REPL_UI[language].plan.stay}` });
             }
             dispatch({ type: 'CONFIRM_RESULT', result });
           };
@@ -1356,8 +1422,9 @@ export function InputBox() {
               dispatch({
                 type: 'ADD_SYSTEM_MSG',
                 content: r
-                  ? `  Memory deleted: ${r.file} (${r.scope})`
-                  : `  Memory not found: ${target.name}`,
+                  ? REPL_UI[language].memory.deleted(r.file, UI[language].scopeLabel(r.scope))
+                  : REPL_UI[language].memory.deleteNotFound(target.name),
+                systemKind: r ? 'success' : 'warning',
               });
             }
             pendingMemoryDelete = null;
@@ -1656,7 +1723,7 @@ export function InputBox() {
       {/* 斜杠命令联想：渲染在输入框下方（对齐 Claude Code），命令名 + 说明 */}
       {state.slashSuggestions && state.slashSuggestions.matches.length > 0 && (
         <Box flexDirection="column">
-          {renderSlashSuggestions(state.slashSuggestions, w)}
+          {renderSlashSuggestions(state.slashSuggestions, w, language)}
         </Box>
       )}
       {/* 联想可见时隐藏常驻状态行（对齐 Claude Code：列表出现后状态行消失） */}
@@ -1677,15 +1744,18 @@ export function InputBox() {
 function renderSlashSuggestions(
   slash: { matches: string[]; selected: number },
   termWidth: number,
+  language: 'en' | 'zh-CN' = 'en',
 ) {
   const n = slash.matches.length;
   const start = slashWindowStart(n, slash.selected, SLASH_MAX);
   const shown = slash.matches.slice(start, start + SLASH_MAX);
   const cmdWidth = 16;
   const descMax = Math.max(8, termWidth - cmdWidth - 4);
+  const descriptions = slashCommandDescriptions(language);
+  const ui = SLASH_UI[language];
   const rows = shown.map((cmd, i) => {
     const idx = start + i;
-    const desc = SLASH_COMMAND_DESCRIPTIONS[cmd] || '';
+    const desc = descriptions[cmd] || '';
     return (
       <Box key={cmd}>
         <Text inverse={idx === slash.selected}>
@@ -1699,8 +1769,8 @@ function renderSlashSuggestions(
     const above = start;
     const below = n - (start + SLASH_MAX);
     const indicator = [
-      above > 0 ? `↑ 还有 ${above} 个` : '',
-      below > 0 ? `↓ 还有 ${below} 个` : '',
+      above > 0 ? ui.overflow('up', above) : '',
+      below > 0 ? ui.overflow('down', below) : '',
     ].filter(Boolean).join(' · ');
     rows.push(
       <Text key="overflow" dimColor>  {indicator}</Text>,

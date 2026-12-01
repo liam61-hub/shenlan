@@ -28,9 +28,10 @@
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import chalk from 'chalk';
-import type { ConfigScope, ShenlanConfig } from '@shenlan/core';
+import type { ConfigScope, Lang, ShenlanConfig } from '@shenlan/core';
 import { updateConfig, projectConfigPath, globalConfigPath, loadDotEnvFiles, detectProvider, normalizeBaseUrl, envVarForProvider } from '@shenlan/core';
 import { PROVIDERS, providerById, DISCOVERED_MODEL_LIST_LIMIT, type ProviderDef } from './providers.js';
+import { langOf, WIZARD_UI, type WizardUiStrings } from './i18n.js';
 
 /** 已配置 provider 条目（provider id + 所选模型） */
 export interface ConfiguredProvider {
@@ -51,24 +52,24 @@ function ask(rl: ReturnType<typeof createInterface>, prompt: string): Promise<st
 }
 
 /** 保存作用域：g 全局（默认）/ p 项目 */
-async function selectScope(rl: ReturnType<typeof createInterface>): Promise<ConfigScope> {
+async function selectScope(rl: ReturnType<typeof createInterface>, ui: WizardUiStrings): Promise<ConfigScope> {
   while (true) {
     const answer = await ask(
       rl,
-      chalk.dim('  Save API keys to — (g)lobal ~/.shenlan/config.json, (p)roject .shenlan/config.json (default: g): '),
+      chalk.dim(ui.saveScopePrompt),
     );
     const v = answer.toLowerCase();
     if (!v || v === 'g' || v === 'global') return 'global';
     if (v === 'p' || v === 'project') return 'project';
-    console.log(chalk.yellow('  ⚠ Invalid input — enter g (global) or p (project).'));
+    console.log(chalk.yellow(ui.invalidScope));
   }
 }
 
 /** provider 多选：逗号/空格分隔，非法输入循环重问，空输入默认 1 */
-async function selectProviders(rl: ReturnType<typeof createInterface>): Promise<ProviderDef[]> {
+async function selectProviders(rl: ReturnType<typeof createInterface>, ui: WizardUiStrings): Promise<ProviderDef[]> {
   const list = PROVIDERS.map((p, i) => `[${i + 1}] ${p.name}`).join(' ');
   while (true) {
-    const answer = await ask(rl, chalk.dim(`  Providers ${list} (default: 1): `));
+    const answer = await ask(rl, chalk.dim(ui.providerPrompt(list)));
     if (!answer) return [PROVIDERS[0]!];
     const tokens = answer.split(/[,\s]+/).filter(Boolean);
     const picked: ProviderDef[] = [];
@@ -83,7 +84,7 @@ async function selectProviders(rl: ReturnType<typeof createInterface>): Promise<
       if (!picked.includes(def)) picked.push(def);
     }
     if (!valid || picked.length === 0) {
-      console.log(chalk.yellow(`  ⚠ Invalid input — enter a number 1-${PROVIDERS.length} (e.g. 1,2).`));
+      console.log(chalk.yellow(ui.invalidProvider(PROVIDERS.length)));
       continue;
     }
     return picked;
@@ -95,16 +96,17 @@ async function selectModel(
   rl: ReturnType<typeof createInterface>,
   provider: ProviderDef,
   choices: Array<{ id: string; label: string }>,
+  ui: WizardUiStrings,
 ): Promise<string> {
   const options = choices.map((m, i) => `[${i + 1}] ${m.label}`).join(' ');
   while (true) {
-    const answer = await ask(rl, chalk.dim(`  ${provider.name} model — ${options} (default: 1): `));
+    const answer = await ask(rl, chalk.dim(ui.modelPrompt(provider.name, options)));
     if (!answer) return choices[0]!.id;
     const n = Number(answer);
     if (Number.isInteger(n) && n >= 1 && n <= choices.length) {
       return choices[n - 1]!.id;
     }
-    console.log(chalk.yellow(`  ⚠ Invalid input — enter a number 1-${choices.length}.`));
+    console.log(chalk.yellow(ui.invalidModel(choices.length)));
   }
 }
 
@@ -116,22 +118,22 @@ async function selectDiscoveredModel(
   rl: ReturnType<typeof createInterface>,
   provider: ProviderDef,
   models: string[],
+  ui: WizardUiStrings,
 ): Promise<string> {
   const shown = models.slice(0, DISCOVERED_MODEL_LIST_LIMIT);
   const options = shown.map((m, i) => `[${i + 1}] ${m}`).join(' ');
-  const more = models.length > shown.length ? ` …(+${models.length - shown.length} more)` : '';
-  console.log(chalk.dim(`    ${options}${more}`));
+  console.log(chalk.dim(ui.discoveredList(options, models.length - shown.length)));
   while (true) {
     const answer = await ask(
       rl,
-      chalk.dim(`  ${provider.name} model — number 1-${shown.length} or a model name (default: 1): `),
+      chalk.dim(ui.discoveredPrompt(provider.name, shown.length)),
     );
     if (!answer) return shown[0]!;
     const n = Number(answer);
     if (Number.isInteger(n) && n >= 1 && n <= shown.length) return shown[n - 1]!;
     // 非纯数字一律按模型名接受（可填未展示的模型）
     if (!/^\d+$/.test(answer)) return answer;
-    console.log(chalk.yellow(`  ⚠ Invalid input — enter a number 1-${shown.length} or a model name.`));
+    console.log(chalk.yellow(ui.invalidDiscovered(shown.length)));
   }
 }
 
@@ -139,25 +141,26 @@ async function selectDiscoveredModel(
 async function selectDefaultModel(
   rl: ReturnType<typeof createInterface>,
   configured: ConfiguredProvider[],
+  ui: WizardUiStrings,
 ): Promise<string> {
   const options = configured.map((c, i) => `[${i + 1}] ${c.model}`).join(' ');
   while (true) {
-    const answer = await ask(rl, chalk.dim(`  Default model — ${options} (default: 1): `));
+    const answer = await ask(rl, chalk.dim(ui.defaultModelPrompt(options)));
     if (!answer) return configured[0]!.model;
     const n = Number(answer);
     if (Number.isInteger(n) && n >= 1 && n <= configured.length) {
       return configured[n - 1]!.model;
     }
-    console.log(chalk.yellow(`  ⚠ Invalid input — enter a number 1-${configured.length}.`));
+    console.log(chalk.yellow(ui.invalidDefaultModel(configured.length)));
   }
 }
 
 /** 自定义 provider 模型名自由文本：trim 非空循环重问 */
-async function askModelName(rl: ReturnType<typeof createInterface>, provider: ProviderDef): Promise<string> {
+async function askModelName(rl: ReturnType<typeof createInterface>, provider: ProviderDef, ui: WizardUiStrings): Promise<string> {
   while (true) {
-    const answer = await ask(rl, chalk.dim(`  ${provider.name} Model name (e.g. gpt-5.4, deepseek-v4-flash): `));
+    const answer = await ask(rl, chalk.dim(ui.customModelPrompt(provider.name)));
     if (answer) return answer;
-    console.log(chalk.yellow('  ⚠ Model name cannot be empty.'));
+    console.log(chalk.yellow(ui.emptyModelName));
   }
 }
 
@@ -181,40 +184,41 @@ interface ConfiguredEntry {
 async function configureProvider(
   rl: ReturnType<typeof createInterface>,
   provider: ProviderDef,
+  ui: WizardUiStrings,
 ): Promise<ConfiguredEntry | null> {
   let baseUrl = '';
   if (provider.custom) {
     baseUrl = await ask(
       rl,
-      chalk.dim(`  ${provider.name} Base URL (empty = auto-detect official endpoint; required for unknown models): `),
+      chalk.dim(ui.customUrlPrompt(provider.name)),
     );
   }
-  const apiKey = await ask(rl, chalk.dim(`  ${provider.name} API Key (leave empty to skip ${provider.name}): `));
+  const apiKey = await ask(rl, chalk.dim(ui.apiKeyPrompt(provider.name)));
   if (!apiKey) {
-    console.log(chalk.dim(`  Skipping ${provider.name}.`));
+    console.log(chalk.dim(ui.skipping(provider.name)));
     return null;
   }
 
   // custom：baseUrl → key → 模型名自由文本（provider 按模型名派生）
   if (provider.custom) {
-    const model = await askModelName(rl, provider);
+    const model = await askModelName(rl, provider, ui);
     return { provider: detectProvider(model), model, apiKey, baseUrl };
   }
 
   // 目录有该厂商模型：直接单选（保持既有流程与序号语义）
   if (provider.models.length > 0) {
-    const model = await selectModel(rl, provider, provider.models);
+    const model = await selectModel(rl, provider, provider.models, ui);
     return { provider: provider.id, model, apiKey, baseUrl };
   }
 
   // 目录无该厂商模型：先按 key 探测厂商 /v1/models 拿清单，拿到就单选，
   // 拿不到退回手输——空列表直接单选会取到 undefined（历史崩溃点）。
-  process.stdout.write(chalk.dim(`  Discovering ${provider.name} models... `));
+  process.stdout.write(chalk.dim(ui.discovering(provider.name)));
   const probe = await requestModels(provider, apiKey, baseUrl);
-  reportProbe(probe);
+  reportProbe(probe, ui);
   const model = probe.models.length > 0
-    ? await selectDiscoveredModel(rl, provider, probe.models)
-    : await askModelName(rl, provider);
+    ? await selectDiscoveredModel(rl, provider, probe.models, ui)
+    : await askModelName(rl, provider, ui);
   return { provider: provider.id, model, apiKey, baseUrl, probe };
 }
 
@@ -259,59 +263,61 @@ async function requestModels(
 }
 
 /** 探测结果单行播报（失败仅黄色提示，不中断向导） */
-function reportProbe(probe: ModelProbeResult): void {
+function reportProbe(probe: ModelProbeResult, ui: WizardUiStrings): void {
   if (probe.ok) {
-    console.log(chalk.green(`✓ Connected${probe.models.length ? ` · discovered ${probe.models.length} models` : ''}`));
+    console.log(chalk.green(ui.connected(probe.models.length)));
   } else if (probe.status !== undefined) {
     console.log(chalk.yellow(`⚠ HTTP ${probe.status}`));
   } else if (probe.error?.startsWith('no endpoint')) {
-    console.log(chalk.dim('skipped (no endpoint to verify — resolves at runtime)'));
+    console.log(chalk.dim(ui.skippedProbe));
   } else {
     console.log(chalk.yellow(`⚠ ${probe.error}`));
   }
 }
 
 /** 连通性测试：失败仅黄色警告，不中断向导；baseUrl 提供时按归一化根路径拼 /v1/models */
-async function testConnectivity(provider: ProviderDef, apiKey: string, baseUrl?: string): Promise<string[]> {
-  process.stdout.write(chalk.dim(`  Testing ${provider.name} connection... `));
+async function testConnectivity(provider: ProviderDef, apiKey: string, baseUrl: string | undefined, ui: WizardUiStrings): Promise<string[]> {
+  process.stdout.write(chalk.dim(ui.testing(provider.name)));
   const probe = await requestModels(provider, apiKey, baseUrl);
-  reportProbe(probe);
+  reportProbe(probe, ui);
   return probe.models;
 }
 
-export async function runWizard(): Promise<WizardResult> {
+export async function runWizard(language: Lang = 'en'): Promise<WizardResult> {
+  const ui = WIZARD_UI[langOf(language)];
   // .env 加载：与交互/headless 入口一致（项目 cwd/.env + 全局 ~/.shenlan/.env）
   loadDotEnvFiles(process.cwd());
   const rl = createInterface({ input: process.stdin, output: process.stdout });
 
-  console.log(chalk.bold('\n  🔧 深蓝 shenlan — First-time Setup\n'));
-  console.log(chalk.dim('  API keys are saved locally (providerKeys, 0600); environment variables still take priority.\n'));
+  console.log(chalk.bold(ui.setupTitle));
+  console.log(chalk.dim(ui.intro));
 
   // 0. 保存作用域：默认全局（密钥集中管理），项目级为显式选择
-  const scope = await selectScope(rl);
-  const scopeLabel = scope === 'global' ? '全局 ~/.shenlan/config.json' : '项目 .shenlan/config.json';
-  console.log(chalk.dim(`  Keys will be saved to: ${scopeLabel}\n`));
+  const scope = await selectScope(rl, ui);
+  const scopeLabel = scope === 'global' ? 'global ~/.shenlan/config.json' : 'project .shenlan/config.json';
+  const displayScopeLabel = scope === 'global' ? '全局 ~/.shenlan/config.json' : '项目 .shenlan/config.json';
+  console.log(chalk.dim(ui.scopeSaved(langOf(language) === 'zh-CN' ? displayScopeLabel : scopeLabel)));
 
   // 1. provider 多选
-  const selected = await selectProviders(rl);
+  const selected = await selectProviders(rl, ui);
 
   // 2-3. 每个选中 provider：API Key（空 = 取消）+ 模型；custom 走 baseUrl 三步
   const configured: ConfiguredEntry[] = [];
   for (const provider of selected) {
-    const entry = await configureProvider(rl, provider);
+    const entry = await configureProvider(rl, provider, ui);
     if (entry) configured.push(entry);
   }
 
   if (configured.length === 0) {
     rl.close();
-    console.log(chalk.yellow('\n  ⚠ No provider configured — rerun --setup anytime to configure.'));
-    console.log(chalk.dim('  Start: node packages/cli/dist/index.js\n'));
+    console.log(chalk.yellow(ui.noneConfigured));
+    console.log(chalk.dim(ui.startCommand));
     return { providers: [], defaultModel: '' };
   }
 
   // 4. 默认模型：多 provider 时从已选型号中选择，单 provider 直接采用
   const defaultModel = configured.length > 1
-    ? await selectDefaultModel(rl, configured)
+    ? await selectDefaultModel(rl, configured, ui)
     : configured[0]!.model;
 
   rl.close();
@@ -346,31 +352,31 @@ export async function runWizard(): Promise<WizardResult> {
     const def = PROVIDERS.find((p) => p.id === c.provider) ?? providerById('custom')!;
     let discovered: string[];
     if (c.probe) {
-      process.stdout.write(chalk.dim(`  Testing ${def.name} connection... `));
-      reportProbe(c.probe);
+      process.stdout.write(chalk.dim(ui.testing(def.name)));
+      reportProbe(c.probe, ui);
       discovered = c.probe.models;
     } else {
-      discovered = await testConnectivity(def, c.apiKey, c.baseUrl || undefined);
+      discovered = await testConnectivity(def, c.apiKey, c.baseUrl || undefined, ui);
     }
     const models = [...new Set([...discovered, c.model])].sort();
     updateConfig({ providerModels: { [c.provider]: models } }, { scope, cwd });
   }
 
   // 7. 结束输出：已配置 provider 与其模型 + env 覆盖提示 + 启动命令
-  console.log(chalk.green('\n  ✓ Setup complete!'));
-  console.log(chalk.dim('  Configured providers:'));
+  console.log(chalk.green(ui.setupComplete));
+  console.log(chalk.dim(ui.providersTitle));
   for (const c of configured) {
     const def = PROVIDERS.find((p) => p.id === c.provider);
     console.log(chalk.dim(`    ${def ? def.name : c.provider} → ${c.model}`));
   }
-  console.log(chalk.dim(`  Default model: ${defaultModel}`));
+  console.log(chalk.dim(ui.defaultModel(defaultModel)));
   const envTips = configured.map((c) => {
     const def = PROVIDERS.find((p) => p.id === c.provider);
     return `export ${def ? def.envVar : envVarForProvider(c.provider)}=<key>`;
   }).join('  ');
-  console.log(chalk.dim(`  Tip: ${envTips} overrides config (env takes priority).`));
-  console.log(chalk.dim(`  Keys saved to: ${scopeLabel}`));
-  console.log(chalk.dim('  Start: node packages/cli/dist/index.js\n'));
+  console.log(chalk.dim(ui.envTip(envTips)));
+  console.log(chalk.dim(ui.keysSaved(langOf(language) === 'zh-CN' ? displayScopeLabel : scopeLabel)));
+  console.log(chalk.dim(ui.startCommand));
 
   return {
     providers: configured.map(({ provider, model }) => ({ provider, model })),

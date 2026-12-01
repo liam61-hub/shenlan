@@ -1,6 +1,6 @@
 {
   "name": "shenlan",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -20,6 +20,7 @@
     "docs:site:build": "vitepress build docs/site",
     "docs:site:preview": "vitepress preview docs/site",
     "release:audit": "node scripts/release-audit.mjs",
+    "release:pack": "node scripts/release-pack.mjs",
     "dev": "tsc -b packages/core packages/cli --watch",
     "clean": "rm -rf packages/*/dist node_modules"
   },

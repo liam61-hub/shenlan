@@ -71,7 +71,7 @@ describe('project Shell grants', () => {
     const broken = join(root, 'broken-config');
     writeFileSync(broken, 'not a directory');
     vi.stubEnv('SHENLAN_CONFIG_DIR', broken);
-    expect(matchShellGrant(approval)).toMatchObject({ error: expect.any(String) });
+    expect(matchShellGrant(approval)).toEqual({ error: 'invalid_store' });
   });
 
   it('requires a new decision after the approved executable changes', () => {
@@ -85,6 +85,6 @@ describe('project Shell grants', () => {
     const changedTime = new Date('2020-01-01T00:00:00Z');
     utimesSync(executable, changedTime, changedTime);
     const changed = prepareShellCommand(args, project)!;
-    expect(matchShellGrant(changed)).toEqual({ error: expect.stringContaining('executable') });
+    expect(matchShellGrant(changed)).toEqual({ error: 'executable_changed' });
   });
 });

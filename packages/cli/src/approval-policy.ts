@@ -1,13 +1,3 @@
-import type { Lang } from '@shenlan/core';
-
-export function approvalLanguage(input: string, fallback: Lang = 'en'): Lang {
-  if (/[㐀-鿿぀-ヿ가-힯]/u.test(input)) return 'zh-CN';
-  if (/^(?:npm|npx|git|node|python|python3|cargo|go)\s+[\w./:-]+(?:\s+[\w./:-]+)*$/i.test(input.trim())) return fallback;
-  if (/[a-z]/i.test(input) && !/^(?:[\w./:-]+\s*)+$/u.test(input.trim())) return 'en';
-  if (/^[a-z][a-z -]*[.!?]?$/i.test(input.trim())) return 'en';
-  return fallback;
-}
-
 export interface CommandGrant {
   key: string;
   label: string;

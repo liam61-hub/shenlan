@@ -19,6 +19,7 @@ import { FILE_CHANGE_PREVIEW_MAX_WIDTH } from '../file-change.js';
 import { isLightBackground } from '../terminal-background.js';
 import { AssistantFrame } from './AssistantFrame.js';
 import { wrapPlainLine } from '../streaming.js';
+import type { SystemMessageKind } from '../context.js';
 
 interface MessageItemProps {
   role: 'user' | 'assistant' | 'tool' | 'system';
@@ -27,6 +28,8 @@ interface MessageItemProps {
   ts?: number;
   /** 工具结果行：是否为错误（红色渲染） */
   toolError?: boolean;
+  /** Local system-message marker and color; defaults to informational. */
+  systemKind?: SystemMessageKind;
   /** 文件变更卡片（write/edit 成功路径；缺失时按旧单行摘要渲染） */
   fileChange?: FileChange;
   /** 静态消息写入时的终端宽度；用户消息按安全宽度预折行 */
@@ -38,6 +41,7 @@ export const MessageItem = React.memo(function MessageItem({
   content,
   ts,
   toolError,
+  systemKind,
   fileChange,
   termWidth = process.stdout.columns || 80,
 }: MessageItemProps) {
@@ -74,16 +78,44 @@ export const MessageItem = React.memo(function MessageItem({
           </Text>
         </Box>
       )}
-      {role === 'system' && (
-        <Box flexDirection="column">
-          {content.split('\n').filter(l => l.trim() !== '').map((line, i) => (
-            <Text key={i} color="yellow">  ℹ {renderImportantText(line)}</Text>
-          ))}
-        </Box>
-      )}
+      {role === 'system' && <SystemMessageLines content={content} kind={systemKind ?? 'info'} />}
     </Box>
   );
 });
+
+const SYSTEM_MARKERS: Record<SystemMessageKind, string> = {
+  info: 'ℹ',
+  success: '✓',
+  warning: '⚠',
+  error: '✗',
+};
+
+function systemMessageColor(kind: SystemMessageKind): 'blue' | 'cyan' | 'green' | 'yellow' | 'red' {
+  if (kind === 'info') return isLightBackground() ? 'blue' : 'cyan';
+  if (kind === 'success') return 'green';
+  if (kind === 'warning') return 'yellow';
+  return 'red';
+}
+
+function SystemMessageLines({ content, kind }: { content: string; kind: SystemMessageKind }) {
+  const marker = SYSTEM_MARKERS[kind];
+  const color = systemMessageColor(kind);
+  const continuationIndent = ' '.repeat(2 + displayWidth(marker) + 1);
+  const lines = content.split('\n').filter(line => line.trim() !== '');
+
+  return (
+    <Box flexDirection="column">
+      {lines.map((line, index) => (
+        <Text key={index}>
+          {index === 0 ? (
+            <>{'  '}<Text color={color}>{marker}</Text>{' '}</>
+          ) : continuationIndent}
+          {renderImportantText(line)}
+        </Text>
+      ))}
+    </Box>
+  );
+}
 
 /** 文件变更结果：工具动作、写入摘要和紧凑预览。 */
 function FileChangeCard({ fileChange, termWidth }: { fileChange: FileChange; termWidth: number }) {
@@ -446,18 +478,16 @@ export function renderTaskStatusLine(text: string): React.ReactNode | null {
   );
 }
 
-/** Apply the terminal palette to numbered list titles and keep body text unstyled. */
+/** Render numbered list titles in cyan while keeping explanatory sentences in body color. */
 export function renderOrderedListLine(text: string): React.ReactNode | null {
   const match = text.match(/^(\s*)(\d+)\.\s+(.+)$/);
   if (!match) return null;
   const [, indent, number, content] = match;
   const title = splitOrderedListTitle(content);
-  const light = isLightBackground();
-  const accentColor = light ? 'blue' : 'cyan';
-  const titleColor = !light && title && /^\*\*.+\*\*$/.test(title[0].trim()) ? 'yellow' : accentColor;
+  const titleColor = title && /^\*\*.+\*\*$/.test(title[0].trim()) ? 'yellow' : 'cyan';
   return (
     <Text>
-      {indent}<Text color={accentColor} bold>{number}.</Text>{' '}
+      {indent}<Text color="cyan" bold>{number}.</Text>{' '}
       {title
         ? <><Text color={titleColor} bold>{renderInlineMd(title[0])}</Text>{renderInlineMd(title[1])}</>
         : renderInlineMd(content)}

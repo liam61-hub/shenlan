@@ -4,15 +4,17 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadPitfalls, parsePitfallEntry, expandHome } from '@shenlan/core';
+import type { Lang } from '@shenlan/core';
+import { langOf, REPL_UI } from '../i18n.js';
 
 function projectPitfallPath(cwd: string): string {
   return join(cwd, '.shenlan', 'pitfalls.md');
 }
 
 /** 结构化列表：`# title [hard|soft] hits=N (source) — 首行正文` */
-export function pitfallReport(cwd: string): string {
+export function pitfallReport(cwd: string, language: Lang = 'en'): string {
   const entries = loadPitfalls(cwd);
-  if (entries.length === 0) return '  None';
+  if (entries.length === 0) return REPL_UI[langOf(language)].pitfall.none;
   return entries.map((e) => {
     const tag = e.severity === 'hard' ? 'hard' : 'soft';
     const firstBody = e.body.split('\n').filter(l => !l.startsWith('#') && !/^(severity|hits|trigger|symptom|rule):/i.test(l)).find(l => l.trim()) || '';

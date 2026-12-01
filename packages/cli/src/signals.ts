@@ -7,15 +7,26 @@
  *   - SIGCONT：重新注册 SIGTSTP handler、恢复 raw 模式、emit resize 强制重绘，
  *     并通过 App 暴露的 __shenlanDispatch 追加一条系统消息“已恢复（曾被挂起）”。
  */
+import { readConfigLanguage } from '@shenlan/core';
+import { CLI_UI, langOf } from './i18n.js';
+
 let tstpInstalled = false;
 let wasSuspended = false;
+
+function signalUi() {
+  try {
+    return CLI_UI[langOf(readConfigLanguage())];
+  } catch {
+    return CLI_UI.en;
+  }
+}
 
 function onTstp(): void {
   wasSuspended = true;
   // 1) 恢复终端：raw 模式下进程停止后 shell 无法接管终端
   try { process.stdin.setRawMode(false); } catch { /* stdin 非 TTY 时忽略 */ }
   // 2) 打印提示（走 Ink 补丁后的 console，正文留在回滚区）
-  try { console.log('⏸ shenlan 已挂起 — 输入 fg 恢复'); } catch { /* SIGHUP 等场景忽略 */ }
+  try { console.log(signalUi().suspendedNotice); } catch { /* SIGHUP 等场景忽略 */ }
   // Stop once. A deferred fallback can run before SIGCONT is delivered after resume.
   process.removeListener('SIGTSTP', onTstp);
   tstpInstalled = false;
@@ -32,7 +43,7 @@ function onCont(): void {
     wasSuspended = false;
     (globalThis as any).__shenlanDispatch?.({
       type: 'ADD_SYSTEM_MSG',
-      content: '  已恢复（曾被挂起）',
+      content: `  ${signalUi().resumedNotice}`,
     });
   }
 }

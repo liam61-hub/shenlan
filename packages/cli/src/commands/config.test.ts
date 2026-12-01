@@ -169,8 +169,24 @@ describe('/config 命令', () => {
   it('set 未知键报错且不落盘', () => {
     const cwd = join(tmp, 'proj');
     const out = configCommand('set nope.x 1', cwd);
-    expect(out).toContain('未知配置项');
+    expect(out).toContain('Unknown config key');
     expect(readRawConfig(projectConfigPath(cwd))).toBeNull();
+  });
+
+  it('renders stable validation errors in the active language and preserves parameters', () => {
+    const cwd = join(tmp, 'proj');
+    const english = configCommand('set balanceCheck.enabled yes', cwd);
+    expect(english).toContain('balanceCheck.enabled');
+    expect(english).toContain('yes');
+    expect(english).toContain('boolean');
+
+    const languageChange = configCommand('set language zh-CN --global', cwd);
+    expect(languageChange).toContain('(全局)');
+    const chinese = configCommand('set balanceCheck.enabled yes', cwd);
+    expect(chinese).toContain('balanceCheck.enabled');
+    expect(chinese).toContain('yes');
+    expect(chinese).toContain('需要 boolean');
+    expect(chinese).not.toContain('must be boolean');
   });
 
   it('set --global 写全局配置', () => {

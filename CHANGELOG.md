@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] — 2026-12-01
+
+- Add `/status` to show the current session's model, permissions, context estimate, and token usage.
+- Apply the configured language across CLI commands, panels, help, and approval prompts.
+- Install skills from GitHub at global or project scope, and route image tasks to confirmed vision models.
+- Improve startup layout and render local notices with consistent severity markers.
+- Record the source commit in the core and CLI npm package manifests.
+
 ## [0.5.1] — 2026-11-29
 
 - Queue interactive messages while a response is running, preview them immediately, and resume paused work in order.

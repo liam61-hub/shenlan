@@ -76,7 +76,8 @@ import { shellActivities, type ShellActivityEvent } from './shell-activity.js';
 import type { PermissionConfig, PermissionMode, PreparedShellCommand, ToolExecutionOptions } from '@shenlan/core';
 import { buildFileChange } from './file-change.js';
 import type { FileChange } from './file-change.js';
-import { approvalLanguage, commandGrant, commandMatchesGrant, type CommandGrant } from './approval-policy.js';
+import { commandGrant, commandMatchesGrant, type CommandGrant } from './approval-policy.js';
+import { langOf, REPL_UI } from './i18n.js';
 import { matchShellGrant, saveShellGrant } from './shell-grants.js';
 import {
   computeToolSig,
@@ -306,6 +307,7 @@ function recordPitfallHitOnError(
   config: ShenlanConfig,
   callbacks: AgentCallbacks,
 ): void {
+  const notices = REPL_UI[langOf(config.language)].notices;
   if (!result.isError) return;
   if (!(config.pitfallMemory?.autoRecordOnError ?? true)) return;
   const entries = loadPitfalls(process.cwd());
@@ -320,9 +322,9 @@ function recordPitfallHitOnError(
       : globalPitfallPath();
     const newHits = incrementPitfallHits(file, entry.title);
     if (newHits >= 0) {
-      callbacks.onNotice?.(`坑命中：${entry.title}（hits=${newHits}）`);
+      callbacks.onNotice?.(notices.pitfallHit(entry.title, newHits));
       if (entry.severity === 'soft' && newHits >= 3) {
-        callbacks.onNotice?.(`坑「${entry.title}」已命中 ${newHits} 次，可考虑升级为 hard（/pitfall）`);
+        callbacks.onNotice?.(notices.pitfallEscalation(entry.title, newHits));
       }
     }
     break;
@@ -672,11 +674,13 @@ export async function runAgentLoop(
   goal?: GoalRunParam | null,
   projectPath = process.cwd(),
 ): Promise<TurnOutcome> {
+  const language = langOf(config.language);
+  const replUi = REPL_UI[language];
   const cancelled = (): boolean => {
     if (!signal?.aborted && !globalAbort) return false;
     resetStop();
     cleanIncompleteToolCalls(messages);
-    callbacks.onError(new Error('Stopped'));
+    callbacks.onError(new Error(replUi.stopped.trim()));
     return true;
   };
   if (cancelled()) return 'cancelled';
@@ -684,7 +688,7 @@ export async function runAgentLoop(
   // Extract it for file refs / skill resolution
   const userMsgs = messages.filter(m => m.role === 'user');
   const lastInput = userMsgs.length > 0 ? messageTextOf(userMsgs[userMsgs.length - 1]!) : _input;
-  const confirmLanguage = approvalLanguage(lastInput, config.language ?? 'en');
+  const confirmLanguage = language;
   const imageRefs = imageReferences(lastInput);
   const requiresVision = imageRefs.length > 0 || hasImageParts(messages);
   const stickyModel = await routeModelSticky(lastInput, config, signal, requiresVision);
@@ -866,7 +870,7 @@ export async function runAgentLoop(
       );
       if (recentCompactions.length >= COMPACT_THRASH_COUNT) {
         thrashStopped = true;
-        callbacks.onNotice?.('检测到反复压缩循环，建议新开会话或 /clear');
+        callbacks.onNotice?.(replUi.notices.compressionThrash);
         callbacks.onComplete();
         return 'failed';
       }
@@ -887,7 +891,7 @@ export async function runAgentLoop(
           method: result.method,
           savedTokens: Math.max(0, saved),
         });
-        callbacks.onNotice?.('上下文已压缩，/context 查看');
+        callbacks.onNotice?.(replUi.notices.contextCompacted);
       }
     }
 
@@ -900,7 +904,7 @@ export async function runAgentLoop(
           role: 'user',
           content: `[background task ${inj.taskId} ${mark}] Goal: ${inj.goal}\nSummary: ${inj.summary}`,
         });
-        callbacks.onNotice?.(`${inj.success ? '✓' : '✗'} bg: ${inj.goal} ${mark}`);
+        callbacks.onNotice?.(replUi.notices.backgroundTask(inj.success, inj.goal));
       }
     }
 
@@ -934,7 +938,7 @@ export async function runAgentLoop(
       maxTokensOverride = undefined;
       const baseline = await callAndRecordUsage(stickyModel, configuredMaxTokens);
       if (!baseline.error) {
-        callbacks.onNotice?.(`端点不接受放大的输出预算，已回落 max_tokens=${configuredMaxTokens}`);
+        callbacks.onNotice?.(replUi.notices.outputBudgetFallback(configuredMaxTokens));
         result = baseline;
       }
     }
@@ -954,7 +958,7 @@ export async function runAgentLoop(
             process.cwd(),
             config.actionSafety?.auditEnabled ?? true,
           );
-          callbacks.onNotice?.(`主 provider 失败，已切换 ${failoverTarget} 重试`);
+          callbacks.onNotice?.(replUi.notices.providerFailover(failoverTarget));
           result = second;
         }
       }
@@ -1004,45 +1008,41 @@ export async function runAgentLoop(
     const reasonChars = usage?.reasoningChars ?? 0;
     const MAX_CONTINUATIONS = 5;
 
-    /** 抬升输出预算（至模型 cap 封顶）；抬不动返回 false */
-    const escalateBudget = (): boolean => {
-      if (truncationEscalations >= MAX_TRUNCATION_ESCALATIONS) return false;
+    /** 抬升输出预算（至模型 cap 封顶）；抬不动返回 null */
+    const escalateBudget = (): number | null => {
+      if (truncationEscalations >= MAX_TRUNCATION_ESCALATIONS) return null;
       const cur = budgetFor(stickyModel);
       const cap = outputCapFor(stickyModel);
       const next = Math.min(Math.max(cur * 2, cur + 8192), cap);
-      if (next <= cur) return false;
+      if (next <= cur) return null;
       truncationEscalations++;
       maxTokensOverride = next;
-      return true;
+      return next;
     };
 
     if (truncated) {
       // A1) 工具调用被截断：arguments JSON 大概率残缺，直接丢弃本轮、抬预算重试
       if (toolCalls.length > 0) {
         const cur = budgetFor(stickyModel);
-        if (escalateBudget()) {
-          callbacks.onNotice?.(`工具调用被 max_tokens=${cur} 截断，已提高输出预算至 ${maxTokensOverride} 重试`);
+        const next = escalateBudget();
+        if (next !== null) {
+          callbacks.onNotice?.(replUi.notices.toolCallTruncatedRetry(cur, next));
           continue;
         }
-        callbacks.onNotice?.(
-          `工具调用被 max_tokens 截断且已达模型上限（${outputCapFor(stickyModel)}）。请 /compact 压缩上下文或改用输出上限更大的模型。`,
-        );
+        callbacks.onNotice?.(replUi.notices.toolCallTruncatedLimit(outputCapFor(stickyModel)));
         callbacks.onComplete();
         return 'failed';
       }
       // A2) 纯思考吃光预算、正文为空：抬预算重试
       if (!content) {
         const cur = budgetFor(stickyModel);
-        if (escalateBudget()) {
-          callbacks.onNotice?.(
-            `输出被 max_tokens=${cur} 截断${reasonChars > 0 ? `（思考已占用约 ${reasonChars} 字）` : ''}，已提高输出预算至 ${maxTokensOverride} 重试`,
-          );
+        const next = escalateBudget();
+        if (next !== null) {
+          callbacks.onNotice?.(replUi.notices.emptyReasoningRetry(cur, reasonChars, next));
           messages.push({ role: 'user', content: '你上一条回复为空，请直接输出最终回答，不要再调用工具。' });
           continue;
         }
-        callbacks.onNotice?.(
-          `模型思考占满了输出预算，且已达模型上限（${outputCapFor(stickyModel)}）。请调大 model.maxOutputTokens（/model）、/compact 压缩上下文，或切换到非思考模型。`,
-        );
+        callbacks.onNotice?.(replUi.notices.emptyReasoningLimit(outputCapFor(stickyModel)));
         callbacks.onComplete();
         return 'failed';
       }
@@ -1056,7 +1056,7 @@ export async function runAgentLoop(
         });
         continue;
       }
-      callbacks.onNotice?.(`回复过长，已连续续写 ${MAX_CONTINUATIONS} 次，先保留已生成内容。`);
+      callbacks.onNotice?.(replUi.notices.responseContinuationLimit(MAX_CONTINUATIONS));
       messages.push(assistantMsg);
       callbacks.onComplete(usage);
       return 'failed';
@@ -1064,11 +1064,11 @@ export async function runAgentLoop(
       // B) 非截断的空回复：模型确实空回 —— 引导它直接给最终回答（只重试一次）
       if (!emptyReplyRetried) {
         emptyReplyRetried = true;
-        callbacks.onNotice?.('模型返回了空回复，正在重试一次');
+        callbacks.onNotice?.(replUi.notices.emptyReplyRetry);
         messages.push({ role: 'user', content: '你上一条回复为空，请直接输出最终回答，不要再调用工具。' });
         continue;
       }
-      callbacks.onNotice?.('模型返回了空回复，本次运行未产生输出');
+      callbacks.onNotice?.(replUi.notices.emptyReplyNoOutput);
       callbacks.onComplete();
       return 'failed';
     } else {
@@ -1092,7 +1092,7 @@ export async function runAgentLoop(
       noProgressRounds++;
       if (noProgressRounds >= 3) {
         if (goalMode) {
-          callbacks.onNotice?.('goal 模式连续 3 轮无进展，已暂停（/goal resume 继续）');
+          callbacks.onNotice?.(replUi.notices.goalNoProgress);
         }
         callbacks.onComplete();
         return 'failed';
@@ -1117,7 +1117,7 @@ export async function runAgentLoop(
         const decision = await callbacks.onConfirm(buildConfirmInfo('exit_plan_mode', {}, confirmLanguage));
         if (cancelled()) return 'cancelled';
         if (decision === 'abort') {
-          callbacks.onError(new Error('Stopped'));
+          callbacks.onError(new Error(replUi.stopped.trim()));
           return 'cancelled';
         }
         if (decision.startsWith('allow') && getMode() !== 'plan') {
@@ -1226,7 +1226,7 @@ export async function runAgentLoop(
           if (cancelled()) return 'cancelled';
           if (result === 'abort') {
             cleanIncompleteToolCalls(messages);
-            callbacks.onError(new Error('已终止'));
+            callbacks.onError(new Error(replUi.stopped.trim()));
             return 'cancelled';
           }
           const phrase = result.startsWith('phrase:') ? result.slice('phrase:'.length).trim() : '';
@@ -1264,7 +1264,8 @@ export async function runAgentLoop(
         const prepared = scope;
         if (prepared) {
           const saved = matchShellGrant(prepared);
-          if (saved.error) callbacks.onNotice?.(saved.error);
+          if (saved.error === 'invalid_store') callbacks.onNotice?.(replUi.permissions.savedGrantReadError);
+          else if (saved.error === 'executable_changed') callbacks.onNotice?.(replUi.permissions.savedGrantExecutableChanged);
           else if (saved.grant) shellApproval = { source: 'saved', command: prepared, grantId: saved.grant.id };
           else if (sessionAllowedCommands.some(entry => entry.scope.project === prepared.project
             && entry.scope.cwd === prepared.cwd && entry.scope.file === prepared.file
@@ -1292,12 +1293,10 @@ export async function runAgentLoop(
             } else {
               const grant = saveShellGrant(scope, prefixLength);
               shellApproval = { source: 'manual', command: scope, grantId: grant.id };
-              callbacks.onNotice?.(confirmLanguage === 'zh-CN' ? `已保存项目命令授权 ${grant.id}` : `Saved project command permission ${grant.id}`);
+              callbacks.onNotice?.(replUi.notices.savedShellGrant(grant.id));
             }
           } catch {
-            callbacks.onNotice?.(confirmLanguage === 'zh-CN'
-              ? '无法保存或验证命令授权，请重新确认。'
-              : 'Could not save or validate the command permission. Confirm the command again.');
+            callbacks.onNotice?.(replUi.notices.saveShellGrantFailed);
             result = await callbacks.onConfirm(buildConfirmInfo(toolName, args, confirmLanguage));
             if (result !== 'allow' && result !== 'abort' && !result.startsWith('deny')) result = 'deny';
           }
@@ -1307,7 +1306,7 @@ export async function runAgentLoop(
         // 用户终止任务：清理未完成的 tool_calls，停止整个 agent 循环
         if (result === 'abort') {
           cleanIncompleteToolCalls(messages);
-          callbacks.onError(new Error('已终止'));
+          callbacks.onError(new Error(replUi.stopped.trim()));
           return 'cancelled';
         }
 
@@ -1486,7 +1485,7 @@ export async function runAgentLoop(
     // goal 模式：模型调用 goal_complete 即达成（下一轮无工具调用时收尾给出最终总结）
     if (goalMode && toolCalls.some((tc) => tc.function.name === 'goal_complete')) {
       goalAchieved = true;
-      callbacks.onNotice?.('目标已完成，模型正在输出最终总结');
+      callbacks.onNotice?.(replUi.notices.goalCompleting);
     }
 
     // 纠正注入后：连续 6 轮仍无进展 → 优雅收尾并说明原因。
@@ -1498,7 +1497,7 @@ export async function runAgentLoop(
         roundsAfterCorrection = 0;
       }
       if (roundsAfterCorrection >= LOOP_NO_PROGRESS_LIMIT) {
-        callbacks.onNotice?.('检测到重复工具调用且纠正后连续 6 轮无进展，已停止；建议换一种方式或 /clear');
+        callbacks.onNotice?.(replUi.notices.repeatedToolsNoProgress);
         callbacks.onComplete();
         return 'failed';
       }

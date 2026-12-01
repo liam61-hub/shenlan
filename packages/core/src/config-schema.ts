@@ -305,24 +305,30 @@ export function lookupConfigKey(key: string): ConfigKeyMeta | null {
   return rule ? { type: rule.type, description: rule.description, secret: rule.secret } : null;
 }
 
-export type ParseConfigResult = { ok: true; value: string | number | boolean } | { ok: false; error: string };
+export type ConfigValueError =
+  | { code: 'unknown_config_key'; params: { key: string } }
+  | { code: 'invalid_boolean'; params: { key: string; value: string } }
+  | { code: 'invalid_number'; params: { key: string; value: string } }
+  | { code: 'invalid_allowed_value'; params: { key: string; value: string; allowedValues: string[] } };
+
+export type ParseConfigResult = { ok: true; value: string | number | boolean } | { ok: false; error: ConfigValueError };
 
 /** 按 schema 校验并转换用户输入的字符串值 */
 export function parseConfigValue(key: string, raw: string): ParseConfigResult {
   const meta = lookupConfigKey(key);
-  if (!meta) return { ok: false, error: `未知配置项: ${key}（/config 查看全部可配键）` };
+  if (!meta) return { ok: false, error: { code: 'unknown_config_key', params: { key } } };
   if (meta.type === 'boolean') {
     if (raw === 'true') return { ok: true, value: true };
     if (raw === 'false') return { ok: true, value: false };
-    return { ok: false, error: `${key} 需要 boolean（true/false），收到: ${raw}` };
+    return { ok: false, error: { code: 'invalid_boolean', params: { key, value: raw } } };
   }
   if (meta.type === 'number') {
     const n = Number(raw);
     if (raw.trim() !== '' && Number.isFinite(n)) return { ok: true, value: n };
-    return { ok: false, error: `${key} 需要 number，收到: ${raw}` };
+    return { ok: false, error: { code: 'invalid_number', params: { key, value: raw } } };
   }
   if (meta.allowedValues && !meta.allowedValues.includes(raw)) {
-    return { ok: false, error: `${key} 只允许: ${meta.allowedValues.join(' / ')}，收到: ${raw}` };
+    return { ok: false, error: { code: 'invalid_allowed_value', params: { key, value: raw, allowedValues: meta.allowedValues } } };
   }
   return { ok: true, value: raw };
 }

@@ -38,6 +38,42 @@ function renderToRaw(node: React.ReactElement): string {
 }
 
 describe('renderMarkdown（MessageItem 渲染器）', () => {
+  it('renders one info marker for a multiline system message and aligns its rows', () => {
+    const node = <MessageItem role="system" content={'  Model: example\n\n  Provider: Example'} />;
+    const raw = renderToRaw(node);
+    const text = renderToText(node);
+    const rows = text.split('\n').filter(line => line.includes('Model:') || line.includes('Provider:'));
+
+    expect(raw.match(/ℹ/gu)).toHaveLength(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.indexOf('Model:')).toBe(rows[1]!.indexOf('Provider:'));
+  });
+
+  it.each([
+    ['info', 'ℹ', '\u001b[36m'],
+    ['success', '✓', '\u001b[32m'],
+    ['warning', '⚠', '\u001b[33m'],
+    ['error', '✗', '\u001b[31m'],
+  ] as const)('uses the %s marker and semantic color', (systemKind, marker, color) => {
+    const raw = renderToRaw(
+      <MessageItem role="system" systemKind={systemKind} content="  Example result" />,
+    );
+
+    expect(raw).toContain(`${color}${marker}`);
+  });
+
+  it('uses a contrasting blue info marker on a light terminal background', () => {
+    setLightBackground(true);
+    try {
+      const raw = renderToRaw(
+        <MessageItem role="system" systemKind="info" content="  Example result" />,
+      );
+      expect(raw).toContain('\u001b[34mℹ');
+    } finally {
+      setLightBackground(false);
+    }
+  });
+
   it('为结构化段落标题添加彩色标识，并在多段结构中自动编号', () => {
     const raw = renderToRaw(
       <MessageItem
@@ -78,20 +114,6 @@ describe('renderMarkdown（MessageItem 渲染器）', () => {
     } finally {
       setLightBackground(false);
     }
-  });
-
-  it('uses the light palette for streamed headings and ordered list titles', () => {
-    setLightBackground(true);
-    try {
-      expect(renderToRaw(<StreamingLine text="## Main heading" />)).toContain('\x1b[30mMain heading');
-      expect(renderToRaw(<StreamingLine text="### Subheading" />)).toContain('\x1b[34m  Subheading');
-      const ordered = renderToRaw(<StreamingLine text="1. Ordered heading: explanatory text." />);
-      expect(ordered).toContain('\x1b[34m1.');
-      expect(ordered).toContain('\x1b[34mOrdered heading:');
-    } finally {
-      setLightBackground(false);
-    }
-    expect(renderToRaw(<StreamingLine text="## Main heading" />)).toContain('\x1b[37mMain heading');
   });
 
   it('会话文本的重点词按语义着色，流式行沿用相同高亮', () => {

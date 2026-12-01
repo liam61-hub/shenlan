@@ -12,39 +12,37 @@ import { useContext } from 'react';
 import { AppContext, securityMenuLength } from '../context.js';
 import type { SecurityPanelState } from '../context.js';
 import { capLine } from '../streaming.js';
+import { SECURITY_UI, langOf } from '../i18n.js';
 
 /** 标题 + 状态块 + 2 空行 + 页脚之外的行数（内容行浮动） */
 const CHROME_ROWS = 5;
 
 export function SecurityPanelView({ panel }: { panel: SecurityPanelState }) {
-  const { termHeight, termWidth } = useContext(AppContext);
+  const { config, termHeight, termWidth } = useContext(AppContext);
+  const ui = SECURITY_UI[langOf(config.language)];
   const maxRows = Math.max(1, termHeight - 1);
   const rowBudget = Math.max(1, maxRows - CHROME_ROWS);
   const maxWidth = Math.max(8, termWidth - 2);
 
-  const menu = securityMenu(panel);
+  const menu = securityMenu(panel, langOf(config.language));
   const lines: Array<{ key: string; text: string; dim?: boolean; yellow?: boolean }> = [];
 
   if (!panel.hook.gitRepo) {
-    lines.push({ key: 's1', text: '  当前目录不是 git 仓库 — 钩子不适用', dim: true });
+    lines.push({ key: 's1', text: `  ${ui.notGitRepo}`, dim: true });
   } else {
-    const hookState = !panel.hook.hookExists
-      ? '未安装'
-      : panel.hook.ours
-        ? '已安装（shenlan）'
-        : '已存在（非 shenlan，未覆盖）';
-    lines.push({ key: 's1', text: `  pre-commit 钩子：${hookState}` });
+    const hookState = ui.hookState(!panel.hook.hookExists ? 'missing' : panel.hook.ours ? 'ours' : 'foreign');
+    lines.push({ key: 's1', text: ui.hookLine(hookState) });
     lines.push({ key: 's2', text: `  ${capLine(panel.hook.path || '', maxWidth)}`, dim: true });
   }
 
   if (panel.trackedSensitive.length > 0) {
     lines.push({
       key: 's3',
-      text: `  ⚠ 已跟踪敏感配置：${panel.trackedSensitive.join(', ')}（建议 git rm --cached）`,
+      text: ui.trackedSensitive(panel.trackedSensitive),
       yellow: true,
     });
   } else if (panel.hook.gitRepo) {
-    lines.push({ key: 's3', text: '  已跟踪敏感配置文件：无', dim: true });
+    lines.push({ key: 's3', text: ui.noTrackedSensitive, dim: true });
   }
 
   for (const item of menu) {
@@ -58,15 +56,15 @@ export function SecurityPanelView({ panel }: { panel: SecurityPanelState }) {
     lines.push({ key: 'n', text: `  ℹ ${capLine(panel.notice, maxWidth)}`, yellow: true });
   }
   if (panel.busy) {
-    lines.push({ key: 'b', text: '  ⬡ running...', dim: true });
+    lines.push({ key: 'b', text: `  ⬡ ${ui.busy}`, dim: true });
   }
 
   const shown = lines.slice(0, rowBudget);
 
   return (
     <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
-      <Text bold color="cyan">  Security</Text>
-      <Text dimColor>  提交时安全检查：pre-commit 钩子扫描暂存内容，拦截疑似密钥</Text>
+      <Text bold color="cyan">  {ui.title}</Text>
+      <Text dimColor>  {ui.subtitle}</Text>
       <Box height={1} />
       {shown.map((l) => (
         <Text key={l.key} dimColor={l.dim} color={l.yellow ? 'yellow' : undefined}>
@@ -74,23 +72,24 @@ export function SecurityPanelView({ panel }: { panel: SecurityPanelState }) {
         </Text>
       ))}
       <Box height={1} />
-      <Text dimColor>  ↑/↓ 选择 · Enter 执行 · Esc 关闭</Text>
+      <Text dimColor>  {ui.footer}</Text>
     </Box>
   );
 }
 
-export function securityMenu(panel: SecurityPanelState): Array<{ index: number; label: string; op: string }> {
-  if (!panel.hook.gitRepo) return [{ index: 0, label: '重新扫描（暂存区）', op: 'scan' }];
+export function securityMenu(panel: SecurityPanelState, language: 'en' | 'zh-CN' = 'en'): Array<{ index: number; label: string; op: string }> {
+  const ui = SECURITY_UI[langOf(language)];
+  if (!panel.hook.gitRepo) return [{ index: 0, label: ui.menuScan, op: 'scan' }];
   if (panel.hook.hookExists && !panel.hook.ours) {
     return [
-      { index: 0, label: '查看（保留现有钩子，不覆盖）', op: 'inspect' },
-      { index: 1, label: '重新扫描（暂存区）', op: 'scan' },
+      { index: 0, label: ui.menuInspect, op: 'inspect' },
+      { index: 1, label: ui.menuScan, op: 'scan' },
     ];
   }
-  const installLabel = panel.hook.hookExists ? '重装钩子' : '安装 pre-commit 钩子';
+  const installLabel = panel.hook.hookExists ? ui.menuReinstall : ui.menuInstall;
   return [
     { index: 0, label: installLabel, op: 'install' },
-    ...(panel.hook.hookExists ? [{ index: 1, label: '卸载钩子', op: 'uninstall' }] : []),
-    { index: panel.hook.hookExists ? 2 : 1, label: '重新扫描（暂存区）', op: 'scan' },
+    ...(panel.hook.hookExists ? [{ index: 1, label: ui.menuUninstall, op: 'uninstall' }] : []),
+    { index: panel.hook.hookExists ? 2 : 1, label: ui.menuScan, op: 'scan' },
   ];
 }

@@ -13,23 +13,18 @@ import { Box, Text } from 'ink';
 import { useContext } from 'react';
 import { AppContext } from '../context.js';
 import type { KeysPanelState } from '../context.js';
-import { KEY_SCOPE_LABELS } from '../keys.js';
 import { DISCOVERED_MODEL_LIST_LIMIT } from '../providers.js';
 import { capLine } from '../streaming.js';
+import { KEYS_UI, langOf } from '../i18n.js';
 
 const NAME_COL = 12;
 /** 标题 + 副标题 + 2 空行 + 页脚（provider 行之外的固定骨架） */
 const CHROME_ROWS = 5;
 
 /** 自定义 provider 三步录入的分步提示行 */
-const CUSTOM_STEP_HINTS = [
-  'Base URL（OpenAI 兼容根路径，留空 = 自动推导官方端点）',
-  'API Key（留空 = 取消）',
-  '模型名（如 gpt-5.4 / llama-3.1-70b）',
-] as const;
-
 export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
-  const { termHeight, termWidth } = useContext(AppContext);
+  const { config, termHeight, termWidth } = useContext(AppContext);
+  const ui = KEYS_UI[langOf(config.language)];
   const maxRows = Math.max(1, termHeight - 1);
   const rowBudget = Math.max(1, maxRows - CHROME_ROWS);
   const n = panel.providers.length;
@@ -55,24 +50,24 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
 
   return (
     <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
-      <Text bold color="cyan">  API keys</Text>
-      <Text dimColor>  密钥只保存在本地配置文件（0600），环境变量优先。Enter 输入 · Esc 取消 · d 删除</Text>
+      <Text bold color="cyan">  {ui.title}</Text>
+      <Text dimColor>  {ui.subtitle}</Text>
       <Box height={1} />
       {panel.inputMode ? (
         panel.customStep !== null ? (
           <Box flexDirection="column">
             <Text>
-              {`  Custom OpenAI-compatible — 步骤 ${panel.customStep + 1}/3：${
+              {`  ${ui.customStep(panel.customStep + 1,
                 listModels.length > 0
-                  ? `选择模型（序号 1-${listModels.length}，或直接输入模型名）`
-                  : CUSTOM_STEP_HINTS[panel.customStep]
-              }`}
+                  ? ui.chooseModel(listModels.length)
+                  : ui.customPrompts[panel.customStep]
+              )}`}
             </Text>
             {visibleModels.map((m, i) => (
               <Text key={`${m}-${i}`} dimColor>{capLine(`    [${i + 1}] ${m}`, maxWidth)}</Text>
             ))}
             {hiddenModelCount > 0 && (
-              <Text dimColor>{capLine(`    … 其余 ${hiddenModelCount} 个未显示，可直接输入模型名`, maxWidth)}</Text>
+              <Text dimColor>{capLine(`    ${ui.hiddenModels(hiddenModelCount)}`, maxWidth)}</Text>
             )}
             <Box>
               <Text dimColor>  {'> '}</Text>
@@ -80,14 +75,14 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
               <Text>█</Text>
             </Box>
             <Box height={1} />
-            <Text dimColor>  Enter 下一步 · Esc 取消</Text>
+            <Text dimColor>  {ui.customFooter}</Text>
           </Box>
         ) : (
           <Box flexDirection="column">
             <Text>
               {selected
-                ? `  输入 ${selected.name} API Key（粘贴支持）`
-                : '  输入 API Key（粘贴支持）'}
+                ? `  ${ui.enterPrompt(selected.name)}`
+                : `  ${ui.enterGenericPrompt}`}
             </Text>
             <Box>
               <Text dimColor>  {'> '}</Text>
@@ -95,7 +90,7 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
               <Text>█</Text>
             </Box>
             <Box height={1} />
-            <Text dimColor>  Enter 保存并测试连通性 · Esc 取消</Text>
+            <Text dimColor>  {ui.inputFooter}</Text>
           </Box>
         )
       ) : (
@@ -121,11 +116,11 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
       {panel.notice && (
         <Text color="yellow">  ℹ {capLine(panel.notice, maxWidth)}</Text>
       )}
-      {panel.busy && <Text dimColor>  ⬡ testing connection...</Text>}
+      {panel.busy && <Text dimColor>  ⬡ {ui.testing}</Text>}
       <Text dimColor>
         {panel.inputMode
-          ? '  Enter 保存 · Esc 取消'
-          : `  作用域：${KEY_SCOPE_LABELS[panel.scope]}（g/p 切换） · Enter 编辑 · d 删除 · Esc 关闭`}
+          ? `  ${ui.inputFooter}`
+          : `  ${ui.footer(ui.scope(panel.scope))}`}
       </Text>
     </Box>
   );

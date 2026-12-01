@@ -167,8 +167,8 @@ def clean_output(start=0):
 
 
 def normalized_output(start=0):
-    # Wrapped prompts and saved notices repeat their display markers on each row.
-    without_gutters = re.sub(r"(?m)^[ \t]*[│ℹ] ?", "", clean_output(start))
+    # Wrapped assistant lines each include the frozen-history gutter.
+    without_gutters = re.sub(r"(?m)^[ \t]*│ ?", "", clean_output(start))
     return re.sub(r"\s+", " ", without_gutters)
 
 

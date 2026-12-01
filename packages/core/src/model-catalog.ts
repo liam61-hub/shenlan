@@ -7,6 +7,11 @@
  *
  * 新增模型 = 只加一条目录记录（pricing/wizard/README 自动跟随）。
  */
+import {
+  DEEPSEEK_FLASH_LEGACY_MODELS,
+  DEEPSEEK_FLASH_MODEL,
+  DEEPSEEK_FLASH_PRICE_EFFECTIVE_DATE,
+} from './model-aliases.js';
 
 /** 内置价（CNY / 1M tokens；OpenAI 官方按美元计价，见 sourceCurrency/fxRate 字段） */
 export interface CatalogPrice {
@@ -17,7 +22,7 @@ export interface CatalogPrice {
   offPeakInputPrice?: number;
   offPeakOutputPrice?: number;
   offPeakCacheReadPrice?: number;
-  /** 价格生效期（YYYY-MM） */
+  /** Price effective date (YYYY-MM or YYYY-MM-DD). */
   effectiveDate: string;
   /**
    * 原始计价币种（非 CNY 的厂商填写）。填了则 inputPrice/outputPrice 必须等于
@@ -72,13 +77,13 @@ export const MODEL_CATALOG: CatalogModel[] = [
     tier: 1,
     relativeCost: 1,
     price: {
-      inputPrice: 3.0,        // ¥3.0/1M input（高峰）
-      outputPrice: 9.0,       // ¥9.0/1M output（高峰）
-      cacheReadPrice: 0.10,   // ¥0.10/1M cache read（高峰）
-      offPeakInputPrice: 1.5,
-      offPeakOutputPrice: 4.5,
-      offPeakCacheReadPrice: 0.05,
-      effectiveDate: '2026-08',
+      inputPrice: 2,
+      outputPrice: 8,
+      cacheReadPrice: 0.04,
+      offPeakInputPrice: 1,
+      offPeakOutputPrice: 4,
+      offPeakCacheReadPrice: 0.02,
+      effectiveDate: DEEPSEEK_FLASH_PRICE_EFFECTIVE_DATE,
     },
   },
   {
@@ -284,7 +289,9 @@ export const MODEL_CATALOG: CatalogModel[] = [
 
 /** 按模型 ID 查目录 */
 export function catalogModel(model: string): CatalogModel | undefined {
-  return MODEL_CATALOG.find((c) => c.model === model);
+  const catalogId = model === DEEPSEEK_FLASH_MODEL ? DEEPSEEK_FLASH_LEGACY_MODELS[0] : model;
+  const entry = MODEL_CATALOG.find((c) => c.model === catalogId);
+  return entry && catalogId !== model ? { ...entry, model } : entry;
 }
 
 /** 按 provider 查目录模型（目录序） */

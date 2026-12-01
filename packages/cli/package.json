@@ -1,6 +1,6 @@
 {
   "name": "@shenlan/cli",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "license": "MIT",
   "description": "OpenAI-compatible terminal agent CLI powered by shenlan core.",
   "homepage": "https://github.com/liam61-hub/shenlan#readme",
@@ -33,12 +33,12 @@
   "scripts": {
     "build": "tsc -b .",
     "prebuild": "node -e \"try{require('fs').rmSync('dist',{recursive:true,force:true})}catch(e){};try{require('fs').unlinkSync('tsconfig.tsbuildinfo')}catch(e){}\"",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "node -e \"console.error('Prepare both release tarballs with npm run release:pack, then publish the audited .tgz files.'); process.exit(1)\"",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@shenlan/core": "0.5.1",
+    "@shenlan/core": "0.6.0",
     "chalk": "^5.4.1",
     "ink": "^7.1.0",
     "react": "^19.2.0",

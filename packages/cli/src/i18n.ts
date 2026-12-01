@@ -28,6 +28,157 @@ export const QUEUE_UI = {
   },
 };
 
+export interface ReportUiStrings {
+  context: {
+    total: (tokens: string, messageCount: number, limit: string) => string;
+    breakdown: (system: string, summary: string, keepTurns: number, recent: string, tools: string, middle: string) => string;
+    toolOutputLimit: (value: string) => string;
+    memory: (tokens: string, budget: number, entries: number, folded: string) => string;
+    folded: (count: number) => string;
+    rules: (tokens: string, files: number, folded: string, pathsNote: string) => string;
+    pathsPerTurn: (count: number) => string;
+    compressionHistory: (count: number, recent: string) => string;
+    llmMethod: string;
+    ruleMethod: string;
+    compactAdvice: string;
+    summaryPresent: string;
+  };
+  status: {
+    model: string;
+    provider: string;
+    routing: string;
+    permissionMode: string;
+    workspace: string;
+    sessionId: string;
+    context: (usage: string, window: string, percent: number) => string;
+    contextWindowUnavailable: (usage: string) => string;
+    tokenUsage: (total: string, input: string, output: string, calls: number) => string;
+    tokenUsageNotReported: string;
+    unavailable: string;
+  };
+  prices: {
+    file: (path: string) => string;
+    empty: string;
+    lastSync: (date: string) => string;
+    sourceBuiltin: string;
+    sourceManual: string;
+    sourceAuto: string;
+    peak: string;
+    offPeak: string;
+    cache: (price: number) => string;
+    context: (tokens: number) => string;
+    unpricedWarning: string;
+    estimated: (model: string, input: number, output: number, models: string[]) => string;
+    cannotEstimate: (model: string) => string;
+    updated: (models: string[], sources: string[]) => string;
+    added: (models: string[]) => string;
+    skippedManual: (models: string[]) => string;
+    notFound: (models: string[]) => string;
+    syncFailed: (provider: string, reason: string) => string;
+    latest: string;
+  };
+  audit: {
+    empty: string;
+    heading: (shown: number, total: number) => string;
+  };
+}
+
+/** Human-readable reports. Dynamic identifiers, values, paths and provider reasons stay untouched. */
+export const REPORT_UI: Record<Lang, ReportUiStrings> = {
+  en: {
+    context: {
+      total: (tokens, count, limit) => `  ~${tokens} tokens / ${count} ${count === 1 ? 'message' : 'messages'} (auto-compaction threshold ${limit})`,
+      breakdown: (system, summary, turns, recent, tools, middle) => `  system ${system} · summary ${summary} · recent ${turns} turns ${recent} · tool results ${tools} · middle history ${middle}`,
+      toolOutputLimit: (value) => `  toolOutputLimit=${value} chars`,
+      memory: (tokens, budget, entries, folded) => `  memory ~${tokens} tokens / budget ${budget} (${entries} ${entries === 1 ? 'entry' : 'entries'}${folded})`,
+      folded: (count) => `, ${count} folded`,
+      rules: (tokens, files, folded, pathsNote) => `  rules ~${tokens} tokens (${files} ${files === 1 ? 'file' : 'files'}${folded}${pathsNote})`,
+      pathsPerTurn: (count) => `; ${count} paths rules injected per turn`,
+      compressionHistory: (count, recent) => `  compression history: ${count} ${count === 1 ? 'event' : 'events'}${recent}`,
+      llmMethod: 'LLM',
+      ruleMethod: 'rules',
+      compactAdvice: '  Suggestion: run /compact to compact manually, or /clear to start a new session',
+      summaryPresent: '  Note: context includes a compacted summary; keep chatting to continue',
+    },
+    status: {
+      model: 'Model', provider: 'Provider', routing: 'Routing', permissionMode: 'Permission mode',
+      workspace: 'Workspace', sessionId: 'Session ID',
+      context: (usage, window, percent) => `  Context: ~${usage} / ${window} tokens (${percent}% estimated)`,
+      contextWindowUnavailable: (usage) => `  Context: ~${usage} tokens (window unavailable)`,
+      tokenUsage: (total, input, output, calls) => `  Session token usage (current process): ${total} total (${input} input, ${output} output) · ${calls} API ${calls === 1 ? 'call' : 'calls'}`,
+      tokenUsageNotReported: '  Session token usage (current process): not reported yet',
+      unavailable: 'Unavailable',
+    },
+    prices: {
+      file: (path) => `  prices.json: ${path}`,
+      empty: '  (empty)',
+      lastSync: (date) => `  last sync: ${date}`,
+      sourceBuiltin: 'built-in', sourceManual: 'manual', sourceAuto: 'automatic',
+      peak: 'peak', offPeak: 'off-peak', cache: (price) => `cache ${price}`,
+      context: (tokens) => `context ${tokens}`,
+      unpricedWarning: '  ⚠ No built-in price (conservatively estimated at the highest price in the same tier; run /prices check to sync official prices):',
+      estimated: (model, input, output, models) => `    ${model} ~${input}/${output} estimate (based on ${models.join(', ')})`,
+      cannotEstimate: (model) => `    ${model} cannot be estimated (/cost will omit the amount)`,
+      updated: (models, sources) => `  ✔ Price table updated: ${models.join(', ')}${sources.length ? ` (source: ${sources.join(', ')})` : ''}`,
+      added: (models) => `  ✔ Added price models: ${models.join(', ')}`,
+      skippedManual: (models) => `  ⏭ Skipped manual entries: ${models.join(', ')}`,
+      notFound: (models) => `  ⚠ Official prices not found for these model IDs: ${models.join(', ')}`,
+      syncFailed: (provider, reason) => `  ⚠ ${provider} sync failed: ${reason}`,
+      latest: '  Prices are up to date (match the official list)',
+    },
+    audit: {
+      empty: '  No audit events',
+      heading: (shown, total) => `  Action audit (latest ${shown} of ${total})`,
+    },
+  },
+  'zh-CN': {
+    context: {
+      total: (tokens, count, limit) => `  ~${tokens} tokens / ${count} 条消息（自动压缩阈值 ${limit}）`,
+      breakdown: (system, summary, turns, recent, tools, middle) => `  系统 ${system} · 摘要 ${summary} · 最近 ${turns} 轮 ${recent} · 工具结果 ${tools} · 中间历史 ${middle}`,
+      toolOutputLimit: (value) => `  toolOutputLimit=${value} chars`,
+      memory: (tokens, budget, entries, folded) => `  记忆 ~${tokens} tokens / 预算 ${budget}（${entries} 条${folded}）`,
+      folded: (count) => `，已折叠 ${count} 条`,
+      rules: (tokens, files, folded, pathsNote) => `  规则 ~${tokens} tokens（${files} 个文件${folded}${pathsNote}）`,
+      pathsPerTurn: (count) => `；paths 条件规则 ${count} 条按轮注入`,
+      compressionHistory: (count, recent) => `  压缩记录：${count} 次${recent}`,
+      llmMethod: 'LLM',
+      ruleMethod: '规则',
+      compactAdvice: '  建议：/compact 手动压缩，或 /clear 新开会话',
+      summaryPresent: '  提示：上下文已含压缩摘要，继续输入可接着运行',
+    },
+    status: {
+      model: '模型', provider: '提供商', routing: '路由', permissionMode: '权限模式',
+      workspace: '工作区', sessionId: '会话 ID',
+      context: (usage, window, percent) => `  上下文：~${usage} / ${window} tokens（估算 ${percent}%）`,
+      contextWindowUnavailable: (usage) => `  上下文：~${usage} tokens（窗口不可用）`,
+      tokenUsage: (total, input, output, calls) => `  本会话 Token 用量（当前进程）：${total}（输入 ${input}，输出 ${output}）· ${calls} 次 API 调用`,
+      tokenUsageNotReported: '  本会话 Token 用量（当前进程）：尚无 API 返回数据',
+      unavailable: '不可用',
+    },
+    prices: {
+      file: (path) => `  prices.json：${path}`,
+      empty: '  （空）',
+      lastSync: (date) => `  最近同步：${date}`,
+      sourceBuiltin: '内置', sourceManual: '手动', sourceAuto: '自动',
+      peak: '高峰', offPeak: '空闲', cache: (price) => `缓存 ${price}`,
+      context: (tokens) => `上下文 ${tokens}`,
+      unpricedWarning: '  ⚠ 无内置价（按同档最高价保守估算计费，可运行 /prices check 同步官方价）：',
+      estimated: (model, input, output, models) => `    ${model} ~估 ${input}/${output}（依据 ${models.join('、')}）`,
+      cannotEstimate: (model) => `    ${model} 无法估算（/cost 不显示金额）`,
+      updated: (models, sources) => `  ✔ 价格表已自动更新：${models.join(', ')}${sources.length ? `（来源 ${sources.join('、')}）` : ''}`,
+      added: (models) => `  ✔ 新增价格模型：${models.join(', ')}`,
+      skippedManual: (models) => `  ⏭ 手动条目跳过：${models.join(', ')}`,
+      notFound: (models) => `  ⚠ 官方未找到对应模型（ID 不一致不猜测）：${models.join(', ')}`,
+      syncFailed: (provider, reason) => `  ⚠ ${provider} 同步失败：${reason}`,
+      latest: '  价格已是最新（与官方一致）',
+    },
+    audit: {
+      empty: '  暂无审计事件',
+      heading: (shown, total) => `  动作审计（最近 ${shown} / 共 ${total}）`,
+    },
+  },
+};
+
 export interface ConfigUiStrings {
   panelSubtitle: string;
   scopeLabel: (scope: 'global' | 'project') => string;
@@ -44,6 +195,9 @@ export interface ConfigUiStrings {
   missingKey: string;
   missingArgs: string;
   unknownKey: (key: string) => string;
+  invalidBoolean: (key: string, value: string) => string;
+  invalidNumber: (key: string, value: string) => string;
+  invalidAllowedValues: (key: string, allowed: string, value: string) => string;
   removed: (scopeLabel: string) => string;
   cmdNotSet: string;
   unknownSub: (sub: string) => string;
@@ -115,6 +269,17 @@ export interface McpUiStrings {
   serverTitle: (name: string) => string;
   detailToolCount: (n: number) => string;
   working: string;
+  enableBusy: string;
+  disableBusy: string;
+  connectBusy: string;
+  enableSuccess: (name: string, count: number) => string;
+  enableFailed: (name: string, reason: string) => string;
+  disableSuccess: (name: string) => string;
+  connectSuccess: (name: string, count: number) => string;
+  connectFailed: (name: string, reason: string) => string;
+  operationFailed: (reason: string) => string;
+  refreshAllBusy: string;
+  refreshAllSummary: (connected: number, total: number, failed: number) => string;
 }
 
 export const MCP_UI: Record<Lang, McpUiStrings> = {
@@ -150,6 +315,15 @@ export const MCP_UI: Record<Lang, McpUiStrings> = {
     serverTitle: (name) => `${name} MCP Server`,
     detailToolCount: (n) => `${n} tools`,
     working: 'working...',
+    enableBusy: 'Enabling...', disableBusy: 'Disabling...', connectBusy: 'Reconnecting...',
+    enableSuccess: (name, count) => `✔ ${name} enabled (${count} tools)`,
+    enableFailed: (name, reason) => `✗ ${name} enable failed: ${reason}`,
+    disableSuccess: (name) => `○ ${name} disabled for this session`,
+    connectSuccess: (name, count) => `✔ ${name} connected (${count} tools)`,
+    connectFailed: (name, reason) => `✗ ${name} connect failed: ${reason}`,
+    operationFailed: (reason) => `✗ ${reason}`,
+    refreshAllBusy: 'Refreshing all MCP servers',
+    refreshAllSummary: (connected, total, failed) => `⇄ refresh: ${connected}/${total} connected${failed ? ` (${failed} failed)` : ''}`,
   },
   'zh-CN': {
     panelTitle: 'MCP Servers',
@@ -183,6 +357,15 @@ export const MCP_UI: Record<Lang, McpUiStrings> = {
     serverTitle: (name) => `${name} MCP Server`,
     detailToolCount: (n) => `${n} 个工具`,
     working: '处理中…',
+    enableBusy: '正在启用…', disableBusy: '正在停用…', connectBusy: '正在重连…',
+    enableSuccess: (name, count) => `✔ ${name} 已启用（${count} 个工具）`,
+    enableFailed: (name, reason) => `✗ ${name} 启用失败：${reason}`,
+    disableSuccess: (name) => `○ ${name} 已在本次会话停用`,
+    connectSuccess: (name, count) => `✔ ${name} 已连接（${count} 个工具）`,
+    connectFailed: (name, reason) => `✗ ${name} 连接失败：${reason}`,
+    operationFailed: (reason) => `✗ ${reason}`,
+    refreshAllBusy: '正在刷新所有 MCP servers',
+    refreshAllSummary: (connected, total, failed) => `⇄ 刷新结果：${connected}/${total} 已连接${failed ? `（${failed} 个失败）` : ''}`,
   },
 };
 
@@ -204,6 +387,9 @@ export const UI: Record<Lang, ConfigUiStrings> = {
     missingKey: 'Missing key.',
     missingArgs: 'Missing arguments.',
     unknownKey: (key) => `Unknown config key: ${key} (run /config to list all keys)`,
+    invalidBoolean: (key, value) => `${key} must be boolean (true/false); received: ${value}`,
+    invalidNumber: (key, value) => `${key} must be a number; received: ${value}`,
+    invalidAllowedValues: (key, allowed, value) => `${key} only allows: ${allowed}; received: ${value}`,
     removed: (scope) => `removed (default restored, ${scope})`,
     cmdNotSet: 'not set',
     unknownSub: (sub) => `Unknown subcommand: ${sub}.`,
@@ -231,6 +417,9 @@ export const UI: Record<Lang, ConfigUiStrings> = {
     missingKey: '缺 key。',
     missingArgs: '缺参数。',
     unknownKey: (key) => `未知配置项: ${key}（/config 查看全部可配键）`,
+    invalidBoolean: (key, value) => `${key} 需要 boolean（true/false），收到：${value}`,
+    invalidNumber: (key, value) => `${key} 需要 number，收到：${value}`,
+    invalidAllowedValues: (key, allowed, value) => `${key} 只允许：${allowed}，收到：${value}`,
     removed: (scope) => `已移除（恢复默认，${scope}）`,
     cmdNotSet: '未设置',
     unknownSub: (sub) => `未知子命令: ${sub}。`,
@@ -242,3 +431,955 @@ export const UI: Record<Lang, ConfigUiStrings> = {
     providerUrlTag: '请求端点',
   },
 };
+
+export interface ModelUiStrings {
+  title: string;
+  subtitle: string;
+  defaultModel: string;
+  automaticRouting: string;
+  deepseekOfficial: string;
+  bailian: string;
+  openaiOfficial: string;
+  other: string;
+  context: (value: string) => string;
+  noKey: string;
+  noAvailable: string;
+  footer: string;
+  hidden: (count: number) => string;
+  tags: {
+    auto: (policy: string, model: string) => string;
+    strongestReasoning: string;
+    strongest: string;
+    reasoning: string;
+    balanced: string;
+    fast: string;
+    discovered: string;
+    custom: string;
+  };
+  command: {
+    model: string;
+    locked: string;
+    automatic: (routing: string) => string;
+    routing: string;
+    policy: string;
+    autoCostFirst: string;
+    costFirst: string;
+    qualityFirst: string;
+    switched: string;
+    sessionOnly: string;
+  };
+}
+
+export const MODEL_UI: Record<Lang, ModelUiStrings> = {
+  en: {
+    title: 'Select model',
+    subtitle: 'Choose a default model (saved globally); use /model <name> to select another model.',
+    defaultModel: 'Default (automatic routing)',
+    automaticRouting: 'Automatic routing',
+    deepseekOfficial: 'DeepSeek (official API)',
+    bailian: 'Bailian DashScope',
+    openaiOfficial: 'OpenAI (official API)',
+    other: 'Other',
+    context: (value) => `${value} context`,
+    noKey: 'no key',
+    noAvailable: 'No model keys are available. Configure providerKeys or an environment variable.',
+    footer: 'Enter set as default · s use for this session · Esc cancel',
+    hidden: (count) => `… ${count} not shown`,
+    tags: {
+      auto: (policy, model) => `automatic · ${policy} · baseline ${model}`,
+      strongestReasoning: 'strongest reasoning', strongest: 'strongest', reasoning: 'reasoning',
+      balanced: 'balanced', fast: 'fast', discovered: 'discovered · manual only', custom: 'custom model',
+    },
+    command: {
+      model: 'model: ', locked: 'locked', automatic: (routing) => ` (auto · ${routing})`,
+      routing: 'Routing: ', policy: 'Policy: ', autoCostFirst: 'automatic (cost-first)',
+      costFirst: 'cost-first', qualityFirst: 'quality-first', switched: 'switched to: ', sessionOnly: 'this session only',
+    },
+  },
+  'zh-CN': {
+    title: '选择模型',
+    subtitle: '选择后成为默认模型（写入全局配置）；其他模型名可用 /model <名称> 指定。',
+    defaultModel: '默认（自动路由）',
+    automaticRouting: '自动路由',
+    deepseekOfficial: 'DeepSeek（官方 API）',
+    bailian: '百炼 DashScope',
+    openaiOfficial: 'OpenAI（官方 API）',
+    other: '其他',
+    context: (value) => `${value} 上下文`,
+    noKey: '无 key',
+    noAvailable: '当前没有可用的模型 key：配置 providerKeys 或环境变量后可用',
+    footer: 'Enter 设为默认 · s 仅本次会话 · Esc 取消',
+    hidden: (count) => `… ${count} 个未显示`,
+    tags: {
+      auto: (policy, model) => `自动路由 · ${policy} · 基线 ${model}`,
+      strongestReasoning: '推理最强', strongest: '最强', reasoning: '推理', balanced: '均衡', fast: '快速',
+      discovered: '动态发现 · 手动使用', custom: '自定义模型',
+    },
+    command: {
+      model: '模型：', locked: '已锁定', automatic: (routing) => `（自动 · ${routing}）`,
+      routing: '路由：', policy: '策略：', autoCostFirst: '自动（cost-first）',
+      costFirst: 'cost-first', qualityFirst: 'quality-first', switched: '已切换到：', sessionOnly: '仅本次会话',
+    },
+  },
+};
+
+export interface KeysUiStrings {
+  title: string;
+  subtitle: string;
+  scope: (scope: 'global' | 'project') => string;
+  footer: (scope: string) => string;
+  inputFooter: string;
+  customFooter: string;
+  customStep: (step: number, prompt: string) => string;
+  customPrompts: [string, string, string];
+  chooseModel: (count: number) => string;
+  hiddenModels: (count: number) => string;
+  enterPrompt: (provider: string) => string;
+  enterGenericPrompt: string;
+  cancelNoKey: string;
+  saving: string;
+  testing: string;
+  saved: (provider: string, scope: string, connection: string) => string;
+  deleted: (provider: string) => string;
+  notConfigured: (provider: string) => string;
+  saveFailed: (reason: string) => string;
+  deleteFailed: (reason: string) => string;
+  connectionOk: string;
+  connectionFailed: (reason: string) => string;
+  modelNameEmpty: string;
+  modelChoiceOutOfRange: (count: number) => string;
+}
+
+export const KEYS_UI: Record<Lang, KeysUiStrings> = {
+  en: {
+    title: 'API keys',
+    subtitle: 'Keys are stored in the local config file (0600); environment variables take priority. Enter edit · Esc cancel · d delete',
+    scope: (scope) => scope === 'global' ? 'Global' : 'Project',
+    footer: (scope) => `Scope: ${scope} (g/p toggle) · Enter edit · d delete · Esc close`,
+    inputFooter: 'Enter save and test · Esc cancel',
+    customFooter: 'Enter continue · Esc cancel',
+    customStep: (step, prompt) => `Custom OpenAI-compatible · step ${step}/3: ${prompt}`,
+    customPrompts: [
+      'Base URL (OpenAI-compatible root URL; empty = infer the official endpoint)',
+      'API Key (empty = cancel)',
+      'Model name (for example: gpt-5.4 / llama-3.1-70b)',
+    ],
+    chooseModel: (count) => `Choose a model (1-${count}), or enter a model name`,
+    hiddenModels: (count) => `… ${count} more hidden; enter a model name directly`,
+    enterPrompt: (provider) => `Enter ${provider} API Key (paste supported)`,
+    enterGenericPrompt: 'Enter API Key (paste supported)',
+    cancelNoKey: 'No API Key entered; canceled',
+    saving: 'Saving...',
+    testing: 'Testing connection...',
+    saved: (provider, scope, connection) => `${provider} saved (${scope}, 0600)${connection ? ` · ${connection}` : ''}`,
+    deleted: (provider) => `${provider} deleted`,
+    notConfigured: (provider) => `${provider} has no configured key`,
+    saveFailed: (reason) => `Save failed: ${reason}`,
+    deleteFailed: (reason) => `Delete failed: ${reason}`,
+    connectionOk: 'connection ✓',
+    connectionFailed: (reason) => `connection ⚠ ${reason}`,
+    modelNameEmpty: 'Model name cannot be empty',
+    modelChoiceOutOfRange: (count) => `Number out of range (1-${count}); or enter a model name`,
+  },
+  'zh-CN': {
+    title: 'API 密钥',
+    subtitle: '密钥只保存在本地配置文件（0600），环境变量优先。Enter 输入 · Esc 取消 · d 删除',
+    scope: (scope) => scope === 'global' ? '全局' : '项目级',
+    footer: (scope) => `作用域：${scope}（g/p 切换） · Enter 编辑 · d 删除 · Esc 关闭`,
+    inputFooter: 'Enter 保存并测试连通性 · Esc 取消',
+    customFooter: 'Enter 下一步 · Esc 取消',
+    customStep: (step, prompt) => `自定义 OpenAI 兼容配置 · 步骤 ${step}/3：${prompt}`,
+    customPrompts: [
+      'Base URL（OpenAI 兼容根路径，留空 = 自动推导官方端点）',
+      'API Key（留空 = 取消）',
+      '模型名（如 gpt-5.4 / llama-3.1-70b）',
+    ],
+    chooseModel: (count) => `选择模型（序号 1-${count}，或直接输入模型名）`,
+    hiddenModels: (count) => `… 其余 ${count} 个未显示，可直接输入模型名`,
+    enterPrompt: (provider) => `输入 ${provider} API Key（支持粘贴）`,
+    enterGenericPrompt: '输入 API Key（支持粘贴）',
+    cancelNoKey: '未输入 API Key，已取消',
+    saving: '保存中...',
+    testing: '测试连接中...',
+    saved: (provider, scope, connection) => `${provider} 已保存（${scope}，0600）${connection ? ` · ${connection}` : ''}`,
+    deleted: (provider) => `${provider} 已删除`,
+    notConfigured: (provider) => `${provider} 未配置 key`,
+    saveFailed: (reason) => `保存失败：${reason}`,
+    deleteFailed: (reason) => `删除失败：${reason}`,
+    connectionOk: '连通性 ✓',
+    connectionFailed: (reason) => `连通性 ⚠ ${reason}`,
+    modelNameEmpty: '模型名不能为空',
+    modelChoiceOutOfRange: (count) => `序号超出范围（1-${count}），或直接输入模型名`,
+  },
+};
+
+export interface SecurityUiStrings {
+  title: string;
+  subtitle: string;
+  notGitRepo: string;
+  hookState: (state: 'missing' | 'ours' | 'foreign') => string;
+  hookLine: (state: string) => string;
+  trackedSensitive: (files: string[]) => string;
+  noTrackedSensitive: string;
+  footer: string;
+  menuScan: string;
+  menuInspect: string;
+  menuReinstall: string;
+  menuInstall: string;
+  menuUninstall: string;
+  inspectNotice: string;
+  installing: string;
+  installSuccess: (action: string, path: string) => string;
+  foreignHook: string;
+  installFailed: (reason: string) => string;
+  uninstalling: string;
+  uninstallSuccess: (path: string) => string;
+  uninstallFailed: (reason: string) => string;
+  scanning: string;
+  scanFailed: (reason: string) => string;
+  scanHits: (count: number, hits: string) => string;
+  scanClean: string;
+  busy: string;
+}
+
+export const SECURITY_UI: Record<Lang, SecurityUiStrings> = {
+  en: {
+    title: 'Security', subtitle: 'Pre-commit checks scan staged content and block suspected secrets',
+    notGitRepo: 'Not a git repository — hook not applicable',
+    hookState: (state) => state === 'missing' ? 'not installed' : state === 'ours' ? 'installed (shenlan)' : 'existing hook (not shenlan; preserved)',
+    hookLine: (state) => `  pre-commit hook: ${state}`,
+    trackedSensitive: (files) => `  ⚠ Tracked sensitive config: ${files.join(', ')} (consider git rm --cached)`,
+    noTrackedSensitive: '  Tracked sensitive config files: none',
+    footer: '↑/↓ select · Enter run · Esc close',
+    menuScan: 'Scan staged content again',
+    menuInspect: 'Inspect existing hook (preserve; do not overwrite)',
+    menuReinstall: 'Reinstall hook', menuInstall: 'Install pre-commit hook', menuUninstall: 'Uninstall hook',
+    inspectNotice: 'Existing hook preserved; merge the security check manually if needed',
+    installing: 'Installing...',
+    installSuccess: (action, path) => `✓ Hook ${action} (${path})`,
+    foreignHook: '⚠ Existing non-shenlan hook was not overwritten',
+    installFailed: (reason) => `⚠ Install failed: ${reason}`,
+    uninstalling: 'Uninstalling...',
+    uninstallSuccess: (path) => `✓ Hook uninstalled (${path})`,
+    uninstallFailed: (reason) => `⚠ Not uninstalled: ${reason}`,
+    scanning: 'Scanning staged content...',
+    scanFailed: (reason) => `⚠ ${reason}`,
+    scanHits: (count, hits) => `⚠ ${count} suspected secret(s): ${hits}`,
+    scanClean: '✓ No suspected secrets found',
+    busy: 'running...',
+  },
+  'zh-CN': {
+    title: '安全检查', subtitle: '提交时由 pre-commit 钩子扫描暂存内容，拦截疑似密钥',
+    notGitRepo: '当前目录不是 git 仓库 — 钩子不适用',
+    hookState: (state) => state === 'missing' ? '未安装' : state === 'ours' ? '已安装（shenlan）' : '已存在（非 shenlan，未覆盖）',
+    hookLine: (state) => `  pre-commit 钩子：${state}`,
+    trackedSensitive: (files) => `  ⚠ 已跟踪敏感配置：${files.join(', ')}（建议 git rm --cached）`,
+    noTrackedSensitive: '  已跟踪敏感配置文件：无',
+    footer: '↑/↓ 选择 · Enter 执行 · Esc 关闭',
+    menuScan: '重新扫描（暂存区）',
+    menuInspect: '查看（保留现有钩子，不覆盖）',
+    menuReinstall: '重装钩子', menuInstall: '安装 pre-commit 钩子', menuUninstall: '卸载钩子',
+    inspectNotice: '已保留现有钩子（不覆盖），可手动合并安全检查逻辑',
+    installing: '安装中...',
+    installSuccess: (action, path) => `✓ 钩子已${action}（${path}）`,
+    foreignHook: '⚠ 已有非 shenlan 钩子，未覆盖',
+    installFailed: (reason) => `⚠ 安装失败：${reason}`,
+    uninstalling: '卸载中...',
+    uninstallSuccess: (path) => `✓ 钩子已卸载（${path}）`,
+    uninstallFailed: (reason) => `⚠ 未卸载：${reason}`,
+    scanning: '扫描暂存区...',
+    scanFailed: (reason) => `⚠ ${reason}`,
+    scanHits: (count, hits) => `⚠ 发现 ${count} 处疑似密钥：${hits}`,
+    scanClean: '✓ 未发现疑似密钥',
+    busy: '运行中...',
+  },
+};
+
+export interface SecurityCommandUiStrings {
+  usage: string[];
+  noRepository: string;
+  hookStatus: (state: string) => string;
+  path: (path: string) => string;
+  trackedHeader: string;
+  noTracked: string;
+  installSuccess: (path: string) => string;
+  installExisting: (path: string) => string;
+  notOurs: (path: string) => string;
+  nothingToUninstall: (reason: string) => string;
+  removeSuccess: (path: string) => string;
+  scanError: (reason: string) => string;
+  scanBlocked: string;
+  scanClean: string;
+  hookTimeout: string;
+  hookMissing: string;
+}
+
+export const SECURITY_COMMAND_UI: Record<Lang, SecurityCommandUiStrings> = {
+  en: {
+    usage: [
+      'Usage:', '  shenlan security status', '  shenlan security install', '  shenlan security uninstall',
+      '  shenlan security scan --staged', '  shenlan security scan --path <file>',
+    ],
+    noRepository: '  Not a git repository — pre-commit hook not applicable.',
+    hookStatus: (state) => `  pre-commit hook: ${state}`,
+    path: (path) => `  path: ${path}`,
+    trackedHeader: '  ⚠ Tracked sensitive config files (consider git rm --cached):',
+    noTracked: '  Tracked sensitive files: none',
+    installSuccess: (path) => `  ✓ shenlan pre-commit hook installed: ${path}`,
+    installExisting: (path) => `  ⚠ ${path} already contains a non-shenlan hook; it was not overwritten.\n  Run /security in shenlan or merge the secret check manually.`,
+    notOurs: (path) => `  ⚠ ${path} was not installed by shenlan; it was not removed.`,
+    nothingToUninstall: (reason) => `  Nothing to uninstall (${reason}).`,
+    removeSuccess: (path) => `  ✓ shenlan pre-commit hook removed: ${path}`,
+    scanError: (reason) => `  Security scan: ${reason}`,
+    scanBlocked: '  ⚠ Suspected secrets were blocked. Remove them before committing (use git commit --no-verify only for a confirmed false positive).',
+    scanClean: '  ✓ No suspected secrets found',
+    hookTimeout: 'shenlan-security-hook: scan timed out (10s) - skipped',
+    hookMissing: 'shenlan-security-hook: shenlan not found - skipped (run /security to inspect)',
+  },
+  'zh-CN': {
+    usage: [
+      '用法：', '  shenlan security status', '  shenlan security install', '  shenlan security uninstall',
+      '  shenlan security scan --staged', '  shenlan security scan --path <file>',
+    ],
+    noRepository: '  当前目录不是 git 仓库 — 不适用 pre-commit 钩子。',
+    hookStatus: (state) => `  pre-commit 钩子：${state}`,
+    path: (path) => `  路径：${path}`,
+    trackedHeader: '  ⚠ 仓库已跟踪敏感配置文件（建议 git rm --cached 移除）：',
+    noTracked: '  已跟踪敏感文件：无',
+    installSuccess: (path) => `  ✓ shenlan pre-commit 钩子已安装：${path}`,
+    installExisting: (path) => `  ⚠ ${path} 已存在非 shenlan 钩子，未覆盖。\n  可在 shenlan 内运行 /security 查看，或手动合并安全检查。`,
+    notOurs: (path) => `  ⚠ ${path} 不是 shenlan 安装的钩子，未删除。`,
+    nothingToUninstall: (reason) => `  无需卸载（${reason}）。`,
+    removeSuccess: (path) => `  ✓ shenlan pre-commit 钩子已移除：${path}`,
+    scanError: (reason) => `  安全扫描：${reason}`,
+    scanBlocked: '  ⚠ 疑似密钥已拦截 — 请移除后再提交（确认误报时可用 git commit --no-verify 绕过）。',
+    scanClean: '  ✓ 未发现疑似密钥',
+    hookTimeout: 'shenlan-security-hook：扫描超时（10 秒），已跳过',
+    hookMissing: 'shenlan-security-hook：未找到 shenlan，已跳过（运行 /security 查看）',
+  },
+};
+
+export interface OnboardingUiStrings {
+  stepOne: string;
+  keySubtitle: string;
+  backToWelcome: string;
+  setupComplete: (provider: string, masked: string) => string;
+  quickStart: string;
+  modelTip: string;
+  goalTip: string;
+  securityTip: string;
+  keysTip: string;
+  helpTip: string;
+  begin: string;
+  welcome: string;
+  description: string;
+  configureKey: string;
+  providers: string;
+  envPriority: string;
+  startOrSkip: string;
+  tagline: string;
+  finishedNotice: string;
+}
+
+export const ONBOARDING_UI: Record<Lang, OnboardingUiStrings> = {
+  en: {
+    stepOne: 'Step 1 · Configure an API key',
+    keySubtitle: 'Keys are stored in the local config file (0600); environment variables take priority. Esc returns to welcome',
+    backToWelcome: 'Esc returns to welcome',
+    setupComplete: (provider, masked) => `✓ Setup complete${provider ? ` (${provider} ${masked})` : ''}`,
+    quickStart: 'Quick start:',
+    modelTip: '/model     Switch model (automatic routing / manual lock)',
+    goalTip: '/goal      Long-running task goal mode (/goal <verifiable goal>)',
+    securityTip: '/security  Pre-commit secret checks',
+    keysTip: '/keys      Configure API keys at any time',
+    helpTip: '/help      Show all commands',
+    begin: '[Enter] Start using Shenlan',
+    welcome: '⚡ Welcome to shenlan',
+    description: 'An AI coding assistant in your terminal (private distribution · bring your API key · keys stay local)',
+    configureKey: 'Set up an API key to get started:',
+    providers: 'Supports DeepSeek / Qwen / OpenAI / custom OpenAI-compatible APIs; saved in ~/.shenlan/config.json (0600)',
+    envPriority: 'Environment variables (for example DEEPSEEK_API_KEY) take priority',
+    startOrSkip: '[Enter] Configure  ·  [Esc] Skip (run /keys later)',
+    tagline: 'shenlan is an AI coding assistant for file operations, code search, shell commands, web search, and sub-agents.',
+    finishedNotice: 'Setup complete. Welcome to shenlan! Run /help to see all commands.',
+  },
+  'zh-CN': {
+    stepOne: '第 1 步 · 配置 API Key',
+    keySubtitle: '密钥只保存在本地配置文件（0600），环境变量优先。Esc 返回欢迎页',
+    backToWelcome: 'Esc 返回欢迎页',
+    setupComplete: (provider, masked) => `✓ 配置完成${provider ? `（${provider} ${masked}）` : ''}`,
+    quickStart: '快速上手：',
+    modelTip: '/model     切换模型（自动路由 / 手动锁定）',
+    goalTip: '/goal      长任务目标模式（/goal <可验证目标>）',
+    securityTip: '/security  提交时安全检查（pre-commit 钩子）',
+    keysTip: '/keys      随时重新配置 API Key',
+    helpTip: '/help      查看全部命令',
+    begin: '[Enter] 开始使用',
+    welcome: '⚡ 欢迎使用 shenlan',
+    description: '终端里的 AI 编程助手（私有分发 · 自带 API Key · 密钥仅存本地）',
+    configureKey: '首次使用只需配置 API Key：',
+    providers: '支持 DeepSeek / qwen / OpenAI / 自定义 OpenAI 兼容接口，写入 ~/.shenlan/config.json（0600）',
+    envPriority: '环境变量（如 DEEPSEEK_API_KEY）优先级更高',
+    startOrSkip: '[Enter] 开始配置  ·  [Esc] 跳过（随时用 /keys 配置）',
+    tagline: 'shenlan 为 AI 编程助手：文件操作、代码搜索、shell 执行、联网搜索、子代理分解。',
+    finishedNotice: '配置完成，欢迎使用 shenlan！输入 /help 查看全部命令',
+  },
+};
+
+export interface HelpUiStrings {
+  title: (version: string) => string;
+  interactive: string;
+  setup: string;
+  continue: string;
+  resume: string;
+  run: string;
+  readonly: string;
+  mcp: string;
+  skills: string;
+  skillInstall: string;
+  security: string;
+  audit: string;
+  config: string;
+}
+
+export const HELP_UI: Record<Lang, HelpUiStrings> = {
+  en: {
+    title: (version) => `shenlan v${version}`,
+    interactive: 'interactive TUI REPL', setup: 'first-time setup wizard', continue: 'resume last session',
+    resume: 'resume specific session', run: 'single task (headless)', readonly: 'read-only single task',
+    mcp: 'manage MCP servers', skills: 'list installed skills',
+    skillInstall: 'install a Skill from a GitHub repository', security: 'pre-commit secret scan',
+    audit: 'action audit events (recent 20)', config: 'view/change config (same as /config)',
+  },
+  'zh-CN': {
+    title: (version) => `深蓝 shenlan v${version}`,
+    interactive: '交互式 TUI 对话', setup: '首次配置向导', continue: '继续最近会话',
+    resume: '继续指定会话', run: '单次无界面任务', readonly: '单次只读任务',
+    mcp: '管理 MCP servers', skills: '列出已安装 skills',
+    skillInstall: '从 GitHub 仓库安装 Skill', security: 'pre-commit 疑似密钥扫描',
+    audit: '查看最近 20 条操作审计', config: '查看或修改配置（同 /config）',
+  },
+};
+
+export interface SlashUiStrings {
+  descriptions: Record<string, string>;
+  overflow: (direction: 'up' | 'down', count: number) => string;
+}
+
+export const SLASH_UI: Record<Lang, SlashUiStrings> = {
+  en: {
+    descriptions: {
+      '/help': 'Show command help', '/h': 'Show command help', '/model': 'Switch model',
+      '/keys': 'Manage API keys (masked; global/project)', '/security': 'Pre-commit security checks',
+      '/goal': 'Long-running task goal (/goal <goal>, pause|resume|clear)', '/mcp': 'Manage MCP servers',
+      '/a': 'Break work into sub-agent tasks',
+      '/skills': 'List installed skills', '/memory': 'Browse local memory (edit, delete, or open)',
+      '/config': 'View or change settings (get|set|unset; Tab completes keys)',
+      '/permissions': 'View permissions and project grants; revoke <id>', '/sessions': 'List sessions',
+      '/status': 'Show current session status', '/plan': 'Plan mode and save plans',
+      '/agents': 'Break work into sub-agent tasks', '/cost': 'Show this session cost',
+      '/prices': 'Show prices (/prices check syncs official prices)', '/update': 'Check for a Shenlan CLI update',
+      '/context': 'Context breakdown and compaction threshold', '/compact': 'Compact context manually',
+      '/undo': 'Restore the previous snapshot', '/pitfall': 'View, add, or import pitfalls',
+      '/trash': 'Manage the snapshot trash', '/temp': 'Show snapshot count', '/audit': 'Session and model audit',
+      '/cleanup': 'Remove snapshot files', '/clear': 'Clear the session', '/stop': 'Stop the current task',
+      '/queue': 'View, resume, or clear queued messages', '/quit': 'Exit', '/exit': 'Exit', '/q': 'Exit',
+    },
+    overflow: (direction, count) => `${direction === 'up' ? '↑' : '↓'} ${count} more`,
+  },
+  'zh-CN': {
+    descriptions: {
+      '/help': '显示命令帮助', '/h': '显示命令帮助', '/model': '切换模型',
+      '/keys': '管理 API Key（掩码显示，全局/项目级）', '/security': '提交时安全检查（pre-commit 钩子）',
+      '/goal': '长任务目标模式（/goal <目标>，pause|resume|clear）', '/mcp': '管理 MCP servers',
+      '/skills': '列出已安装 skills', '/memory': '查看本地记忆（edit 编辑 / rm 删除 / open 打开目录）',
+      '/config': '查看或修改配置（get|set|unset，Tab 补全键路径）',
+      '/permissions': '查看权限模式和项目授权，revoke <id> 可撤销', '/sessions': '列出会话',
+      '/status': '查看当前会话状态', '/plan': '计划模式与计划落盘',
+      '/agents': '子代理分解执行任务', '/a': '子代理分解执行任务', '/cost': '查看本会话成本',
+      '/prices': '查看价格表（/prices check 手动同步）', '/update': '立即检查 shenlan CLI 新版本',
+      '/context': '上下文构成与压缩阈值', '/compact': '手动压缩上下文',
+      '/undo': '撤销快照恢复', '/pitfall': '查看、添加或导入坑记录',
+      '/trash': '回收站管理', '/temp': '查看快照数量', '/audit': '会话与模型审计',
+      '/cleanup': '清理快照文件', '/clear': '清空会话', '/stop': '停止当前任务',
+      '/queue': '查看、恢复或清空待发送消息', '/quit': '退出', '/exit': '退出', '/q': '退出',
+    },
+    overflow: (direction, count) => `${direction === 'up' ? '↑' : '↓'} 还有 ${count} 个`,
+  },
+};
+
+export function slashDescriptions(language?: unknown): Record<string, string> {
+  return SLASH_UI[langOf(language)].descriptions;
+}
+
+export interface ReplUiStrings {
+  help: string;
+  queueUsage: string;
+  checkingUpdates: string;
+  updateFailed: (reason: string) => string;
+  mcpError: (reason: string) => string;
+  goal: {
+    active: string;
+    paused: string;
+    completed: string;
+    status: (state: string, text: string) => string;
+    unsetUsage: string;
+    unset: string;
+    pausedNotice: string;
+    alreadyActive: string;
+    cleared: string;
+  };
+  plan: {
+    saved: (file: string, steps: number) => string;
+    wait: string;
+    normal: string;
+    planMode: string;
+    implement: string;
+    stay: string;
+  };
+  memory: {
+    auto: (enabled: boolean, file: string) => string;
+    waitForDelete: string;
+    usageRm: string;
+    notFound: (name: string) => string;
+    openingDirectory: string;
+    directoryOpened: (path: string) => string;
+    openFailed: (reason: string) => string;
+    usageEdit: string;
+    opening: (name: string) => string;
+    opened: (name: string) => string;
+    noMemories: string;
+    globalLocation: string;
+    projectLocation: string;
+    error: string;
+    deleted: (file: string, scope: string) => string;
+    deleteNotFound: (name: string) => string;
+  };
+  permissions: {
+    revokeSuccess: (id: string) => string;
+    revokeMissing: string;
+    revokeFailed: string;
+    usage: string;
+    mode: (label: string, mode: string, description: string) => string;
+    modeDescription: (mode: string) => string;
+    allow: (values: string) => string;
+    deny: (values: string) => string;
+    grant: (id: string, kind: string) => string;
+    cwd: (cwd: string) => string;
+    revokeTip: string;
+    none: string;
+    savedGrantReadError: string;
+    savedGrantExecutableChanged: string;
+  };
+  notices: {
+    pitfallHit: (title: string, hits: number) => string;
+    pitfallEscalation: (title: string, hits: number) => string;
+    compressionThrash: string;
+    contextCompacted: string;
+    backgroundTask: (success: boolean, goal: string) => string;
+    outputBudgetFallback: (maxTokens: number) => string;
+    providerFailover: (model: string) => string;
+    toolCallTruncatedRetry: (current: number, next: number) => string;
+    toolCallTruncatedLimit: (limit: number) => string;
+    emptyReasoningRetry: (current: number, reasoningChars: number, next: number) => string;
+    emptyReasoningLimit: (limit: number) => string;
+    responseContinuationLimit: (count: number) => string;
+    emptyReplyRetry: string;
+    emptyReplyNoOutput: string;
+    goalNoProgress: string;
+    goalCompleting: string;
+    repeatedToolsNoProgress: string;
+    savedShellGrant: (id: string) => string;
+    saveShellGrantFailed: string;
+  };
+  sessionsNone: string;
+  cost: {
+    session: (input: string, output: string, total: string, calls: number) => string;
+    model: (model: string, input: string, output: string, calls: number, amount: string) => string;
+    unknown: string;
+    estimate: string;
+    estimateFallback: string;
+    disclaimer: string;
+    noUsage: string;
+  };
+  undo: { none: string; restored: (file: string) => string; failed: string };
+  pitfall: {
+    added: (title: string) => string;
+    empty: string;
+    none: string;
+    imported: (count: number, skipped: number) => string;
+  };
+  trash: { emptied: (count: number) => string; items: (count: number) => string; empty: string };
+  cleanup: (count: number) => string;
+  agents: { usage: string; starting: string; error: (reason: string) => string };
+  stopped: string;
+  checkingPrices: string;
+  priceSyncFailed: (reason: string) => string;
+  audit: (sessions: number, model: string) => string;
+  temp: { files: (count: number) => string; none: string };
+  unknownCommand: (name: string) => string;
+  onboardingDone: string;
+  config: { mcpError: (reason: string) => string };
+}
+
+export const REPL_UI: Record<Lang, ReplUiStrings> = {
+  en: {
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    queueUsage: '  Usage: /queue [resume|clear]',
+    checkingUpdates: '  Checking for updates...',
+    updateFailed: (reason) => `  Update check failed: ${reason}`,
+    mcpError: (reason) => `  MCP error: ${reason}`,
+    goal: {
+      active: 'running', paused: 'paused', completed: 'completed',
+      status: (state, value) => `  goal: ${state} — ${value}\n  /goal pause|resume|clear`,
+      unsetUsage: '  No goal set. Usage: /goal <verifiable goal>; /goal pause|resume|clear',
+      unset: '  No goal set', pausedNotice: '  Goal paused (Esc interrupts an in-flight task; use /goal resume to continue)',
+      alreadyActive: '  Goal is already running', cleared: '  Goal cleared',
+    },
+    plan: {
+      saved: (file, steps) => `  Plan saved: ${file} (${steps} steps)`,
+      wait: '  Wait for the current task before leaving Plan mode.', normal: '  Mode: NORMAL',
+      planMode: '  PLAN MODE', implement: 'Your plan is ready. Switch to implementation?', stay: 'Staying in PLAN mode',
+    },
+    memory: {
+      auto: (enabled, file) => `  Auto memory: ${enabled ? 'ON' : 'OFF'} (saved to ${file})`,
+      waitForDelete: '  Wait for the current task before opening a deletion confirmation.',
+      usageRm: '  Usage: /memory rm <name>', notFound: (name) => `  Memory not found: ${name}`,
+      openingDirectory: '  ⬡ Opening memory directory...',
+      directoryOpened: (path) => `  Opened memory directory: ${path}`,
+      openFailed: (reason) => `  Failed to open memory directory: ${reason}`,
+      usageEdit: '  Usage: /memory edit <name>', opening: (name) => `  ⬡ Opening memory "${name}"...`,
+      opened: (name) => `  Opened memory: ${name} (changes apply to the next message)`,
+      noMemories: '  No memories', globalLocation: '  Global: ~/.shenlan/memory/ (.md)',
+      projectLocation: '  Project: .shenlan/memory/ (.md)', error: '  Error',
+      deleted: (file, scope) => `  Memory deleted: ${file} (${scope})`,
+      deleteNotFound: (name) => `  Memory not found: ${name}`,
+    },
+    permissions: {
+      revokeSuccess: (id) => `  Revoked command permission ${id}`,
+      revokeMissing: '  Command permission ID not found in this project.',
+      revokeFailed: '  Could not revoke the command permission.',
+      usage: '  /permissions\n  /permissions revoke <id>',
+      mode: (label, mode, description) => `  Mode: ${label} (${mode} · ${description})`,
+      modeDescription: (mode) => mode === 'default' ? 'writes require confirmation'
+        : mode === 'acceptEdits' ? 'file edits are allowed'
+          : mode === 'bypassPermissions' ? 'all actions are allowed'
+            : mode === 'plan' ? 'read-only planning' : mode,
+      allow: (values) => `  Config allow: ${values}`, deny: (values) => `  Config deny: ${values}`,
+      grant: (id, kind) => `  ${id} (${kind})`, cwd: (value) => `  cwd ${value}`,
+      revokeTip: '  Revoke with /permissions revoke <id>', none: '  No saved project command permissions.',
+      savedGrantReadError: 'Saved Shell permissions could not be read or validated. Check /permissions.',
+      savedGrantExecutableChanged: 'The executable for a saved Shell permission changed. Review it in /permissions.',
+    },
+    notices: {
+      pitfallHit: (title, hits) => `  Pitfall matched: ${title} (hits=${hits})`,
+      pitfallEscalation: (title, hits) => `  Pitfall “${title}” matched ${hits} times; consider raising its severity to hard (/pitfall)`,
+      compressionThrash: '  Repeated context compaction detected. Start a new session or run /clear.',
+      contextCompacted: '  Context compacted. Run /context for details.',
+      backgroundTask: (success, goal) => `${success ? '✓' : '✗'} Background task: ${goal} (${success ? 'completed' : 'failed'})`,
+      outputBudgetFallback: (maxTokens) => `  The endpoint rejected the increased output budget; retried with max_tokens=${maxTokens}.`,
+      providerFailover: (model) => `  Primary provider failed; switched to ${model} for a retry.`,
+      toolCallTruncatedRetry: (current, next) => `  Tool call was truncated at max_tokens=${current}; increased the output budget to ${next} and retrying.`,
+      toolCallTruncatedLimit: (limit) => `  Tool call was truncated at max_tokens and the model limit (${limit}) was reached. Run /compact or switch to a model with a higher output limit.`,
+      emptyReasoningRetry: (current, reasoningChars, next) => `  Output was truncated at max_tokens=${current}${reasoningChars > 0 ? ` (reasoning used about ${reasoningChars} characters)` : ''}; increased the output budget to ${next} and retrying.`,
+      emptyReasoningLimit: (limit) => `  Reasoning used the output budget and the model limit (${limit}) was reached. Increase model.maxOutputTokens (/model), run /compact, or switch to a non-reasoning model.`,
+      responseContinuationLimit: (count) => `  Response exceeded the continuation limit (${count}); keeping the output received so far.`,
+      emptyReplyRetry: '  The model returned an empty response; retrying once.',
+      emptyReplyNoOutput: '  The model returned an empty response. This run produced no output.',
+      goalNoProgress: '  The goal made no progress for 3 rounds and was paused. Run /goal resume to continue.',
+      goalCompleting: '  Goal completed. The model is preparing a final summary.',
+      repeatedToolsNoProgress: '  Repeated tool calls made no progress for 6 rounds after correction; stopped. Try a different approach or run /clear.',
+      savedShellGrant: (id) => `  Saved project Shell permission ${id}`,
+      saveShellGrantFailed: '  Could not save or validate the Shell permission. Confirm the command again.',
+    },
+    sessionsNone: '  None',
+    cost: {
+      session: (input, output, total, calls) => `  Session: ${input} input + ${output} output = ${total} tokens · ${calls} calls`,
+      model: (model, input, output, calls, amount) => `  ${model}: ${input} input + ${output} output · ${calls} calls · ${amount}`,
+      unknown: 'amount unavailable', estimate: 'local estimate', estimateFallback: 'local estimate (fallback price)',
+      disclaimer: '  Amounts are local price estimates and may differ from the provider bill.',
+      noUsage: '  No token usage has been reported by an API in this session.',
+    },
+    undo: { none: '  None', restored: (file) => `  Restored: ${file}`, failed: '  Failed' },
+    pitfall: {
+      added: (title) => `  Added: ${title}`, empty: '  Empty entry', none: '  None',
+      imported: (count, skipped) => `  Imported ${count} pitfall(s)${skipped > 0 ? `, skipped ${skipped} duplicate title(s)` : ''} from CLAUDE.md/AGENTS.md`,
+    },
+    trash: { emptied: (count) => `  Emptied ${count} files`, items: (count) => `  ${count} items`, empty: '  Empty' },
+    cleanup: (count) => `  Cleaned ${count}`,
+    agents: { usage: '  Usage: /agents <task with numbered sub-tasks>', starting: '  ⬡ Decomposing and running sub-agents...', error: (reason) => `  Agent error: ${reason}` },
+    stopped: '  Stopped', checkingPrices: '  ⬡ Checking official prices...',
+    priceSyncFailed: (reason) => `  Price sync failed: ${reason}`,
+    audit: (sessions, model) => `  Sessions: ${sessions}  Model: ${model}`,
+    temp: { files: (count) => `  ${count} files`, none: '  None' },
+    unknownCommand: (name) => `  Unknown: ${name}. /help`,
+    onboardingDone: 'Setup complete. Welcome to shenlan! Run /help to see all commands.',
+    config: { mcpError: (reason) => `  MCP error: ${reason}` },
+  },
+  'zh-CN': {
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    queueUsage: '  用法：/queue [resume|clear]',
+    checkingUpdates: '  正在检查更新...',
+    updateFailed: (reason) => `  更新检查失败：${reason}`,
+    mcpError: (reason) => `  MCP 错误：${reason}`,
+    goal: {
+      active: '执行中', paused: '已暂停', completed: '已完成',
+      status: (state, value) => `  目标：${state} — ${value}\n  /goal pause|resume|clear`,
+      unsetUsage: '  未设置目标。用法：/goal <可验证目标>；/goal pause|resume|clear',
+      unset: '  未设置目标', pausedNotice: '  目标已暂停（在途任务可 Esc 中断，/goal resume 继续）',
+      alreadyActive: '  目标已在执行中', cleared: '  目标已清除',
+    },
+    plan: {
+      saved: (file, steps) => `  计划已保存：${file}（${steps} 步）`,
+      wait: '  请等待当前任务结束后再退出 Plan 模式。', normal: '  模式：普通',
+      planMode: '  计划模式', implement: '计划已就绪，要切换到实施吗？', stay: '继续留在计划模式',
+    },
+    memory: {
+      auto: (enabled, file) => `  自动记忆：${enabled ? '开启' : '关闭'}（已写入 ${file}）`,
+      waitForDelete: '  请等待当前任务结束后再打开删除确认。',
+      usageRm: '  用法：/memory rm <name>', notFound: (name) => `  未找到记忆：${name}`,
+      openingDirectory: '  ⬡ 正在打开记忆目录...',
+      directoryOpened: (path) => `  已打开记忆目录：${path}`,
+      openFailed: (reason) => `  打开记忆目录失败：${reason}`,
+      usageEdit: '  用法：/memory edit <name>', opening: (name) => `  ⬡ 正在打开记忆“${name}”...`,
+      opened: (name) => `  已打开记忆：${name}（外部编辑后下一条消息生效）`,
+      noMemories: '  暂无记忆', globalLocation: '  全局：~/.shenlan/memory/（.md）',
+      projectLocation: '  项目：.shenlan/memory/（.md）', error: '  错误',
+      deleted: (file, scope) => `  已删除记忆：${file}（${scope}）`,
+      deleteNotFound: (name) => `  未找到记忆：${name}`,
+    },
+    permissions: {
+      revokeSuccess: (id) => `  已撤销命令权限 ${id}`,
+      revokeMissing: '  当前项目未找到该命令权限 ID。', revokeFailed: '  撤销命令权限失败。',
+      usage: '  /permissions\n  /permissions revoke <id>',
+      mode: (label, mode, description) => `  模式：${label}（${mode} · ${description}）`,
+      modeDescription: (mode) => mode === 'default' ? '标准（写操作需确认）'
+        : mode === 'acceptEdits' ? '允许编辑'
+          : mode === 'bypassPermissions' ? '全部允许'
+            : mode === 'plan' ? '只读规划' : mode,
+      allow: (values) => `  配置允许：${values}`, deny: (values) => `  配置拒绝：${values}`,
+      grant: (id, kind) => `  ${id}（${kind}）`, cwd: (value) => `  工作目录 ${value}`,
+      revokeTip: '  使用 /permissions revoke <id> 撤销', none: '  没有已保存的项目命令权限。',
+      savedGrantReadError: '已保存的 Shell 权限无法读取或校验，请检查 /permissions。',
+      savedGrantExecutableChanged: '已保存 Shell 权限对应的可执行文件已更改，请在 /permissions 中复核。',
+    },
+    notices: {
+      pitfallHit: (title, hits) => `  坑记录命中：${title}（命中 ${hits} 次）`,
+      pitfallEscalation: (title, hits) => `  坑记录「${title}」已命中 ${hits} 次，可考虑在 /pitfall 中升级为 hard。`,
+      compressionThrash: '  检测到上下文反复压缩，请新建会话或运行 /clear。',
+      contextCompacted: '  上下文已压缩，运行 /context 查看详情。',
+      backgroundTask: (success, goal) => `${success ? '✓' : '✗'} 后台任务：${goal}（${success ? '已完成' : '失败'}）`,
+      outputBudgetFallback: (maxTokens) => `  端点不接受增大的输出预算，已使用 max_tokens=${maxTokens} 重试。`,
+      providerFailover: (model) => `  主 provider 失败，已切换到 ${model} 重试。`,
+      toolCallTruncatedRetry: (current, next) => `  工具调用在 max_tokens=${current} 时被截断，已将输出预算提高到 ${next} 并重试。`,
+      toolCallTruncatedLimit: (limit) => `  工具调用被 max_tokens 截断，且已达到模型上限（${limit}）。请运行 /compact 或切换到输出上限更高的模型。`,
+      emptyReasoningRetry: (current, reasoningChars, next) => `  输出在 max_tokens=${current} 时被截断${reasoningChars > 0 ? `（思考约占 ${reasoningChars} 个字符）` : ''}，已将输出预算提高到 ${next} 并重试。`,
+      emptyReasoningLimit: (limit) => `  思考内容占满输出预算，且已达到模型上限（${limit}）。请提高 model.maxOutputTokens（/model）、运行 /compact，或切换到非思考模型。`,
+      responseContinuationLimit: (count) => `  回复达到连续续写上限（${count} 次），已保留当前内容。`,
+      emptyReplyRetry: '  模型返回空回复，正在重试一次。',
+      emptyReplyNoOutput: '  模型返回空回复，本次运行没有输出。',
+      goalNoProgress: '  目标连续 3 轮没有进展，已暂停。运行 /goal resume 继续。',
+      goalCompleting: '  目标已完成，模型正在生成最终总结。',
+      repeatedToolsNoProgress: '  重复工具调用在纠正后连续 6 轮没有进展，已停止。请尝试其他方式或运行 /clear。',
+      savedShellGrant: (id) => `  已保存项目 Shell 权限 ${id}`,
+      saveShellGrantFailed: '  无法保存或校验 Shell 权限，请重新确认命令。',
+    },
+    sessionsNone: '  暂无会话',
+    cost: {
+      session: (input, output, total, calls) => `  本会话：${input} 输入 + ${output} 输出 = ${total} tokens · ${calls} 次调用`,
+      model: (model, input, output, calls, amount) => `  ${model}：${input} 输入 + ${output} 输出 · ${calls} 次 · ${amount}`,
+      unknown: '费用未知', estimate: '本地估算', estimateFallback: '本地估算（回退价）',
+      disclaimer: '  金额为本地价格估算，不代表供应商实际账单。',
+      noUsage: '  本会话尚无 API 返回的 token usage。',
+    },
+    undo: { none: '  无', restored: (file) => `  已恢复：${file}`, failed: '  失败' },
+    pitfall: {
+      added: (title) => `  已添加：${title}`, empty: '  条目不能为空', none: '  暂无记录',
+      imported: (count, skipped) => `  已从 CLAUDE.md/AGENTS.md 导入 ${count} 条${skipped > 0 ? `，跳过 ${skipped} 条重复标题` : ''}`,
+    },
+    trash: { emptied: (count) => `  已清空 ${count} 个文件`, items: (count) => `  ${count} 项`, empty: '  回收站为空' },
+    cleanup: (count) => `  已清理 ${count} 个快照`,
+    agents: { usage: '  用法：/agents <带编号子任务的任务>', starting: '  ⬡ 正在拆解并运行子代理...', error: (reason) => `  子代理错误：${reason}` },
+    stopped: '  已停止', checkingPrices: '  ⬡ 正在检查官方价格...',
+    priceSyncFailed: (reason) => `  价格同步失败：${reason}`,
+    audit: (sessions, model) => `  会话：${sessions}  模型：${model}`,
+    temp: { files: (count) => `  ${count} 个文件`, none: '  无' },
+    unknownCommand: (name) => `  未知命令：${name}。输入 /help 查看帮助`,
+    onboardingDone: '配置完成，欢迎使用 shenlan！输入 /help 查看全部命令',
+    config: { mcpError: (reason) => `  MCP 错误：${reason}` },
+  },
+};
+
+export interface CliUiStrings {
+  processStopped: (reason: string, errorType: string) => string;
+  savedSession: (id: string) => string;
+  resumeSession: (command: string) => string;
+  recoveredSession: (project: string, line: number, count: number) => string;
+  resumed: (id: string, project: string, count: number) => string;
+  continued: (id: string, project: string, count: number) => string;
+  noSavedSession: (project: string) => string;
+  noApiKey: string;
+  outdatedPrices: string;
+  foreignHook: string;
+  suspendedNotice: string;
+  resumedNotice: string;
+  balanceUnavailable: (error: string, hasError: boolean) => string;
+  lowBalance: (amount: string, threshold: string) => string;
+  runUsage: string;
+  runFailed: (reason: string) => string;
+  resumeRequiresId: string;
+  failed: (reason: string) => string;
+  updateFailed: (reason: string) => string;
+  updateAvailable: (current: string, latest: string, command: string) => string;
+  upToDate: (version: string) => string;
+}
+
+export const CLI_UI: Record<Lang, CliUiStrings> = {
+  en: {
+    processStopped: (reason, errorType) => `  Shenlan stopped (${reason}${errorType ? ` (${errorType})` : ''}).`,
+    savedSession: (id) => `  Session saved (id: ${id})`,
+    resumeSession: (command) => `  Resume this session: ${command}`,
+    recoveredSession: (project, line, count) => `  ⚠ Session data for ${project} is incomplete at line ${line}; restored ${count} valid messages. The original session file was kept unchanged.\n`,
+    resumed: (id, project, count) => `  Resumed session ${id} for ${project} (${count} messages)\n`,
+    continued: (id, project, count) => `  Continued session ${id} for ${project} (${count} messages)\n`,
+    noSavedSession: (project) => `  No saved session found for ${project}; starting a new session.\n`,
+    noApiKey: '  ⚠ No API key is configured — run /keys or shenlan --setup\n',
+    outdatedPrices: '  ⚠ Price table may be outdated. Check official pricing.',
+    foreignHook: '  ⚠ An existing non-shenlan pre-commit hook was not overwritten; use /security to inspect it',
+    suspendedNotice: '⏸ shenlan suspended — enter fg to resume',
+    resumedNotice: 'Resumed after being suspended',
+    balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek balance unavailable${hasError ? ` (${error})` : ' (insufficient balance)'}; requests may be rejected with 402. Add funds or use /keys to change the key`,
+    lowBalance: (amount, threshold) => `  ⚠ DeepSeek balance is low: ¥${amount} (threshold ¥${threshold})`,
+    runUsage: 'Usage: shenlan run <task description>', runFailed: (reason) => `Run failed: ${reason}`,
+    resumeRequiresId: 'Failed: --resume requires a session ID.', failed: (reason) => `Failed: ${reason}`,
+    updateFailed: (reason) => `Update check failed: ${reason}`,
+    updateAvailable: (current, latest, command) => `✨ Update available: ${current} → ${latest}\nRun: ${command}`,
+    upToDate: (version) => `shenlan v${version} is up to date.`,
+  },
+  'zh-CN': {
+    processStopped: (reason, errorType) => `  Shenlan 已停止（${reason}${errorType ? `（${errorType}）` : ''}）。`,
+    savedSession: (id) => `  会话已保存（ID：${id}）`,
+    resumeSession: (command) => `  继续本次会话：${command}`,
+    recoveredSession: (project, line, count) => `  ⚠ ${project} 的会话数据在第 ${line} 行不完整；已恢复 ${count} 条有效消息。原会话文件未修改。\n`,
+    resumed: (id, project, count) => `  已恢复会话 ${id}（${project}，${count} 条消息）\n`,
+    continued: (id, project, count) => `  已继续会话 ${id}（${project}，${count} 条消息）\n`,
+    noSavedSession: (project) => `  ${project} 没有已保存的会话，开始新会话。\n`,
+    noApiKey: '  ⚠ 未配置 API Key — 输入 /keys 配置（或运行 shenlan --setup）\n',
+    outdatedPrices: '  ⚠ 价格表可能已过期，请核对官方价格。',
+    foreignHook: '  ⚠ 检测到已有非 shenlan pre-commit 钩子，未覆盖；可用 /security 查看',
+    suspendedNotice: '⏸ shenlan 已挂起 — 输入 fg 恢复',
+    resumedNotice: '已恢复（曾被挂起）',
+    balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek 余额不可用${hasError ? `（${error}）` : '（余额不足）'}——请求可能被 402 拒绝，建议充值或 /keys 更换 key`,
+    lowBalance: (amount, threshold) => `  ⚠ DeepSeek 余额偏低：¥${amount}（阈值 ¥${threshold}）`,
+    runUsage: '用法：shenlan run <任务描述>', runFailed: (reason) => `任务执行失败：${reason}`,
+    resumeRequiresId: '失败：--resume 缺少会话 ID。', failed: (reason) => `失败：${reason}`,
+    updateFailed: (reason) => `更新检查失败：${reason}`,
+    updateAvailable: (current, latest, command) => `✨ 有新版本：${current} → ${latest}\n运行：${command}`,
+    upToDate: (version) => `shenlan v${version} 已是最新版本。`,
+  },
+};
+
+export interface WizardUiStrings {
+  saveScopePrompt: string;
+  invalidScope: string;
+  providerPrompt: (list: string) => string;
+  invalidProvider: (count: number) => string;
+  modelPrompt: (provider: string, options: string) => string;
+  invalidModel: (count: number) => string;
+  discoveredList: (options: string, more: number) => string;
+  discoveredPrompt: (provider: string, count: number) => string;
+  invalidDiscovered: (count: number) => string;
+  defaultModelPrompt: (options: string) => string;
+  invalidDefaultModel: (count: number) => string;
+  customModelPrompt: (provider: string) => string;
+  emptyModelName: string;
+  customUrlPrompt: (provider: string) => string;
+  apiKeyPrompt: (provider: string) => string;
+  skipping: (provider: string) => string;
+  discovering: (provider: string) => string;
+  connected: (count: number) => string;
+  skippedProbe: string;
+  testing: (provider: string) => string;
+  setupTitle: string;
+  intro: string;
+  scopeSaved: (scope: string) => string;
+  noneConfigured: string;
+  startCommand: string;
+  setupComplete: string;
+  providersTitle: string;
+  defaultModel: (model: string) => string;
+  envTip: (commands: string) => string;
+  keysSaved: (scope: string) => string;
+}
+
+export const WIZARD_UI: Record<Lang, WizardUiStrings> = {
+  en: {
+    saveScopePrompt: '  Save API keys to — (g)lobal ~/.shenlan/config.json, (p)roject .shenlan/config.json (default: g): ',
+    invalidScope: '  ⚠ Invalid input — enter g (global) or p (project).',
+    providerPrompt: (list) => `  Providers ${list} (default: 1): `,
+    invalidProvider: (count) => `  ⚠ Invalid input — enter a number 1-${count} (for example: 1,2).`,
+    modelPrompt: (provider, options) => `  ${provider} model — ${options} (default: 1): `,
+    invalidModel: (count) => `  ⚠ Invalid input — enter a number 1-${count}.`,
+    discoveredList: (options, more) => `    ${options}${more > 0 ? ` …(+${more} more)` : ''}`,
+    discoveredPrompt: (provider, count) => `  ${provider} model — number 1-${count} or a model name (default: 1): `,
+    invalidDiscovered: (count) => `  ⚠ Invalid input — enter a number 1-${count} or a model name.`,
+    defaultModelPrompt: (options) => `  Default model — ${options} (default: 1): `,
+    invalidDefaultModel: (count) => `  ⚠ Invalid input — enter a number 1-${count}.`,
+    customModelPrompt: (provider) => `  ${provider} Model name (for example: gpt-5.4, deepseek-v4-flash): `,
+    emptyModelName: '  ⚠ Model name cannot be empty.',
+    customUrlPrompt: (provider) => `  ${provider} Base URL (empty = infer official endpoint; required for unknown models): `,
+    apiKeyPrompt: (provider) => `  ${provider} API Key (leave empty to skip ${provider}): `,
+    skipping: (provider) => `  Skipping ${provider}.`,
+    discovering: (provider) => `  Discovering ${provider} models... `,
+    connected: (count) => `✓ Connected${count ? ` · discovered ${count} models` : ''}`,
+    skippedProbe: 'skipped (no endpoint to verify — resolves at runtime)',
+    testing: (provider) => `  Testing ${provider} connection... `,
+    setupTitle: '\n  shenlan — First-time Setup\n',
+    intro: '  API keys are saved locally (providerKeys, 0600); environment variables take priority.\n',
+    scopeSaved: (scope) => `  Keys will be saved to: ${scope}\n`,
+    noneConfigured: '\n  ⚠ No provider configured — rerun --setup to configure.',
+    startCommand: '  Start: node packages/cli/dist/index.js\n',
+    setupComplete: '\n  ✓ Setup complete!', providersTitle: '  Configured providers:',
+    defaultModel: (model) => `  Default model: ${model}`,
+    envTip: (commands) => `  Tip: ${commands} overrides config (environment variables take priority).`,
+    keysSaved: (scope) => `  Keys saved to: ${scope}`,
+  },
+  'zh-CN': {
+    saveScopePrompt: '  API Key 保存位置 — (g)全局 ~/.shenlan/config.json，(p)项目 .shenlan/config.json（默认 g）：',
+    invalidScope: '  ⚠ 输入无效 — 请输入 g（全局）或 p（项目）。',
+    providerPrompt: (list) => `  服务商 ${list}（默认：1）：`,
+    invalidProvider: (count) => `  ⚠ 输入无效 — 请输入 1-${count} 的编号（如：1,2）。`,
+    modelPrompt: (provider, options) => `  ${provider} 模型 — ${options}（默认：1）：`,
+    invalidModel: (count) => `  ⚠ 输入无效 — 请输入 1-${count} 的编号。`,
+    discoveredList: (options, more) => `    ${options}${more > 0 ? ` …（另有 ${more} 个）` : ''}`,
+    discoveredPrompt: (provider, count) => `  ${provider} 模型 — 输入 1-${count} 的编号或模型名（默认：1）：`,
+    invalidDiscovered: (count) => `  ⚠ 输入无效 — 请输入 1-${count} 的编号或模型名。`,
+    defaultModelPrompt: (options) => `  默认模型 — ${options}（默认：1）：`,
+    invalidDefaultModel: (count) => `  ⚠ 输入无效 — 请输入 1-${count} 的编号。`,
+    customModelPrompt: (provider) => `  ${provider} 模型名（如 gpt-5.4、deepseek-v4-flash）：`,
+    emptyModelName: '  ⚠ 模型名不能为空。',
+    customUrlPrompt: (provider) => `  ${provider} Base URL（留空 = 自动推导官方端点；未知模型需填写）：`,
+    apiKeyPrompt: (provider) => `  ${provider} API Key（留空跳过 ${provider}）：`,
+    skipping: (provider) => `  跳过 ${provider}。`,
+    discovering: (provider) => `  正在发现 ${provider} 模型... `,
+    connected: (count) => `✓ 已连接${count ? ` · 发现 ${count} 个模型` : ''}`,
+    skippedProbe: '已跳过（没有可验证的端点，将在运行时解析）',
+    testing: (provider) => `  正在测试 ${provider} 连接... `,
+    setupTitle: '\n  🔧 深蓝 shenlan — 首次配置向导\n',
+    intro: '  API Key 保存在本地（providerKeys，0600）；环境变量仍优先生效。\n',
+    scopeSaved: (scope) => `  密钥将保存到：${scope}\n`,
+    noneConfigured: '\n  ⚠ 未配置任何服务商 — 可随时重新运行 --setup。',
+    startCommand: '  启动：node packages/cli/dist/index.js\n',
+    setupComplete: '\n  ✓ 配置完成！', providersTitle: '  已配置的服务商：',
+    defaultModel: (model) => `  默认模型：${model}`,
+    envTip: (commands) => `  提示：${commands} 会覆盖配置（环境变量优先）。`,
+    keysSaved: (scope) => `  密钥已保存到：${scope}`,
+  },
+};
+
+/** All locale maps are enumerated for the catalog-shape regression check. */
+export const LANGUAGE_CATALOGS: readonly Record<Lang, unknown>[] = [
+  QUEUE_UI, REPORT_UI, UI, SKILLS_UI, MCP_UI, MODEL_UI, KEYS_UI,
+  SECURITY_UI, SECURITY_COMMAND_UI, ONBOARDING_UI, HELP_UI, SLASH_UI,
+  REPL_UI, CLI_UI, WIZARD_UI,
+];

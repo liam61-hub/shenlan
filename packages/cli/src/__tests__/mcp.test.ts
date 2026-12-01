@@ -1,5 +1,95 @@
-import { describe, it, expect } from 'vitest';
-import { parseMcpAdd, formatMcpStatus, mcpScopeLabel } from '../mcp.js';
+import { describe, it, expect, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SystemMessageKind } from '../context.js';
+
+vi.mock('@shenlan/core', async importOriginal => {
+  const actual = await importOriginal<typeof import('@shenlan/core')>();
+  return { ...actual, addMcpServer: vi.fn() };
+});
+
+import { addMcpServer } from '@shenlan/core';
+import { parseMcpAdd, formatMcpStatus, mcpScopeLabel, runMcpCommand, runMcpSlashCommand } from '../mcp.js';
+
+describe('runMcpSlashCommand（系统消息语义）', () => {
+  it('marks a structured MCP connection failure as an error', async () => {
+    vi.mocked(addMcpServer).mockResolvedValue({
+      configFile: '/tmp/mcp.json',
+      connected: false,
+      error: 'connection refused',
+      toolCount: 0,
+    });
+    const replies: Array<{ text: string; systemKind?: SystemMessageKind }> = [];
+
+    await runMcpSlashCommand('add remote --url https://mcp.example.com', (text, systemKind) => {
+      replies.push({ text, systemKind });
+    }, '/tmp');
+
+    expect(replies[0]).toMatchObject({
+      text: expect.stringContaining('connection failed: connection refused'),
+      systemKind: 'error',
+    });
+    expect(replies[1]?.systemKind).toBe('info');
+  });
+
+  it('marks a connected MCP server as a success', async () => {
+    vi.mocked(addMcpServer).mockResolvedValue({
+      configFile: '/tmp/mcp.json',
+      connected: true,
+      toolCount: 2,
+    });
+    const replies: Array<{ text: string; systemKind?: SystemMessageKind }> = [];
+
+    await runMcpSlashCommand('add remote --url https://mcp.example.com', (text, systemKind) => {
+      replies.push({ text, systemKind });
+    }, '/tmp');
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({
+      text: expect.stringContaining('connected (2 tools)'),
+      systemKind: 'success',
+    });
+  });
+
+  it('localizes fixed operation text while preserving the raw connection reason', async () => {
+    vi.mocked(addMcpServer).mockResolvedValue({
+      configFile: '/tmp/mcp.json',
+      connected: false,
+      error: 'connection refused',
+      toolCount: 0,
+    });
+    const replies: string[] = [];
+
+    await runMcpSlashCommand('add remote --url https://mcp.example.com', text => replies.push(text), '/tmp', 'zh-CN');
+
+    expect(replies[0]).toContain('已保存到项目级配置，但连接失败：connection refused');
+    expect(replies[1]).toContain('可重试：shenlan mcp refresh');
+  });
+});
+
+it('keeps MCP --json output independent of the selected UI language', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'shenlan-mcp-json-'));
+  const cwd = join(root, 'project');
+  const configDir = join(root, 'global');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+  vi.stubEnv('SHENLAN_CONFIG_DIR', configDir);
+  const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await runMcpCommand(['list', '--json'], 'en')).toBe(0);
+    const english = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+    expect(await runMcpCommand(['list', '--json'], 'zh-CN')).toBe(0);
+    const chinese = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+    expect(chinese).toEqual(english);
+  } finally {
+    logSpy.mockRestore();
+    cwdSpy.mockRestore();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe('parseMcpAdd（shenlan mcp add / /mcp add 参数解析）', () => {
   it('stdio：-- 之后的第一个 token 是命令，其余是参数', () => {

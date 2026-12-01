@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'ink';
 import React from 'react';
 import chalk from 'chalk';
+import type { Lang } from '@shenlan/core';
 import { baseState, TuiHarness, LiveTuiHarness, makeTtyStream } from './scrollback-harness.js';
 import type { AppState } from '../context.js';
 import { SLASH_COMMANDS } from '../slash-commands.js';
@@ -12,7 +13,7 @@ import { buildConfirmOptions, buildConfirmTitle } from '../confirm-options.js';
 chalk.level = 1;
 
 const CLEAR_TERMINAL = '\x1b[2J\x1b[3J\x1b[H';
-const tree = (state: AppState) => React.createElement(TuiHarness, { state });
+const tree = (state: AppState, language: Lang = 'en') => React.createElement(TuiHarness, { state, language });
 
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
@@ -857,7 +858,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       inputValue: '/m',
       slashSuggestions: { matches: ['/model', '/mcp', '/memory'], selected: 1 },
     });
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -887,7 +888,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       inputValue: '/',
       slashSuggestions: { matches, selected: matches.indexOf('/quit') },
     });
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -916,7 +917,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       inputValue: '/',
       slashSuggestions: { matches, selected: 0 },
     });
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1014,7 +1015,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1023,8 +1024,8 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).not.toContain(CLEAR_TERMINAL);
     expect(bytes).not.toContain('\x1b[?1049h');
     // 标题、置顶 Default、模型名、无 key 标记、页脚快捷键渲染
-    expect(bytes).toContain('Select model');
-    expect(bytes).toContain('Default (自动路由)');
+    expect(bytes).toContain('选择模型');
+    expect(bytes).toContain('默认（自动路由）');
     expect(bytes).toContain('qwen3.8-max');
     expect(bytes).toContain('无 key');
     expect(bytes).toContain('Enter 设为默认 · s 仅本次会话 · Esc 取消');
@@ -1062,7 +1063,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1099,7 +1100,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1133,7 +1134,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1167,7 +1168,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1254,7 +1255,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -1281,7 +1282,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       },
     });
 
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();

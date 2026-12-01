@@ -196,7 +196,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
       available: true,
       current: true,
     });
-    expect(opts[0].tag).toContain('自动路由');
+    expect(opts[0].tag).toContain('automatic');
   });
 
   it('按目录顺序列出模型：deepseek 在前，qwen-only key 时 deepseek 置灰、qwen 可用', () => {
@@ -259,23 +259,30 @@ describe('buildModelOptions — /model 面板选项构建', () => {
       ...qwenConfig,
       providerKeys: { deepseek: 'sk-ds', bailian: 'sk-bailian', qwen: 'sk-qwen' },
     });
-    expect(opts[0]!.group).toBe('自动路由');
+    expect(opts[0]!.group).toBe('Automatic routing');
     const ds = opts.find(m => m.model === 'deepseek-v4-pro')!;
-    expect(ds.group).toBe('DeepSeek（官方 API）');
+    expect(ds.group).toBe('DeepSeek (official API)');
     const bailian = opts.find(m => m.model === 'deepseek-v4-pro-0813')!;
-    expect(bailian.group).toBe('百炼 DashScope');
+    expect(bailian.group).toBe('Bailian DashScope');
     const qwen = opts.find(m => m.model === 'qwen3.8-max')!;
-    expect(qwen.group).toBe('百炼 DashScope');
+    expect(qwen.group).toBe('Bailian DashScope');
     const openai = opts.find(m => m.model === 'gpt-5.4')!;
-    expect(openai.group).toBe('OpenAI（官方 API）');
-    // 同组连续：相邻两项 group 变化次数 = 组数 - 1（自动路由 / DeepSeek 官方 / 百炼 / OpenAI）
+    expect(openai.group).toBe('OpenAI (official API)');
+    // 同组连续：相邻两项 group 变化次数 = 组数 - 1（auto / DeepSeek official / Bailian / OpenAI）
     const groupChanges = opts.slice(1).filter((o, i) => o.group !== opts[i]!.group).length;
     expect(groupChanges).toBe(3);
-    // 组顺序：自动路由 → DeepSeek 官方 → 百炼 → OpenAI
+    // 组顺序：auto → DeepSeek official → Bailian → OpenAI
     const firstIdx = (g: string) => opts.findIndex(o => o.group === g);
-    expect(firstIdx('自动路由')).toBeLessThan(firstIdx('DeepSeek（官方 API）')!);
-    expect(firstIdx('DeepSeek（官方 API）')!).toBeLessThan(firstIdx('百炼 DashScope')!);
-    expect(firstIdx('百炼 DashScope')!).toBeLessThan(firstIdx('OpenAI（官方 API）')!);
+    expect(firstIdx('Automatic routing')).toBeLessThan(firstIdx('DeepSeek (official API)')!);
+    expect(firstIdx('DeepSeek (official API)')!).toBeLessThan(firstIdx('Bailian DashScope')!);
+    expect(firstIdx('Bailian DashScope')!).toBeLessThan(firstIdx('OpenAI (official API)')!);
+  });
+
+  it('configured zh-CN localizes generated labels while preserving model IDs', () => {
+    const opts = buildModelOptions({ ...qwenConfig, language: 'zh-CN' });
+    expect(opts[0]!.group).toBe('自动路由');
+    expect(opts[0]!.tag).toContain('自动路由');
+    expect(opts.find((option) => option.model === 'deepseek-v4-flash')!.model).toBe('deepseek-v4-flash');
   });
 
   it('锁定自定义模型归入 provider 首字母大写组', () => {
@@ -298,7 +305,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
       group: 'Zhipu',
       available: true,
       contextWindow: 0,
-      tag: '动态发现 · 手动使用',
+      tag: 'discovered · manual only',
     });
   });
 });

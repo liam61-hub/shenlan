@@ -3,12 +3,12 @@
  *
  * 零 UI 依赖，所有决策逻辑在此实现
  */
-export { loadConfig, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, updateConfig, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
+export { loadConfig, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, updateConfig, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
 export { MODEL_CATALOG, catalogModel, catalogModelsByProvider, isVisionModelInCatalog, modelSupportsModality, isThinkingModel, getModelMaxOutputTokens, resolveMaxOutputTokens, DEFAULT_THINKING_OUTPUT_FLOOR, defaultCompactModelFor } from './model-catalog.js';
 export type { CatalogModel, CatalogPrice, OutputBudgetOptions } from './model-catalog.js';
 export type { ShenlanConfig, ModelConfig, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
 export { CONFIG_KEYS, CONFIG_KEY_PREFIXES, lookupConfigKey, parseConfigValue, getNested, setNested, deleteNested, ENV_VARS, descText } from './config-schema.js';
-export type { ConfigKeyMeta, ConfigKeyPrefixRule, ParseConfigResult, EnvVarMeta, Lang, BilingualText } from './config-schema.js';
+export type { ConfigKeyMeta, ConfigKeyPrefixRule, ConfigValueError, ParseConfigResult, EnvVarMeta, Lang, BilingualText } from './config-schema.js';
 
 export { chat, chatStream, messageTextOf, maxTokensFieldFor } from './provider.js';
 export type { Message, Role, ToolCall, FunctionDef, ChatResponse, StreamCallbacks, TokenUsage, ContentPart } from './provider.js';

@@ -70,6 +70,19 @@ describe('runWizard — 多 provider 配置向导', () => {
     rmSync(globalDir, { recursive: true, force: true });
   });
 
+  it('follows the configured language for setup output', async () => {
+    writeFileSync(join(globalDir, 'config.json'), JSON.stringify({ language: 'zh-CN' }), 'utf-8');
+    injectStdio(['g', '1', '']);
+
+    const { readConfigLanguage } = await import('@shenlan/core');
+    await runWizard(readConfigLanguage(cwd));
+
+    const output = logText(logSpy);
+    expect(output).toContain('首次配置向导');
+    expect(output).toContain('未配置任何服务商');
+    expect(output).not.toContain('First-time Setup');
+  });
+
   it('单 provider（deepseek + pro）：写入 providerKeys 与 model.model，默认模型直接采用', async () => {
     injectStdio(['g', '1', 'sk-ds-1', '2']);
     fetchMock.mockResolvedValue({ ok: true } as Response);

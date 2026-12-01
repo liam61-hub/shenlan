@@ -24,7 +24,7 @@ it.each(['related', 'unrelated', 'uncertain'])('accepts exactly %s with one boun
   const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => respond(verdict)); vi.stubGlobal('fetch', fetcher);
   expect(await classifyTaskRelevance(config, model, [], 'hello')).toBe(verdict);
   expect(fetcher).toHaveBeenCalledOnce();
-  expect(JSON.parse(fetcher.mock.calls[0]![1]!.body as string)).toMatchObject({ model: 'deepseek-v4-flash', max_tokens: 128 });
+  expect(JSON.parse(fetcher.mock.calls[0]![1]!.body as string)).toMatchObject({ model: 'deepseek-flash', max_tokens: 128 });
 });
 it.each(['RELATED', 'unrelated because yes', '{"verdict":"unrelated"}', '', null, 123])('rejects ambiguous verdict %j', async value => {
   vi.stubGlobal('fetch', vi.fn(async () => respond(value)));

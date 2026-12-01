@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { detectProvider } from './config.js';
 import { MODEL_CATALOG, catalogModel, type CatalogModel } from './model-catalog.js';
+import { canonicalDeepSeekModel } from './model-aliases.js';
 
 /** 用户手动覆盖（部分字段可缺省：缺省字段回落 auto/内置） */
 export interface ManualPrice {
@@ -33,7 +34,7 @@ export interface AutoPrice {
   offPeakCacheReadPrice?: number;
   /** 展示用：qwen list-models 返回的上下文窗口 */
   contextWindow?: number;
-  /** 官方价格生效期（YYYY-MM） */
+  /** Official price effective date (YYYY-MM or YYYY-MM-DD). */
   effectiveDate: string;
   /** 来源描述（qwen official API / deepseek official docs） */
   source: string;
@@ -75,8 +76,8 @@ export interface LoadedPrices {
 
 /**
  * 内置价格表 — 由 MODEL_CATALOG 的 price 字段派生（#8 单一事实源）：
- * DeepSeek 为官方当前值（高峰：flash 3.0/9.0、缓存命中 0.10；pro 9.0/27.0、缓存命中 0.30；
- * 空闲半价存 offPeak 字段）；qwen 内置价为占位，首次成功同步后由官方接口自动校正。
+ * DeepSeek uses the official peak and off-peak prices. The Qwen entries are
+ * defaults and can be corrected by the official price sync.
  */
 function builtinPriceTable(): PriceTable[] {
   return MODEL_CATALOG
@@ -241,9 +242,15 @@ export function getEffectivePrices(): PriceTable[] {
   for (const p of builtinPriceTable()) {
     byModel.set(p.model, { ...p });
   }
+  for (const p of [...byModel.values()]) {
+    const canonical = canonicalDeepSeekModel(p.model);
+    if (canonical !== p.model && !byModel.has(canonical)) {
+      byModel.set(canonical, { ...p, model: canonical });
+    }
+  }
 
   for (const [model, auto] of Object.entries(file.auto)) {
-    const base = byModel.get(model) ?? {
+    const base = byModel.get(model) ?? byModel.get(canonicalDeepSeekModel(model)) ?? {
       provider: providerFor(model),
       model,
       inputPrice: 0,
@@ -269,7 +276,7 @@ export function getEffectivePrices(): PriceTable[] {
   }
 
   for (const [model, manual] of Object.entries(file.manual)) {
-    const base = byModel.get(model) ?? {
+    const base = byModel.get(model) ?? byModel.get(canonicalDeepSeekModel(model)) ?? {
       provider: providerFor(model),
       model,
       inputPrice: 0,
@@ -313,7 +320,12 @@ export function isPriceTableExpired(): boolean {
 
 /** 获取模型生效价格（manual > auto > 内置） */
 export function getPrice(model: string): PriceTable | undefined {
-  return getEffectivePrices().find(p => p.model === model);
+  const prices = getEffectivePrices();
+  const exact = prices.find(p => p.model === model);
+  if (exact) return exact;
+  const canonical = canonicalDeepSeekModel(model);
+  const fallback = prices.find(p => p.model === canonical);
+  return fallback && { ...fallback, model };
 }
 
 /** 估算单次调用成本（CNY）；无法估算时返回 null，不把未知费用伪装成零。 */

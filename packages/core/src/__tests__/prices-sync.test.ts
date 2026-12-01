@@ -28,6 +28,16 @@ const DEEPSEEK_FIXTURE = `\0<table>
 <tr><td colspan="3">并发限制<sup>(3)</sup></td><td>2500</td><td>500</td><td>2500</td></tr>
 </table>`;
 
+const CURRENT_DEEPSEEK_FIXTURE = `<table>
+<tr><td colspan="3">模型</td><td>deepseek-flash<sup>(1)</sup></td><td>deepseek-v4-pro</td></tr>
+<tr><td rowspan="6">价格</td><td rowspan="2">百万tokens输入<br>（缓存命中）</td><td>空闲时段</td><td>0.02元</td><td>0.15元</td></tr>
+<tr><td>高峰时段</td><td>0.04元</td><td>0.30元</td></tr>
+<tr><td rowspan="2">百万tokens输入<br>（缓存未命中）</td><td>空闲时段</td><td>1元</td><td>4.5元</td></tr>
+<tr><td>高峰时段</td><td>2元</td><td>9元</td></tr>
+<tr><td rowspan="2">百万tokens输出</td><td>空闲时段</td><td>4元</td><td>13.5元</td></tr>
+<tr><td>高峰时段</td><td>8元</td><td>27元</td></tr>
+</table>`;
+
 /** 百炼 GET /api/v1/models 响应（2026-08 官方文档结构） */
 const QWEN_FIXTURE = {
   code: null,
@@ -157,10 +167,36 @@ describe('qwenModelsUrl — 官方端点推导', () => {
 });
 
 describe('syncPrices — DeepSeek', () => {
+  it('uses the official Flash column for existing legacy entries and preserves manual overrides', async () => {
+    stubFetch(async () => new Response(CURRENT_DEEPSEEK_FIXTURE));
+    const stale = {
+      inputPrice: 3, outputPrice: 9, cacheReadPrice: 0.10,
+      effectiveDate: '2026-08', source: 'old', fetchedAt: '2026-08-01T00:00:00Z',
+    };
+    writeFileSync(pricesFilePath(), JSON.stringify({
+      auto: { 'deepseek-v4-flash': stale, 'deepseek-v4-flash-vision-exp': stale },
+      manual: { 'deepseek-v4-flash-vision-exp': { inputPrice: 5 } },
+    }), 'utf-8');
+
+    const result = await syncPrices(['deepseek'], { config: baseConfig });
+    expect(result.failed).toBeUndefined();
+    expect(result.notFound).not.toContain('deepseek-v4-flash');
+    expect(result.updated).toContain('deepseek-v4-flash');
+    expect(result.skippedManual).toContain('deepseek-v4-flash-vision-exp');
+    for (const model of ['deepseek-flash', 'deepseek-v4-flash']) {
+      expect(getPrice(model)).toMatchObject({
+        inputPrice: 2, outputPrice: 8, cacheReadPrice: 0.04,
+        offPeakInputPrice: 1, offPeakOutputPrice: 4, offPeakCacheReadPrice: 0.02,
+        effectiveDate: '2026-09-10',
+      });
+    }
+    expect(getPrice('deepseek-v4-flash-vision-exp')).toMatchObject({ source: 'manual', inputPrice: 5 });
+  });
+
   it('官方新增模型（flash-vision-exp）→ added 写入 auto 分区（#9）', async () => {
     stubFetch(async () => new Response(DEEPSEEK_FIXTURE, { status: 200 }));
     const result = await syncPrices(['deepseek'], { config: baseConfig });
-    expect(result.updated).toEqual([]);
+    expect(result.updated).toEqual(['deepseek-v4-flash']);
     expect(result.added).toEqual(['deepseek-v4-flash-vision-exp']);
     expect(result.notFound).toEqual([]);
     expect(existsSync(pricesFilePath())).toBe(true);
@@ -318,7 +354,7 @@ describe('syncPrices — 多 provider 独立', () => {
     });
     const result = await syncPrices(['qwen', 'deepseek'], { config: baseConfig });
     expect(result.failed?.provider).toBe('qwen');
-    expect(result.updated).toEqual([]);
+    expect(result.updated).toEqual(['deepseek-v4-flash']);
     expect(result.added).toEqual(['deepseek-v4-flash-vision-exp']);
     expect(loadUserPrices().warnings).toEqual([]);
     expect(existsSync(pricesFilePath())).toBe(true);

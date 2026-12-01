@@ -44,4 +44,11 @@ describe('StatusBar terminal width budget', () => {
     expect(text).toContain('test-model · BYPASS');
     expect(text).toContain('/tmp/work');
   });
+
+  it('uses a one-column gutter after the eight-column logo', () => {
+    const lines = headerLines(80, false);
+    expect(lines[0]).toMatch(/^ ╷{6} {2}SHENLAN/);
+    expect(lines[1]?.indexOf('test-model')).toBe(9);
+    expect(lines[2]?.indexOf('/tmp/work')).toBe(9);
+  });
 });

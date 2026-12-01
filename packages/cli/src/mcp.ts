@@ -15,6 +15,7 @@ import {
   setMcpServerEnabled,
   disconnectAll,
   loadConfig,
+  readConfigLanguage,
   type McpServerStatus,
   type McpServerConfig,
   type ConfigScope,
@@ -22,6 +23,8 @@ import {
 } from '@shenlan/core';
 import { parseShellArgs } from './slash-commands.js';
 import { MCP_UI, langOf } from './i18n.js';
+import { MCP_COMMAND_UI } from './command-ui.js';
+import type { SystemMessageKind } from './context.js';
 
 export interface McpAddSpec {
   name: string;
@@ -125,25 +128,29 @@ export function formatMcpStatus(servers: McpServerStatus[], lang: Lang = 'en'): 
 /** 会话内 /mcp 子命令处理（reply 用于回写系统消息） */
 export async function runMcpSlashCommand(
   args: string,
-  reply: (text: string) => void,
+  reply: (text: string, systemKind?: SystemMessageKind) => void,
   cwd = process.cwd(),
+  language: Lang = 'en',
 ): Promise<void> {
+  const lang = langOf(language);
+  const ui = MCP_COMMAND_UI[lang];
   const tokens = parseShellArgs(args.trim());
   const op = tokens[0]?.toLowerCase();
   const rest = tokens.slice(1);
 
   switch (op) {
     case 'list':
-      reply(formatMcpStatus(listMcpServers(cwd)));
+      reply(formatMcpStatus(listMcpServers(cwd), lang));
       return;
     case 'add': {
       const spec = parseMcpAdd(rest);
       const r = await addMcpServer(spec.cfg, spec.scope, cwd);
+      const scope = mcpScopeLabel(spec.scope, lang);
       if (r.connected) {
-        reply(`  MCP server "${spec.name}" added to ${spec.scope} config and connected (${r.toolCount} tools)`);
+        reply(`  ${ui.added(spec.name, scope, r.toolCount)}`, 'success');
       } else {
-        reply(`  MCP server "${spec.name}" saved to ${spec.scope} config, but connection failed: ${r.error || 'unknown error'}`);
-        reply('  可运行 /mcp refresh 重试');
+        reply(`  ${ui.addFailed(spec.name, scope, r.error || ui.unknownError)}`, 'error');
+        reply(`  ${ui.retryRefresh}`, 'info');
       }
       return;
     }
@@ -163,15 +170,16 @@ export async function runMcpSlashCommand(
       }
       if (!name) throw new Error('Missing MCP server name (mcp remove <name>)');
       const r = await removeMcpServer(name, scope, cwd);
-      reply(`  MCP server "${name}" removed from ${scope} config`);
+      reply(`  ${ui.removed(name, mcpScopeLabel(scope, lang))}`, r.removed ? 'success' : 'warning');
       return;
     }
     case 'refresh': {
       const r = await refreshMcpServers(cwd);
       const errs = r.errors.length
-        ? `\n` + r.errors.map(e => `    ✗ ${e.name}: ${e.error}`).join('\n')
+        ? `\n` + r.errors.map(e => `    ${ui.refreshError(e.name, e.error)}`).join('\n')
         : '';
-      reply(`  MCP refresh: ${r.connected}/${r.total} connected${errs}`);
+      const kind: SystemMessageKind = r.errors.length > 0 ? 'error' : r.total > 0 ? 'success' : 'info';
+      reply(`  ${ui.refreshSummary(r.connected, r.total)}${errs}`, kind);
       return;
     }
     case 'enable': case 'disable': {
@@ -183,11 +191,12 @@ export async function runMcpSlashCommand(
       if (!name) throw new Error(`Missing MCP server name (mcp ${op} <name>)`);
       const r = await setMcpServerEnabled(name, op === 'enable', cwd);
       if (op === 'disable') {
-        reply(`  MCP server "${name}" disabled for this session (config unchanged)`);
+        reply(`  ${ui.disabled(name)}`, 'success');
       } else {
         reply(r.connected
-          ? `  MCP server "${name}" enabled and connected (${r.toolCount} tools)`
-          : `  MCP server "${name}" enabled, but connection failed: ${r.error || 'unknown error'}`);
+          ? `  ${ui.enabled(name, r.toolCount)}`
+          : `  ${ui.enableFailed(name, r.error || ui.unknownError)}`,
+        r.connected ? 'success' : 'error');
       }
       return;
     }
@@ -200,8 +209,9 @@ export async function runMcpSlashCommand(
       if (!name) throw new Error('Missing MCP server name (mcp connect <name>)');
       const r = await connectMcpServer(name, cwd);
       reply(r.connected
-        ? `  MCP server "${name}" connected (${r.toolCount} tools)`
-        : `  MCP server "${name}" connect failed: ${r.error || 'unknown error'}`);
+        ? `  ${ui.connected(name, r.toolCount)}`
+        : `  ${ui.connectFailed(name, r.error || ui.unknownError)}`,
+      r.connected ? 'success' : 'error');
       return;
     }
     case 'disconnect': {
@@ -212,27 +222,22 @@ export async function runMcpSlashCommand(
       }
       if (!name) throw new Error('Missing MCP server name (mcp disconnect <name>)');
       disconnectMcpServer(name);
-      reply(`  MCP server "${name}" disconnected (config unchanged)`);
+      reply(`  ${ui.disconnected(name)}`, 'success');
       return;
     }
     default:
-      throw new Error('Usage: /mcp | /mcp list | /mcp add <name> [--scope global] -- <command> | /mcp remove <name> [--scope global] | /mcp enable|disable|connect|disconnect <name> | /mcp refresh');
+      throw new Error(ui.slashUsage);
   }
 }
 
-function printUsage(): void {
-  console.error('Usage:');
-  console.error('  shenlan mcp list [--json]');
-  console.error('  shenlan mcp add <name> [--scope project|global] [--env K=V]... -- <command> [args...]');
-  console.error('  shenlan mcp add <name> [--scope project|global] --url <url> [--headers K=V]...');
-  console.error('  shenlan mcp remove <name> [--scope project|global]');
-  console.error('  shenlan mcp enable|disable <name>       session-scoped enable/disable');
-  console.error('  shenlan mcp connect|disconnect <name>   connect/disconnect one server');
-  console.error('  shenlan mcp refresh');
+function printUsage(language: Lang): void {
+  for (const line of MCP_COMMAND_UI[language].usage) console.error(line);
 }
 
 /** CLI 入口：shenlan mcp ... */
-export async function runMcpCommand(argv: string[]): Promise<number> {
+export async function runMcpCommand(argv: string[], language?: Lang): Promise<number> {
+  const lang = langOf(language ?? readConfigLanguage());
+  const ui = MCP_COMMAND_UI[lang];
   const op = argv[0]?.toLowerCase();
   const rest = argv.slice(1);
 
@@ -246,7 +251,7 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         if (argv.includes('--json')) {
           console.log(JSON.stringify(servers, null, 2));
         } else {
-          console.log(formatMcpStatus(servers, langOf(config.language)));
+          console.log(formatMcpStatus(servers, lang));
         }
         return 0;
       } finally {
@@ -257,18 +262,19 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
       try {
         const spec = parseMcpAdd(rest);
         const r = await addMcpServer(spec.cfg, spec.scope);
+        const scope = mcpScopeLabel(spec.scope, lang);
         if (r.connected) {
-          console.log(`MCP server "${spec.name}" added to ${spec.scope} config and connected (${r.toolCount} tools)`);
-          console.log(`Config: ${r.configFile}`);
+          console.log(ui.added(spec.name, scope, r.toolCount));
+          console.log(ui.configPath(r.configFile));
         } else {
-          console.error(`MCP server "${spec.name}" saved to ${spec.scope} config, but connection failed: ${r.error || 'unknown error'}`);
-          console.error(`Config: ${r.configFile}`);
-          console.error('Retry with: shenlan mcp refresh');
+          console.error(ui.addFailed(spec.name, scope, r.error || ui.unknownError));
+          console.error(ui.configPath(r.configFile));
+          console.error(ui.retryRefresh);
         }
         return 0;
       } catch (err) {
         console.error(String((err as Error).message));
-        printUsage();
+        printUsage(lang);
         return 1;
       } finally {
         disconnectAll();
@@ -291,11 +297,11 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         }
         if (!name) throw new Error('Missing MCP server name (mcp remove <name>)');
         const r = await removeMcpServer(name, scope);
-        console.log(`MCP server "${name}" removed from ${scope} config (${r.configFile})`);
+        console.log(ui.removed(name, mcpScopeLabel(scope, lang), r.configFile));
         return 0;
       } catch (err) {
         console.error(String((err as Error).message));
-        printUsage();
+        printUsage(lang);
         return 1;
       } finally {
         disconnectAll();
@@ -305,9 +311,9 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
       try {
         const r = await refreshMcpServers();
         if (r.errors.length) {
-          for (const e of r.errors) console.error(`✗ ${e.name}: ${e.error}`);
+          for (const e of r.errors) console.error(ui.refreshError(e.name, e.error));
         }
-        console.log(`MCP refresh: ${r.connected}/${r.total} connected`);
+        console.log(ui.refreshSummary(r.connected, r.total));
         return r.errors.length ? 1 : 0;
       } finally {
         disconnectAll();
@@ -319,17 +325,17 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         if (!name) throw new Error(`Missing MCP server name (mcp ${op} <name>)`);
         const r = await setMcpServerEnabled(name, op === 'enable');
         if (op === 'disable') {
-          console.log(`MCP server "${name}" disabled for this session (config unchanged)`);
+          console.log(ui.disabled(name));
         } else if (r.connected) {
-          console.log(`MCP server "${name}" enabled and connected (${r.toolCount} tools)`);
+          console.log(ui.enabled(name, r.toolCount));
         } else {
-          console.error(`MCP server "${name}" enabled, but connection failed: ${r.error || 'unknown error'}`);
+          console.error(ui.enableFailed(name, r.error || ui.unknownError));
           return 1;
         }
         return 0;
       } catch (err) {
         console.error(String((err as Error).message));
-        printUsage();
+        printUsage(lang);
         return 1;
       } finally {
         disconnectAll();
@@ -341,14 +347,14 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         if (!name) throw new Error('Missing MCP server name (mcp connect <name>)');
         const r = await connectMcpServer(name);
         if (r.connected) {
-          console.log(`MCP server "${name}" connected (${r.toolCount} tools)`);
+          console.log(ui.connected(name, r.toolCount));
           return 0;
         }
-        console.error(`MCP server "${name}" connect failed: ${r.error || 'unknown error'}`);
+        console.error(ui.connectFailed(name, r.error || ui.unknownError));
         return 1;
       } catch (err) {
         console.error(String((err as Error).message));
-        printUsage();
+        printUsage(lang);
         return 1;
       } finally {
         disconnectAll();
@@ -359,18 +365,18 @@ export async function runMcpCommand(argv: string[]): Promise<number> {
         const name = rest.find(t => !t.startsWith('--')) || rest[0];
         if (!name) throw new Error('Missing MCP server name (mcp disconnect <name>)');
         disconnectMcpServer(name);
-        console.log(`MCP server "${name}" disconnected (config unchanged)`);
+        console.log(ui.disconnected(name));
         return 0;
       } catch (err) {
         console.error(String((err as Error).message));
-        printUsage();
+        printUsage(lang);
         return 1;
       } finally {
         disconnectAll();
       }
     }
     default:
-      printUsage();
+      printUsage(lang);
       return 2;
   }
 }

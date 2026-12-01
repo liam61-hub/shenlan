@@ -214,10 +214,10 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
     });
 
     it('序号越界报错（提示可改填模型名）', () => {
-      expect(resolveModelChoice('3', ['a-model', 'b-model'])).toEqual({
+      expect(resolveModelChoice('3', ['a-model', 'b-model'], 'zh-CN')).toEqual({
         error: '序号超出范围（1-2），或直接输入模型名',
       });
-      expect(resolveModelChoice('0', ['a-model'])).toEqual({
+      expect(resolveModelChoice('0', ['a-model'], 'zh-CN')).toEqual({
         error: '序号超出范围（1-1），或直接输入模型名',
       });
     });
@@ -232,7 +232,7 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
     });
 
     it('空输入报错', () => {
-      expect(resolveModelChoice('   ', ['a-model'])).toEqual({ error: '模型名不能为空' });
+      expect(resolveModelChoice('   ', ['a-model'], 'zh-CN')).toEqual({ error: '模型名不能为空' });
     });
 
     it('超过 DISCOVERED_MODEL_LIST_LIMIT 的项不可按序号选中（须填模型名）', () => {
@@ -240,8 +240,15 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
       expect(resolveModelChoice(String(DISCOVERED_MODEL_LIST_LIMIT), many)).toEqual({
         model: `m-${DISCOVERED_MODEL_LIST_LIMIT}`,
       });
-      expect(resolveModelChoice(String(DISCOVERED_MODEL_LIST_LIMIT + 1), many)).toEqual({
+      expect(resolveModelChoice(String(DISCOVERED_MODEL_LIST_LIMIT + 1), many, 'zh-CN')).toEqual({
         error: `序号超出范围（1-${DISCOVERED_MODEL_LIST_LIMIT}），或直接输入模型名`,
+      });
+    });
+
+    it('defaults validation messages to English and accepts an explicit locale', () => {
+      expect(resolveModelChoice('  ', ['a-model'])).toEqual({ error: 'Model name cannot be empty' });
+      expect(resolveModelChoice('2', ['a-model'], 'en')).toEqual({
+        error: 'Number out of range (1-1); or enter a model name',
       });
     });
   });

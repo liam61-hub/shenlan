@@ -5,9 +5,9 @@
  * 当前仍使用私有 registry，许可策略也尚未拍板：运行完整性与敏感文件命名
  * 属于硬门禁；源码、测试、source map、许可和 registry 只报告为公开发布阻断项。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { maskSecret, scanForSecrets } from '../packages/core/dist/security-scan.js';
 
@@ -86,6 +86,16 @@ function packWorkspace(workspace, outputDir, cacheDir) {
     throw new Error(`${workspace} returned an unexpected npm pack JSON shape`);
   }
   return join(outputDir, parsed[0].filename);
+}
+
+function verifyPackedGitHead(tarball, workspace, gitHead) {
+  const result = spawnSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`Could not read the manifest from ${basename(tarball)}.`);
+  const manifest = JSON.parse(result.stdout);
+  if (manifest.name !== workspace || manifest.gitHead !== gitHead) {
+    throw new Error(`Unexpected package name or gitHead in ${basename(tarball)}.`);
+  }
+  console.log(`PASS ${workspace} gitHead: ${gitHead}`);
 }
 
 function verifyIsolatedInstall(tarballs, installDir, cacheDir) {
@@ -185,6 +195,12 @@ function scanPackedRuntimeFiles(packageDir, paths) {
   return hits;
 }
 
+const args = process.argv.slice(2);
+const saveTarballs = args[0] === '--save-tarballs' && args.length === 3 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args[2]);
+if (args.length > 0 && !saveTarballs) {
+  throw new Error('Use npm run release:pack -- <new-output-directory> to prepare release tarballs.');
+}
+
 const cacheDir = mkdtempSync(join(tmpdir(), 'shenlan-release-audit-'));
 const tarballDir = join(cacheDir, 'tarballs');
 const installDir = join(cacheDir, 'consumer');
@@ -196,6 +212,11 @@ try {
   mkdirSync(tarballDir);
   mkdirSync(installDir);
   const tarballs = packages.map((pkg) => packWorkspace(pkg.workspace, tarballDir, cacheDir));
+  if (saveTarballs) {
+    for (const [index, tarball] of tarballs.entries()) {
+      verifyPackedGitHead(tarball, packages[index].workspace, args[2]);
+    }
+  }
   verifyIsolatedInstall(tarballs, installDir, cacheDir);
   console.log('\nPASS packed workspaces install without workspace links; CLI and core entry points load');
 
@@ -251,6 +272,24 @@ try {
     ].filter(Boolean);
     blockers += publicBlockers.length;
     for (const blocker of publicBlockers) console.warn(`  BLOCKED(public): ${blocker}`);
+  }
+
+  if (saveTarballs && hardFailures === 0) {
+    const outputDir = args[1];
+    mkdirSync(outputDir);
+    const copied = [];
+    try {
+      for (const tarball of tarballs) {
+        const destination = join(outputDir, basename(tarball));
+        copyFileSync(tarball, destination, constants.COPYFILE_EXCL);
+        copied.push(destination);
+      }
+    } catch (error) {
+      for (const destination of copied) unlinkSync(destination);
+      rmdirSync(outputDir);
+      throw error;
+    }
+    console.log(`\nRelease tarballs saved to ${outputDir}`);
   }
 } finally {
   rmSync(cacheDir, { recursive: true, force: true });

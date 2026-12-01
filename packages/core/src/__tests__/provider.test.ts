@@ -24,6 +24,34 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('official model aliases', () => {
+  it.each([
+    ['https://api.deepseek.com', 'deepseek-v4-flash', 'deepseek-flash'],
+    ['https://api.deepseek.com/v1', 'deepseek-v4-flash-vision-exp', 'deepseek-flash'],
+    ['https://api.deepseek.com', 'deepseek-v4-pro', 'deepseek-v4-pro'],
+    ['https://api.deepseek.com.example.com', 'deepseek-v4-flash', 'deepseek-v4-flash'],
+    ['https://api.deepseek.com/custom', 'deepseek-v4-flash', 'deepseek-v4-flash'],
+  ])('sends the model for %s and %s in both request modes', async (baseUrl, model, expected) => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { stream: boolean };
+      return body.stream ? sseResponse(['data: [DONE]\n\n']) : Response.json({ choices: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const config = { ...cfg(model), baseUrl };
+    const onError = vi.fn();
+
+    await chat(config, []);
+    await chatStream(config, [], undefined, { onToken: () => {}, onComplete: () => {}, onError });
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: expected });
+    }
+    expect(config.model).toBe(model);
+  });
+});
+
 describe('maxTokensFieldFor — 模型家族参数名映射', () => {
   it('o 系列（o1/o3/o4）→ max_completion_tokens', () => {
     expect(maxTokensFieldFor('o1')).toBe('max_completion_tokens');

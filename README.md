@@ -227,22 +227,22 @@ shenlan/
 ## Supported models
 
 <!-- model-table:start -->
-| Model | Tier | Context |
+| 模型 | 定位 | 上下文 |
 |------|------|--------|
-| `deepseek-v4-flash` | Fast/economical | 1M tokens |
-| `deepseek-v4-pro` | Strong reasoning | 1M tokens |
-| `deepseek-v4-pro-0813` | Strong reasoning | 1M tokens |
-| `qwen-turbo` | Fast/economical | 1M tokens |
-| `qwen-plus` | Balanced | 128K tokens |
-| `qwen-max` | Strongest reasoning | 128K tokens |
-| `qwen3.7-flash` | Fast/economical | 1M tokens |
-| `qwen3.7-plus` | Balanced | 128K tokens |
-| `qwen3.7-max` | Strongest reasoning | 128K tokens |
-| `qwen3.8-max` | Strongest reasoning | 128K tokens |
-| `qwen3.8-2.4t-a95b` | Strongest reasoning | 128K tokens |
-| `qwen-vl-max` | Strongest (vision) | 131K tokens |
-| `gpt-5.4` | Strong reasoning (vision) | 400K tokens |
-| `gpt-5.4-mini` | Fast/economical | 400K tokens |
+| `deepseek-v4-flash` | 快速/经济 | 1M tokens |
+| `deepseek-v4-pro` | 强推理 | 1M tokens |
+| `deepseek-v4-pro-0813` | 强推理 | 1M tokens |
+| `qwen-turbo` | 快速/经济 | 1M tokens |
+| `qwen-plus` | 均衡 | 128K tokens |
+| `qwen-max` | 最强推理 | 128K tokens |
+| `qwen3.7-flash` | 快速/经济（视觉） | 1M tokens |
+| `qwen3.7-plus` | 均衡（视觉） | 128K tokens |
+| `qwen3.7-max` | 最强推理 | 128K tokens |
+| `qwen3.8-max` | 最强推理（视觉） | 128K tokens |
+| `qwen3.8-2.4t-a95b` | 最强推理 | 128K tokens |
+| `qwen-vl-max` | 最强（视觉） | 131K tokens |
+| `gpt-5.4` | 强推理（视觉） | 400K tokens |
+| `gpt-5.4-mini` | 快速/经济 | 400K tokens |
 <!-- model-table:end -->
 
 Routing defaults to cost-first: models are picked dynamically by effective price (manual > auto-synced > built-in) — the cheapest for routine tasks, and the strongest for coding, reasoning, and long contexts. `/model auto|cost-first|quality-first|<model name>` switches and persists the policy (restored on restart). The model table is generated from the code catalog (`MODEL_CATALOG`) via `npm run docs:models`.
@@ -430,7 +430,7 @@ npm run clean
 
 ## Version
 
-Current version: **v0.5.1** — version history per [CHANGELOG.md](./CHANGELOG.md)
+Current version: **v0.6.0** — version history per [CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 

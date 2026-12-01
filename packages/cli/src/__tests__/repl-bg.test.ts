@@ -121,7 +121,19 @@ describe('后台任务结果注入主循环', () => {
     // 只注入一次：队列已清空
     expect(consumePendingInjections()).toHaveLength(0);
     // 完成瞬态通知
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'notice', detail: '✓ bg: 研究定价 done' }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'notice', detail: '✓ Background task: 研究定价 (completed)' }));
+  });
+
+  it('localizes the background task notice from config.language', async () => {
+    let resolveTask!: (value: { goal: string; summary: string; success: boolean }) => void;
+    setBackgroundRunner(() => new Promise(resolve => { resolveTask = resolve; }));
+    startBackgroundTask('研究定价', '查 Tavily 定价', undefined, { maxBackground: 3 });
+    installChatScript(() => resolveTask({ goal: '研究定价', summary: '结论：按月计费', success: true }));
+
+    const { events, callbacks } = harness();
+    await runAgentLoop('', { ...baseConfig, language: 'zh-CN' }, [{ role: 'user', content: '开始' }], callbacks);
+
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'notice', detail: '✓ 后台任务：研究定价（已完成）' }));
   });
 });
 

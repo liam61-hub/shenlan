@@ -43,17 +43,9 @@ export function confirmationDetails(prompt: ConfirmPrompt, width: number, rows: 
   const prefix = prompt.kind === 'edit' || prompt.kind === 'create' ? '  ✎ '
     : prompt.kind === 'command' || prompt.kind === 'high-risk' ? '  $ ' : '  ';
   const indent = ' '.repeat(displayWidth(prefix));
-  const detailWidth = Math.max(1, panelContentWidth(width) - indent.length);
-  const resumePrefix = 'shenlan --resume ';
-  const lines = prompt.detail.flatMap((line, index) => {
-    const literal = terminalLiteral(line);
-    // Keep the resume ID intact whenever the terminal can fit it on its own row.
-    const parts = prompt.taskIsolation && literal.startsWith(resumePrefix) && literal.length > detailWidth
-      ? [resumePrefix.trimEnd(), literal.slice(resumePrefix.length)]
-      : [literal];
-    return parts.flatMap(part => wrapPlainLine(part, detailWidth))
-      .map((part, row) => (row === 0 && (index === 0 || prompt.kind !== 'high-risk') ? prefix : indent) + part);
-  });
+  const lines = prompt.detail.flatMap((line, index) =>
+    wrapPlainLine(terminalLiteral(line), Math.max(1, panelContentWidth(width) - indent.length))
+      .map((part, row) => (row === 0 && (index === 0 || prompt.kind !== 'high-risk') ? prefix : indent) + part));
   const reserve = prompt.feedbackMode ? 3 : prompt.options.length + 2;
   const detailRows = Math.max(0, rows - reserve);
   const maxOffset = Math.max(0, lines.length - detailRows);

@@ -13,6 +13,11 @@
 import type { ShenlanConfig } from './config.js';
 import { detectProvider, resolveApiKey } from './config.js';
 import { MODEL_CATALOG } from './model-catalog.js';
+import {
+  DEEPSEEK_FLASH_LEGACY_MODELS,
+  DEEPSEEK_FLASH_MODEL,
+  DEEPSEEK_FLASH_PRICE_EFFECTIVE_DATE,
+} from './model-aliases.js';
 import type { AutoPrice, PriceTable } from './pricing.js';
 import {
   getEffectivePrices,
@@ -164,6 +169,7 @@ async function fetchQwenPrices(opts: SyncPricesOptions): Promise<OfficialPriceTa
 
 function stripTags(html: string): string {
   return html
+    .replace(/<sup\b[^>]*>[\s\S]*?<\/sup>/gi, '')
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/&amp;/g, '&')
@@ -260,7 +266,7 @@ async function fetchDeepSeekPrices(opts: SyncPricesOptions): Promise<OfficialPri
 // ===== 同步主流程 =====
 
 /**
- * 比较当前生效价与新 auto 条目（仅比较价格字段）。
+ * Compare rates and the effective date with the current entry.
  * contextWindow 为展示用字段，不参与差异判定——只随价格变更一并写入，
  * 避免「仅上下文窗口不同」触发无意义的价格文件改写。
  */
@@ -271,6 +277,7 @@ function hasPriceDifference(current: PriceTable, entry: AutoPrice): boolean {
   if ((current.offPeakInputPrice ?? undefined) !== (entry.offPeakInputPrice ?? undefined)) return true;
   if ((current.offPeakOutputPrice ?? undefined) !== (entry.offPeakOutputPrice ?? undefined)) return true;
   if ((current.offPeakCacheReadPrice ?? undefined) !== (entry.offPeakCacheReadPrice ?? undefined)) return true;
+  if (current.effectiveDate !== entry.effectiveDate) return true;
   return false;
 }
 
@@ -331,6 +338,13 @@ export async function syncPrices(
       const hasValidPrice = (e: OfficialModelPrices): boolean =>
         typeof e.inputPrice === 'number' && Number.isFinite(e.inputPrice) && e.inputPrice >= 0 &&
         typeof e.outputPrice === 'number' && Number.isFinite(e.outputPrice) && e.outputPrice >= 0;
+
+      const officialFlash = official[DEEPSEEK_FLASH_MODEL];
+      if (provider === 'deepseek' && officialFlash && hasValidPrice(officialFlash)) {
+        const flash = { effectiveDate: DEEPSEEK_FLASH_PRICE_EFFECTIVE_DATE, ...officialFlash };
+        official[DEEPSEEK_FLASH_MODEL] = flash;
+        for (const alias of DEEPSEEK_FLASH_LEGACY_MODELS) official[alias] = flash;
+      }
 
       // (a) 以官方返回为准：新模型新增（added）、已有模型差异更新（updated）
       for (const [modelId, officialEntry] of Object.entries(official)) {

@@ -13,10 +13,12 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { Lang } from '@shenlan/core';
+import { CLI_UI, langOf } from './i18n.js';
 
 export const UPDATE_PACKAGE = '@shenlan/cli';
 export const UPDATE_COMMAND = 'npm install -g @shenlan/cli@latest';
-export const DEFAULT_UPDATE_REGISTRY = 'https://packages.aliyun.com/5edd9f55d1d1abe63b55f384/npm/repo-mxhfx/';
+export const DEFAULT_UPDATE_REGISTRY = 'https://registry.npmjs.org/';
 export const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const UPDATE_TIMEOUT_MS = 3_000;
 
@@ -139,14 +141,15 @@ export async function checkForUpdate(
 }
 
 /** 启动提示与 `/update` 共用，不执行自更新。 */
-export function formatUpdateResult(result: UpdateCheckResult): string {
+export function formatUpdateResult(result: UpdateCheckResult, language: Lang = 'en'): string {
+  const ui = CLI_UI[langOf(language)];
   if (result.status === 'error') {
-    return `Update check failed: ${result.error}`;
+    return ui.updateFailed(result.error);
   }
   if (result.status === 'update') {
-    return `✨ Update available: ${result.currentVersion} → ${result.latestVersion}\nRun: ${result.command}`;
+    return ui.updateAvailable(result.currentVersion, result.latestVersion, result.command);
   }
-  return `shenlan v${result.currentVersion} is up to date.`;
+  return ui.upToDate(result.currentVersion);
 }
 
 interface Semver {

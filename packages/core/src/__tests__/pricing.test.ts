@@ -35,17 +35,15 @@ function writePrices(data: unknown): void {
   writeFileSync(join(dir, 'prices.json'), JSON.stringify(data), 'utf-8');
 }
 
-describe('getPrice — 内置表（2026-08 官方当前值）', () => {
-  it('deepseek-v4-flash 高峰口径', () => {
-    const p = getPrice('deepseek-v4-flash');
+describe('getPrice — built-in prices', () => {
+  it.each(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])('reports current Flash prices for %s', model => {
+    const p = getPrice(model);
     expect(p).toBeDefined();
-    expect(p!.inputPrice).toBe(3.0);
-    expect(p!.outputPrice).toBe(9.0);
-    expect(p!.cacheReadPrice).toBe(0.10);
-    expect(p!.offPeakInputPrice).toBe(1.5);
-    expect(p!.offPeakOutputPrice).toBe(4.5);
-    expect(p!.offPeakCacheReadPrice).toBe(0.05);
-    expect(p!.source).toBe('builtin');
+    expect(p).toMatchObject({
+      model, inputPrice: 2, outputPrice: 8, cacheReadPrice: 0.04,
+      offPeakInputPrice: 1, offPeakOutputPrice: 4, offPeakCacheReadPrice: 0.02,
+      effectiveDate: '2026-09-10', source: 'builtin',
+    });
   });
 
   it('deepseek-v4-pro 高峰口径', () => {
@@ -83,8 +81,8 @@ describe('getPrice — 内置表（2026-08 官方当前值）', () => {
 });
 
 describe('estimateCost — 内置表折算', () => {
-  it('flash 1M input + 1M output = 12.0', () => {
-    expect(estimateCost('deepseek-v4-flash', 1_000_000, 1_000_000)).toBeCloseTo(12.0, 5);
+  it('estimates ¥10 for one million input and output Flash tokens each', () => {
+    expect(estimateCost('deepseek-v4-flash', 1_000_000, 1_000_000)).toBeCloseTo(10, 5);
   });
 
   it('qwen-plus 折算', () => {
@@ -113,7 +111,7 @@ describe('三级合并：manual > auto > 内置', () => {
     expect(p.outputPrice).toBe(6);
     expect(p.cacheReadPrice).toBe(0.2);
     expect(p.source).toBe('manual');
-    expect(p.offPeakInputPrice).toBe(1.5); // 空闲价回落 auto/内置
+    expect(p.offPeakInputPrice).toBe(1); // Off-peak fields fall back to the built-in price.
   });
 
   it('auto 覆盖内置（部分模型）', () => {
@@ -193,15 +191,15 @@ describe('loadUserPrices — 校验与错误报告', () => {
     writeFileSync(join(dir, 'prices.json'), '{broken', 'utf-8');
     const loaded = loadUserPrices();
     expect(loaded.parseError).toContain('无法解析价格文件');
-    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(3.0);
+    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(2);
     expect(getPrice('deepseek-v4-flash')!.source).toBe('builtin');
   });
 
   it('resetPrices 后重新读盘', () => {
-    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(3.0);
+    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(2);
     writePrices({ manual: { 'deepseek-v4-flash': { inputPrice: 7 } } });
     // 未 reset 前仍用旧缓存
-    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(3.0);
+    expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(2);
     resetPrices();
     expect(getPrice('deepseek-v4-flash')!.inputPrice).toBe(7);
   });
@@ -320,7 +318,7 @@ describe('estimateCostDetailed — 区分「真 0」与「不知道」', () => {
     expect(est.source).toBe('price');
     expect(est.cny).not.toBeNull();
     expect(est.cny!).toBeCloseTo(estimateCost('deepseek-v4-flash', 1_000_000, 1_000_000)!, 10);
-    expect(est.cny).toBeCloseTo(12.0, 5);
+    expect(est.cny).toBeCloseTo(10, 5);
     expect(est.basedOn).toBeUndefined();
   });
 

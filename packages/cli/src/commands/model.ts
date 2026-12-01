@@ -3,12 +3,14 @@
  */
 import chalk from 'chalk';
 import type { RoutingConfig, ShenlanConfig } from '@shenlan/core';
+import type { Lang } from '@shenlan/core';
 import { updateConfig, debugLog, hasProviderKey, getPrice, resolveModelProvider } from '@shenlan/core';
 import type { ModelOption } from '../context.js';
 import {
   enableAuto, setPolicy, getPolicy, getLockedModel, getEffectiveModel,
   routingInfo, resetSessionSticky, lockModel, getCatalog, getModelContextWindow,
 } from '../router.js';
+import { langOf, MODEL_UI } from '../i18n.js';
 
 /** 默认模型（自动路由时的基准模型，未手动锁定时生效） */
 export const DEFAULT_MODEL = 'deepseek-v4-flash';
@@ -28,24 +30,24 @@ export function getModel(): string {
  * 官方 deepseek API（api.deepseek.com，独立 key）一组；百炼 DashScope
  * （dashscope 端点 + 百炼 key）一组，qwen 全系与百炼托管的 deepseek 快照同组。
  */
-const PROVIDER_GROUP_LABELS: Record<string, string> = {
-  auto: '自动路由',
-  deepseek: 'DeepSeek（官方 API）',
-  bailian: '百炼 DashScope',
-  qwen: '百炼 DashScope',
-  openai: 'OpenAI（官方 API）',
-};
-
-function groupFor(provider: string): string {
-  return PROVIDER_GROUP_LABELS[provider] ?? (provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : '其他');
+function groupFor(provider: string, language: Lang): string {
+  const ui = MODEL_UI[language];
+  switch (provider) {
+    case 'auto': return ui.automaticRouting;
+    case 'deepseek': return ui.deepseekOfficial;
+    case 'bailian': case 'qwen': return ui.bailian;
+    case 'openai': return ui.openaiOfficial;
+    default: return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : ui.other;
+  }
 }
 
 /** 定位标签：从目录能力字段推导（不做营销文案） */
-function modelTag(thinking: boolean, tier: number): string {
-  if (tier >= 4) return thinking ? '推理最强' : '最强';
-  if (tier === 3) return '推理';
-  if (tier === 2) return '均衡';
-  return '快速';
+function modelTag(thinking: boolean, tier: number, language: Lang): string {
+  const tags = MODEL_UI[language].tags;
+  if (tier >= 4) return thinking ? tags.strongestReasoning : tags.strongest;
+  if (tier === 3) return tags.reasoning;
+  if (tier === 2) return tags.balanced;
+  return tags.fast;
 }
 
 /** 价格段：'¥x/¥y per Mtok'，查不到价格数据时返回 ''（面板省略该段） */
@@ -61,7 +63,9 @@ function priceTextFor(model: string): string {
  * 置顶 Default（自动路由）项，随后按目录顺序列出全部模型；
  * 手动锁定态下 ✔ 只在锁定模型行，自动路由态下 ✔ 在 Default 行。
  */
-export function buildModelOptions(config: ShenlanConfig): ModelOption[] {
+export function buildModelOptions(config: ShenlanConfig, language: Lang = langOf(config.language)): ModelOption[] {
+  const lang = langOf(language);
+  const ui = MODEL_UI[lang];
   const manual = getPolicy() === 'manual';
   const locked = getLockedModel();
   const currentModel = manual ? (locked || getEffectiveModel()) : getEffectiveModel();
@@ -71,11 +75,11 @@ export function buildModelOptions(config: ShenlanConfig): ModelOption[] {
       kind: 'auto',
       model: 'Default',
       provider: 'auto',
-      group: '自动路由',
+      group: ui.automaticRouting,
       contextWindow: 0,
       available: true,
       current: !manual,
-      tag: `自动路由 · cost-first · 基线 ${getModel()}`,
+      tag: ui.tags.auto('cost-first', getModel()),
       priceText: '',
     },
   ];
@@ -85,11 +89,11 @@ export function buildModelOptions(config: ShenlanConfig): ModelOption[] {
       kind: 'model',
       model: c.model,
       provider: c.provider,
-      group: groupFor(c.provider),
+      group: groupFor(c.provider, lang),
       contextWindow: c.contextWindow,
       available: hasProviderKey(config, c.provider),
       current: manual && c.model === currentModel,
-      tag: modelTag(c.thinking, c.tier),
+      tag: modelTag(c.thinking, c.tier, lang),
       priceText: priceTextFor(c.model),
     });
   }
@@ -102,11 +106,11 @@ export function buildModelOptions(config: ShenlanConfig): ModelOption[] {
         kind: 'model',
         model,
         provider,
-        group: groupFor(provider),
+        group: groupFor(provider, lang),
         contextWindow: 0,
         available: hasProviderKey(config, provider),
         current: manual && model === currentModel,
-        tag: '动态发现 · 手动使用',
+        tag: ui.tags.discovered,
         priceText: '',
       });
     }
@@ -119,11 +123,11 @@ export function buildModelOptions(config: ShenlanConfig): ModelOption[] {
       kind: 'model',
       model: locked,
       provider,
-      group: groupFor(provider),
+      group: groupFor(provider, lang),
       contextWindow: getModelContextWindow(locked),
       available: true,
       current: true,
-      tag: '自定义模型',
+      tag: ui.tags.custom,
       priceText: priceTextFor(locked),
     });
   }
@@ -150,13 +154,14 @@ function persistRouting(routing: RoutingConfig): void {
   }
 }
 
-export function modelCommand(args: string): string {
+export function modelCommand(args: string, language: Lang = 'en'): string {
+  const ui = MODEL_UI[langOf(language)].command;
   if (!args.trim()) {
     const locked = getLockedModel();
     const info = locked
-      ? chalk.white(locked) + chalk.dim(' (locked)')
-      : chalk.white(getEffectiveModel()) + chalk.dim(` (auto · ${routingInfo()})`);
-    return chalk.dim('model: ') + info;
+      ? chalk.white(locked) + chalk.dim(` (${ui.locked})`)
+      : chalk.white(getEffectiveModel()) + chalk.dim(ui.automatic(routingInfo()));
+    return chalk.dim(ui.model) + info;
   }
 
   const val = args.trim();
@@ -165,22 +170,22 @@ export function modelCommand(args: string): string {
       enableAuto();
       resetSessionSticky();
       persistRouting({ policy: 'cost-first', lockedModel: null });
-      return chalk.dim('Routing: ') + chalk.green('auto (cost-first)');
+      return chalk.dim(ui.routing) + chalk.green(ui.autoCostFirst);
     case 'cost-first':
       setPolicy('cost-first');
       resetSessionSticky();
       persistRouting({ policy: 'cost-first', lockedModel: null });
-      return chalk.dim('Policy: ') + chalk.green('cost-first');
+      return chalk.dim(ui.policy) + chalk.green(ui.costFirst);
     case 'quality-first':
       setPolicy('quality-first');
       resetSessionSticky();
       persistRouting({ policy: 'quality-first', lockedModel: null });
-      return chalk.dim('Policy: ') + chalk.green('quality-first');
+      return chalk.dim(ui.policy) + chalk.green(ui.qualityFirst);
     default:
       // 手动锁定指定模型（policy → manual，后续路由固定用它）
       lockModel(val);
       resetSessionSticky();
       persistRouting({ policy: 'manual', lockedModel: val });
-      return chalk.dim('switched to: ') + chalk.white(currentModel) + chalk.dim(' (locked)');
+      return chalk.dim(ui.switched) + chalk.white(currentModel) + chalk.dim(` (${ui.locked})`);
   }
 }

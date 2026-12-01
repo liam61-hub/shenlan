@@ -14,6 +14,7 @@ import type { TurnOutcome } from './repl.js';
 
 // ===== History item (frozen into <Static>, 写入终端原生回滚区) =====
 export type HistoryRole = 'user' | 'assistant' | 'assistant-line' | 'assistant-block' | 'tool' | 'tool-step' | 'system';
+export type SystemMessageKind = 'info' | 'success' | 'warning' | 'error';
 
 export interface ToolStepHistory {
   id: string;
@@ -28,6 +29,8 @@ export interface HistoryItem {
   key: string;
   role: HistoryRole;
   content: string;
+  /** Local system-message presentation metadata; never copied to provider messages. */
+  systemKind?: SystemMessageKind;
   /** 消息创建时间戳（毫秒），用于轮次分隔线 */
   ts?: number;
   /** 工具结果行：是否为错误（红色渲染，行首 ✖） */
@@ -346,7 +349,7 @@ type TurnEvent =
   | { type: 'TASK_ISOLATION_PROMPT'; prompt: ConfirmPrompt }
   | { type: 'TASK_ISOLATION_DISMISS'; notice?: string }
   | { type: 'TASK_ISOLATION_SWITCH'; sessionId: string; notice: string }
-  | { type: 'ADD_SYSTEM_MSG'; content: string }
+  | { type: 'ADD_SYSTEM_MSG'; content: string; systemKind?: SystemMessageKind }
   | { type: 'THINKING_START' }
   | { type: 'TOKEN'; token: string }
   | { type: 'TOOL_START'; id: string; name: string; detail: string; grouped?: boolean }

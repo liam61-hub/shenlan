@@ -46,6 +46,33 @@ function baseState(overrides: Partial<AppState> = {}): AppState {
   };
 }
 
+describe('ADD_SYSTEM_MSG presentation kind', () => {
+  it('stores an explicit kind on the UI history item without adding provider messages', () => {
+    const next = reducer(baseState(), {
+      type: 'ADD_SYSTEM_MSG',
+      content: 'Permission was not found',
+      systemKind: 'warning',
+    });
+
+    expect(next.history).toHaveLength(1);
+    expect(next.history[0]).toMatchObject({
+      role: 'system',
+      content: 'Permission was not found',
+      systemKind: 'warning',
+    });
+    expect(next.messages).toEqual([]);
+  });
+
+  it('defaults untyped local messages to info', () => {
+    const next = reducer(baseState(), {
+      type: 'ADD_SYSTEM_MSG',
+      content: 'Session report',
+    });
+
+    expect(next.history[0]?.systemKind).toBe('info');
+  });
+});
+
 describe('reducer 后台任务 UI 状态（BG_TASK_START / BG_TASK_DONE）', () => {
   it('BG_TASK_START 追加运行中后台任务', () => {
     const s = reducer(baseState(), { type: 'BG_TASK_START', id: 'bg-1', goal: '研究定价' });

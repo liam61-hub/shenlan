@@ -6,9 +6,10 @@
  * Custom OpenAI-compatible 行走三步录入（baseUrl → key → 模型名，派生 provider）。
  * 底部显示当前作用域，g/p 切换全局/项目级（默认全局）。
  */
-import type { ShenlanConfig } from '@shenlan/core';
+import type { Lang, ShenlanConfig } from '@shenlan/core';
 import { updateConfig, readRawConfig, writeConfigFile, globalConfigPath, projectConfigPath, detectProvider, normalizeBaseUrl, envVarForProvider, providerEnvVars, type ConfigScope } from '@shenlan/core';
 import { PROVIDERS, providerById, DISCOVERED_MODEL_LIST_LIMIT, type ProviderDef } from './providers.js';
+import { KEYS_UI, langOf } from './i18n.js';
 
 export interface KeyProviderEntry {
   id: string;
@@ -229,14 +230,15 @@ export type ModelChoice = { model: string } | { error: string };
  *  - 有发现清单且输入为纯数字 → 按序号（1-based，仅前 DISCOVERED_MODEL_LIST_LIMIT 项可选），越界报错；
  *  - 其余输入（含无清单时的纯数字）→ 一律当模型名，支持清单未覆盖/接口未返回的模型。
  */
-export function resolveModelChoice(input: string, discovered: string[] = []): ModelChoice {
+export function resolveModelChoice(input: string, discovered: string[] = [], language: Lang = 'en'): ModelChoice {
+  const ui = KEYS_UI[langOf(language)];
   const raw = input.trim();
-  if (!raw) return { error: '模型名不能为空' };
+  if (!raw) return { error: ui.modelNameEmpty };
   const shown = discovered.slice(0, DISCOVERED_MODEL_LIST_LIMIT);
   if (shown.length > 0 && /^\d+$/.test(raw)) {
     const n = Number(raw);
     if (n < 1 || n > shown.length) {
-      return { error: `序号超出范围（1-${shown.length}），或直接输入模型名` };
+      return { error: ui.modelChoiceOutOfRange(shown.length) };
     }
     return { model: shown[n - 1]! };
   }

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""斜杠联想分页 + /model /permissions /memory 展示优化回归。
+"""斜杠联想分页 + /model /permissions /memory /status 展示回归。
 
 场景（对齐计划 Test Plan）：
-  1. PTY 输入 `/` → 全部命令联想；连续发送 ↓（\\x1b[B）把选中项推到后段，
-     断言后段命令（/quit）出现在帧中且指示器显示「↑ 还有 18 个」
+  1. Open slash suggestions, then wrap from the first command to the last.
+     断言后段命令（/quit）出现在帧中且指示器显示剩余命令数
      （修复前固定 slice(0,8)：/quit 永不渲染、高亮消失）
   2. Esc 关闭联想后执行 /model → 断言 `model: deepseek-v4-flash (auto · cost-first)`
   3. /permissions → 断言 Mode / Config allow / Config deny 三行带标签输出
   4. /memory（空目录）→ 断言 No memories + 全局/项目记忆目录两行提示
-  5. /quit 正常退出；全程无整屏清空序列（帧高 ≤ rows-1）
+  5. /help 列出 /status；/status 显示会话与 mock token 用量且不发新模型请求
+  6. /quit 正常退出；全程无整屏清空序列（帧高 ≤ rows-1）
 
 输出：
   typescript-slash    原始 PTY 字节（无 \\x1b[2J\\x1b[3J\\x1b[H 整屏清空断言）
@@ -25,7 +26,6 @@ import socketserver
 import threading
 import time
 from terminal_text import plain_terminal_text
-import re
 
 from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit as child_exit
 
@@ -36,6 +36,7 @@ HOME = SCRATCH + "/home-slash"
 CAPTURE = SCRATCH + "/typescript-slash"
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
+model_requests = 0
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
@@ -44,6 +45,7 @@ prepare_fixture(HOME, WORK)
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
+        global model_requests
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
         record_request(pathlib.Path(SCRATCH) / "slash-requests.jsonl", body)
@@ -55,10 +57,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
             return
+        model_requests += 1
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        delta = {"choices": [{"delta": {"content": "ok"}}]}
+        delta = {"choices": [{"delta": {"content": f"mock-status-response-{model_requests}"}}]}
         self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
         done = {
             "choices": [{"delta": {}, "finish_reason": "stop"}],
@@ -184,7 +187,54 @@ check("memory empty result", wait_until("No memories"))
 check("memory global dir hint", wait_until("全局: ~/.shenlan/memory/"))
 check("memory project dir hint", wait_until("项目: .shenlan/memory/"))
 
-# 5) 退出
+# 5) /help exposes /status and /status reports the session without another model request
+help_start = len(out)
+send("/help")
+drain(1.0)
+help_text = plain_terminal_text(out[help_start:])
+check("help lists status", "/status" in help_text)
+
+send("hello")
+check("mock assistant response", wait_until("mock-status-response-1"))
+requests_before_status = model_requests
+status_start = len(out)
+send("/status")
+drain(1.5)
+status_output = plain_terminal_text(out[status_start:])
+check("status report has one info marker", status_output.count("ℹ") == 1)
+status_text = " ".join(plain_terminal_text(out).split())
+check("status model", "Model: deepseek-v4-flash" in status_text)
+check("status provider", "Provider: DeepSeek" in status_text)
+check("status permission mode", "Permission mode: default" in status_text)
+check("status context estimate", "Context: ~" in status_text)
+check(
+    "status reports mock usage",
+    "Session token usage (current process): 15 total (10 input, 5 output) · 1 API call" in status_text,
+)
+check("status does not call model", model_requests == requests_before_status)
+if model_requests > requests_before_status:
+    wait_until("mock-status-response-2")
+    drain(0.5)
+
+warning_start = len(out)
+send("/memory rm shenlan-e2e-missing")
+drain(0.8)
+warning_output = plain_terminal_text(out[warning_start:])
+check(
+    "missing memory uses one warning marker",
+    "Memory not found" in warning_output and warning_output.count("⚠") == 1,
+)
+
+success_start = len(out)
+send("/memory on")
+drain(0.8)
+success_output = plain_terminal_text(out[success_start:])
+check(
+    "memory setting uses one success marker",
+    "Auto memory: ON" in success_output and success_output.count("✓") == 1,
+)
+
+# 6) 退出
 send("/quit")
 code = child_exit(pid, drain)
 check("clean exit", code == 0, "code=%s" % code)

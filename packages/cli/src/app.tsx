@@ -8,6 +8,7 @@ import type {
   AppState, AppAction, AppContextType,
   HistoryItem,
   SlashSuggestions,
+  SystemMessageKind,
 } from './context.js';
 import { mcpMenuFor } from './context.js';
 import { SLASH_COMMANDS } from './slash-commands.js';
@@ -302,7 +303,7 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
       dispatch({
         type: 'TASK_ISOLATION_SWITCH',
         sessionId: freshSession.id,
-        notice: `Previous task saved. Resume with:\nshenlan --resume ${previousSession.id}`,
+        notice: `Previous task saved. Resume with: shenlan --resume ${previousSession.id}`,
       });
       dispatch({ type: 'SUBMIT_INPUT', input: pending.input });
       pending.onSubmitted?.();
@@ -366,8 +367,7 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
             title: zh ? '检测到新任务可能与当前会话无关' : 'This may be a new, unrelated task',
             detail: [
               zh ? '保留当前上下文是默认选项。' : 'Keeping the current context is the default.',
-              zh ? '恢复当前任务：' : 'Resume the current task with:',
-              `shenlan --resume ${previousId}`,
+              `${zh ? '恢复当前任务：' : 'Resume the current task with:'} shenlan --resume ${previousId}`,
             ],
             toolName: 'task-isolation',
             description: 'Choose whether to keep this session context or start a fresh one.',
@@ -589,7 +589,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'ADD_SYSTEM_MSG':
-      return addSystemMessage(state, action.content);
+      return addSystemMessage(state, action.content, action.systemKind);
 
     case 'THINKING_START': {
       // 新一轮 LLM 请求开始：遗留的未完成 tail/块冻结为静态行，
@@ -1474,13 +1474,18 @@ function startTurn(state: AppState, input: string): AppState {
   };
 }
 
-function addSystemMessage(state: AppState, content: string): AppState {
+function addSystemMessage(
+  state: AppState,
+  content: string,
+  systemKind: SystemMessageKind = 'info',
+): AppState {
   return {
     ...state,
     history: [...state.history, {
       key: `system-${Date.now()}-${++systemMessageSequence}`,
       role: 'system',
       content,
+      systemKind,
       ts: Date.now(),
     }],
   };

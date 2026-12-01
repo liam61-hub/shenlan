@@ -193,7 +193,7 @@ describe('runAgentLoop — 循环检测', () => {
     await runAgentLoop('', baseConfig, messages, callbacks);
 
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices.some(n => n.includes('无进展'))).toBe(true);
+    expect(notices.some(n => n.includes('made no progress'))).toBe(true);
     const corrections = messages.filter(
       m => m.role === 'user' && messageTextOf(m).includes('检测到重复调用'),
     );
@@ -312,7 +312,7 @@ describe('runAgentLoop — 上下文压缩', () => {
     await runAgentLoop('', config, messages, callbacks);
 
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices.some(n => n.includes('上下文已压缩'))).toBe(true);
+    expect(notices.some(n => n.includes('Context compacted'))).toBe(true);
     const summaries = messages.filter(
       m => m.role === 'user' && messageTextOf(m).includes('=== shenlan 上下文交接摘要 (_summary) ==='),
     );
@@ -347,7 +347,7 @@ describe('runAgentLoop — 上下文压缩', () => {
     await runAgentLoop('', config, messages, callbacks);
 
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices.some(n => n.includes('反复压缩循环，建议新开会话或 /clear'))).toBe(true);
+    expect(notices.some(n => n.includes('Repeated context compaction detected'))).toBe(true);
     expect(events.some(e => e.kind === 'complete')).toBe(true);
     expect(events.filter(e => e.kind === 'error')).toEqual([]);
   });
@@ -516,7 +516,7 @@ describe('runAgentLoop — /goal 长任务模式', () => {
     // 两次纯文本续跑 + goal_complete + 最终总结，超过遗留步数配置后正常完成
     expect(vi.mocked(chatStream)).toHaveBeenCalledTimes(4);
     expect(events.some(e => e.kind === 'complete')).toBe(true);
-    expect(events.some(e => e.kind === 'notice' && (e.detail || '').includes('目标已完成'))).toBe(true);
+    expect(events.some(e => e.kind === 'notice' && (e.detail || '').includes('Goal completed'))).toBe(true);
     // 续跑消息已注入
     const continueMsg = messages.find(m => m.role === 'user' && messageTextOf(m).includes('继续执行当前目标'));
     expect(continueMsg).toBeDefined();
@@ -537,7 +537,7 @@ describe('runAgentLoop — /goal 长任务模式', () => {
     const { events, callbacks } = harness();
     await runAgentLoop('', { ...baseConfig, agent: { maxSteps: 80 } }, messages, callbacks, undefined, goalParam);
 
-    expect(events.some(e => e.kind === 'notice' && (e.detail || '').includes('目标已完成'))).toBe(true);
+    expect(events.some(e => e.kind === 'notice' && (e.detail || '').includes('Goal completed'))).toBe(true);
     expect(events.some(e => e.kind === 'complete')).toBe(true);
     // 工具调用轮 + 总结轮
     expect(vi.mocked(chatStream)).toHaveBeenCalledTimes(2);
@@ -554,7 +554,7 @@ describe('runAgentLoop — /goal 长任务模式', () => {
     await runAgentLoop('', { ...baseConfig, agent: { maxSteps: 80 } }, messages, callbacks, undefined, goalParam);
 
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices.some(n => n.includes('连续 3 轮无进展'))).toBe(true);
+    expect(notices.some(n => n.includes('no progress for 3 rounds'))).toBe(true);
     expect(events.some(e => e.kind === 'complete')).toBe(true);
   });
 
@@ -680,8 +680,8 @@ describe('runAgentLoop — 空回复兜底', () => {
     expect(retryCfg.maxTokens).toBe(32768);
 
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices.some(n => n.includes('被 max_tokens=16384 截断'))).toBe(true);
-    expect(notices.some(n => n.includes('已达模型上限（32768）'))).toBe(true);
+    expect(notices.some(n => n.includes('Output was truncated at max_tokens=16384'))).toBe(true);
+    expect(notices.some(n => n.includes('model limit (32768) was reached'))).toBe(true);
     expect(events.some(e => e.kind === 'complete')).toBe(true);
   });
 
@@ -699,7 +699,7 @@ describe('runAgentLoop — 空回复兜底', () => {
     const retryCfg = vi.mocked(chatStream).mock.calls[1][0] as { maxTokens: number };
     expect(retryCfg.maxTokens).toBe(16384);
     const notices = events.filter(e => e.kind === 'notice').map(e => e.detail || '');
-    expect(notices).toContain('模型返回了空回复，本次运行未产生输出');
+    expect(notices).toContain('  The model returned an empty response. This run produced no output.');
     expect(events.some(e => e.kind === 'complete')).toBe(true);
   });
 

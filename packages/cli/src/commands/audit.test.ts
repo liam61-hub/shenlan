@@ -43,4 +43,9 @@ describe('audit 命令共享逻辑', () => {
     expect(report).toContain('write');
     expect(report).toContain('confirm');
   });
+
+  it('localizes the heading and empty state while preserving audit codes', () => {
+    expect(auditReport(cwd, 'en')).toContain('No audit events');
+    expect(auditReport(cwd, 'zh-CN')).toContain('暂无审计事件');
+  });
 });

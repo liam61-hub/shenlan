@@ -39,9 +39,9 @@ shenlan config set providerKeys.deepseek sk-xx --global
 shenlan config set providerBaseUrls.claude https://api.anthropic.com
 shenlan config get model.model
 ```
-TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选择、**←/→ 切换布尔/枚举值**（如 `costGuardrails.enabled`、`permissions.mode`）、**Enter 行内编辑**文本/数字/Key（预填当前值）、`d` 恢复默认、`g`/`p` 切全局/项目作用域、Esc 关闭；修改即时写入并**对当前会话立即生效**（无需重启）。
+TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选择、**←/→ 切换布尔/枚举值**（如 `balanceCheck.enabled`、`permissions.mode`）、**Enter 行内编辑**文本/数字/Key（预填当前值）、`d` 恢复默认、`g`/`p` 切全局/项目作用域、Esc 关闭；修改即时写入并**对当前会话立即生效**（无需重启）。
 
-界面语言经 `language` 键设置（`en` / `zh-CN`，**默认英文**）：`shenlan config set language zh-CN --global`，或在面板中选中 `language` 行用 ←/→ 切换；配置注释与 `/config` 面板文案随语言即时切换。
+界面语言经 `language` 键设置（`en` / `zh-CN`，**默认英文**）：`shenlan config set language zh-CN --global`，或在面板中选中 `language` 行用 ←/→ 切换。它控制 CLI 固定界面文案，包括启动向导、帮助与 slash 命令提示、模型/密钥/安全面板、确认与权限提示、状态/上下文/价格/审计报告，以及 `mcp`、`skills` 等独立命令；交互会话中修改后立即生效。用户输入、模型与工具输出、模型 ID、JSON 结果及原始系统/服务错误保留原样。
 
 ### 1.3 自动路由（默认 cost-first，开箱即用）
 
@@ -51,12 +51,12 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 |------|----------|
 | 普通闲聊 | 可用集中**最便宜**（如 qwen-turbo 0.9 < gpt-5.4-mini） |
 | 编码 / 推理 / 长上下文 | 同档**最强**（如 qwen3.7-max / gpt-5.4） |
-| 发 `@图片.png` | 通过 `image_url` 把图片发给已确认的视觉模型；找不到合适模型时停止该任务 |
+| 发 `@图片.png` | Sends an `image_url` to a confirmed vision model, or stops the task if none is configured. |
 | `quality-first` 策略 | 一律最强 |
 
 要点：
 - **会话粘性**：本会话首轮路由结果在后续轮次沿用；中途发图会**单向升级**为视觉模型（文本轮不回退）
-- **图片理解**：百炼候选模型需同时有明确的视觉理解能力和图片输入模态；其他厂商根据内置模型目录确认图片输入能力。图片任务可自动切换到合适的视觉模型，纯文本会话仍使用手动锁定的模型。
+- **Image understanding**. Bailian candidates must have documented visual understanding and image input support. Other providers use the model catalog's image input capabilities. If the selected model cannot handle images, Shenlan chooses a confirmed candidate for the image turn. A manual model lock still applies to text-only context.
 - **价格驱动**：按生效价格（手动 > 自动同步 > 内置）择优；`/prices check` 联网同步官方价后立即影响下次路由
 - **目录外模型**（自定义录入的）：直接采用为默认模型，不参与自动路由；内置目录见 README 模型表（`npm run docs:models` 从代码自动生成）
 - **故障转移**（可选）：`/config set providerFailover.enabled true` —— 当前模型 5xx/402/429/网络/超时错误时自动切同档模型重试一次
@@ -80,12 +80,14 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 
 | 模式 | 标签 | 行为 |
 |------|------|------|
-| `default` | NORMAL | 写文件/执行外部命令需确认 |
-| `plan` | PLAN | 只读规划态：write/edit/shell 拒绝（只放行 read/search 与 `planMode.readonlyCommands` 白名单命令） |
-| `acceptEdits` | ACCEPT EDITS | 文件编辑自动接受，shell 仍确认 |
-| `bypassPermissions` | BYPASS | 全部放行（危险操作仍受安全网拦截） |
+| `default` | NORMAL | Writes and other Shell commands require confirmation. Session and project approvals can be reused. |
+| `acceptEdits` | ACCEPT EDITS | File edits are accepted automatically. Other Shell commands follow the same approval rules as Normal. |
+| `plan` | PLAN | 仅执行只读查询，其他 Shell 命令会收到替代建议，退出由用户选择 |
+| `bypassPermissions` | BYPASS | 免确认执行，显式拒绝和高危检查仍生效 |
 
-`/permissions` 查看当前模式与配置的 allow/deny 列表；权限配置可改 `permissions.allow` / `permissions.deny`（工具名：read/write/edit/shell/search/glob 等）。
+All four interactive modes automatically run validated queries such as `pwd`, `ls`, `rg --files`, `git status --short --branch`, `git diff --stat`, `git log -1 --oneline`, and `git remote -v`. Verbose remote listings redact URL credentials and query strings. Join supported queries with `&&` to run them in order and stop on the first failure. Every segment must pass workspace, path, and argument validation. Calls with pipes, redirection, substitution, or unverified segments follow the active mode's approval policy. The legacy `planMode.readonlyCommands` key can enable additional supported queries, subject to the same validation.
+
+`/permissions` shows the current mode, configured tool allow and deny lists, and saved command permissions for the current project. Use `/permissions revoke <id>` to revoke a grant before the next call. Saved permissions are local to the user's Shenlan configuration directory. A grant applies to the same canonical project path, working directory, and executable. An exact grant requires all arguments to match. A prefix grant matches the selected leading arguments and permits extra trailing arguments. Explicit denies, high-risk checks, and Plan restrictions take precedence.
 
 ### 2.2 动作安全网（配置 `actionSafety`，默认生效）
 
@@ -96,36 +98,31 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 
 ### 2.3 确认弹窗（Codex 审批样式）
 
-模态框显示要执行的操作（shell 命令带 `$` 前缀、写/改文件为 `✎ path`），三个选项固定：**通过(y) / 拒绝(d) / 终止(Esc)**，支持上下键选择 + Enter 确认。弹窗显示期间输入框隐藏，已输入内容保留；终止会清理未完成的 tool_calls 并停止本次任务。
+Use ↑/↓ and Enter to select an action. Shell prompts offer one-time approval (`y`), session approval (`p`) when available, and project grants for single commands that can run directly. Press `r` to preview an exact grant or `f` to choose a prefix. Use ←/→ to select how many consecutive arguments the prefix includes, then review the working directory, executable, and arguments and press Enter to save. A prefix requires at least one argument. On Windows, directly launchable commands include native executables such as `git.exe`. Esc returns from the preview or opens feedback from the main prompt. Ctrl+C stops the active task.
+
+Use a standalone `git pull --ff-only` to save a grant for future pulls. Shell captures both output streams automatically. In Normal and Accept Edits, a call with `2>&1` offers one-time approval only.
 
 ### 2.4 提交安全检查（/security）
 
 `/security` 面板一键安装 pre-commit 钩子：git 提交时扫描暂存区，命中 `.env*`、`.shenlan/config.json`、密钥等敏感内容时**拦截提交**。面板支持安装/重装、卸载、重扫；已存在他人钩子时不覆盖。
 
-## 三、成本与预算
+## 三、用量与价格
 
-### 3.1 成本护栏（配置 `costGuardrails`，默认启用）
-
-- 默认上限：**会话 ¥5 / 单日 ¥20**（`enabled: false` 可整体关闭）
-- 每次 LLM 调用前检查；**超限停止当前任务并弹窗**，弹窗可选：停止 / 继续本次（豁免会话）/ 调整上限
-- 会话成本 `/clear` 重置；单日账本持久化在 `~/.shenlan/cost-ledger.json`（跨会话累计）
-
-### 3.2 查看与调整
+### 3.1 查看会话用量
 
 ```bash
-/cost                     # 本会话 token 用量与折算 CNY（无 usage 时回退估算）
-/budget                   # 护栏状态、会话/今日用量进度、豁免信息
-/prices                   # 价格表（manual > auto > 内置，来源标注）
-/prices check             # 联网同步官方价格（新模型自动新增、差异自动更新）
-/config get costGuardrails            # 查看护栏配置
-/config set costGuardrails.maxCostPerSession 10   # 调会话上限
-/config set costGuardrails.enabled false          # 关闭护栏
+/cost                     # API 返回的输入 / 输出 token，按模型分项
+/prices                   # 路由参考价格表（manual > auto > 内置）
+/prices check             # 联网同步官方价格
 ```
-手动调价：编辑 `~/.shenlan/prices.json` 的 `manual` 分区（如 `{"gpt-5.4": {"inputPrice": 20}}`），**立即影响 cost-first 路由**。
 
-### 3.3 余额预检
+`/cost` 只统计 API 响应实际返回的 usage。金额是按本地价格表计算的估算，明确标为“本地估算”；未知价格或没有 usage 时不显示猜测金额。该估算不代表供应商账单，也不会限制请求。价格表仍用于 cost-first 模型路由。
 
-启动时自动预检 DeepSeek 账户余额（仅当主力模型在 DeepSeek 上时执行）：余额不可用/偏低给出警告，失败不阻断启动；可通过 `costGuardrails.balanceCheckBeforeStart` 关闭。
+手动调价：编辑 `~/.shenlan/prices.json` 的 `manual` 分区（如 `{"gpt-5.4": {"inputPrice": 20}}`），会影响 cost-first 路由及 `/cost` 的本地估算。
+
+### 3.2 DeepSeek 余额预检
+
+启动时可预检 DeepSeek 账户余额（仅当主力模型在 DeepSeek 上时执行）：余额不可用或偏低时给出警告，失败不阻断启动。配置项为 `balanceCheck.enabled` 和 `balanceCheck.lowBalanceWarnThreshold`。旧配置中的 `costGuardrails.balanceCheckBeforeStart` 与 `costGuardrails.lowBalanceWarnThreshold` 会在读取时兼容迁移。
 
 ## 四、扩展能力
 
@@ -138,8 +135,8 @@ TUI 内直接输入 `/config`（不带参数）打开交互面板：↑/↓ 选�
 每个 skill 是一个含 `SKILL.md` 的目录（frontmatter：`name` + `description`）：
 
 ```
-.shenlan/skills/my-skill/SKILL.md    # 当前项目（跟仓库走）
-~/.shenlan/skills/my-skill/SKILL.md   # 全局安装
+.shenlan/skills/my-skill/SKILL.md    # Current project
+~/.shenlan/skills/my-skill/SKILL.md   # Global installs
 ```
 
 ```sh
@@ -148,7 +145,7 @@ shenlan skills install https://github.com/owner/repo --project
 shenlan skills list
 ```
 
-安装需要本机 PATH 中有 Git，仓库根目录应包含正文可读取的 `SKILL.md`。设置 `SHENLAN_CONFIG_DIR` 后，全局安装写入该目录下的 `skills/`。安装会保留已有 Skill，并复制新 Skill 所需的仓库文件。
+Git must be available on your PATH. The repository must contain a root `SKILL.md` with a readable Markdown body. Global installs use `$SHENLAN_CONFIG_DIR/skills` when the variable is set. The command preserves existing skills and copies the repository files that accompany the skill.
 
 - **显式触发**：输入 `$my-skill` 强制调用
 - **自动触发**：AI 根据 description 匹配
@@ -158,13 +155,21 @@ shenlan skills list
 
 ```bash
 /goal 把全部测试跑绿      # 长任务目标模式（最大步数独立、完成自动收尾并调用 goal_complete）
-/plan                     # 规划模式：先只读分析（write/edit/shell 拒绝）
+/plan                     # 规划模式：先用只读工具和通过校验的命令分析
 /plan save [标题]         # 保存规划到 .shenlan/plans/
 /agents <任务>            # 拆解为编号子任务并行执行（/a 同义）
 ```
 后台探索 agent：长任务中 AI 可自动派发 `background_agent` 子任务（并发上限 3），动态区显示 `⏳ bg: …`；`/stop` 终止当前任务（含全部后台任务）。
 
+Streaming model requests may run for more than five minutes while data keeps arriving. Five consecutive minutes without data trigger an idle timeout. If a signal or a fatal JavaScript error closes an interactive session, Shenlan attempts to save the session and reports the exit category on stderr.
+
 ### 4.4 会话管理
+
+Press Enter on a new message while a task is running to queue it. The newest waiting messages appear immediately above the input as one-line previews, and the status line shows the total waiting count. After the current turn finishes and is saved, the next message starts with the completed response and tool results in context. Permission and plan prompts use Enter to answer the prompt.
+
+A failure, an early stop, Esc outside a modal, or `/stop` pauses the queue. While paused and idle, you can submit a new message to handle the issue first. Use `/queue` to view the full waiting messages, `/queue resume` to continue in order while idle, and `/queue clear` to discard them. Automatic sending waits for management panels to close and manual compression to finish.
+
+`/clear` and **Clear context and implement in Normal** discard waiting messages. The queue lives in the current process. On exit Shenlan reports the number of unsent messages, and `--resume` starts with an empty queue.
 
 ```bash
 shenlan --continue        # 继续上次会话
@@ -173,6 +178,7 @@ shenlan --resume <id>     # 恢复指定会话（/sessions 查看列表）
 /undo                     # 撤销上次文件修改（快照）
 /trash [empty]            # 回收站（删除的文件可恢复，restore 工具；empty 清空）
 /compact [聚焦主题]       # 手动压缩上下文（LLM 摘要或规则摘要，保留最近 N 轮）
+/status                   # 会话模型、权限、上下文与 token 用量
 /context                  # 上下文占用分析（token 分布、压缩记录）
 /cleanup                  # 清理快照
 ```
@@ -193,10 +199,12 @@ shenlan --resume <id>     # 恢复指定会话（/sessions 查看列表）
 |------|------|
 | `/model [auto\|cost-first\|quality-first\|<模型名>]` | 路由策略与手动锁定（持久化） |
 | `/keys` `/mcp` `/skills` `/security` | 配置面板 |
-| `/permissions` `/plan` | 权限模式查看 / 规划模式 |
-| `/cost` `/budget` `/prices [check]` | 成本、护栏、价格 |
+| `/permissions` `/permissions revoke <id>` `/plan` | View or revoke project command permissions and manage Plan mode |
+| `/cost` `/prices [check]` | Token 用量、本地估算、路由价格 |
+| `/status` | 查看当前会话的模型、权限、上下文与 token 用量 |
 | `/context` `/compact` `/undo` `/trash` `/cleanup` `/clear` | 会话与上下文管理 |
 | `/goal` `/agents` `/stop` | 长任务与子代理 |
+| `/queue` `/queue resume` `/queue clear` | View, resume, or clear the interactive message queue |
 | `/config` `/pitfall` `/memory` `/audit` | 配置与记忆 |
 | `/sessions` `/help` `/quit` | 会话列表 / 帮助 / 退出 |
 

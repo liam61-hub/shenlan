@@ -8,7 +8,6 @@ import { Text, Box } from 'ink';
 import type { ReactNode } from 'react';
 import { renderInlineMd, renderOrderedListLine, renderTaskStatusLine } from './MessageItem.js';
 import { AssistantFrame } from './AssistantFrame.js';
-import { isLightBackground } from '../terminal-background.js';
 
 interface StreamingLineProps {
   text: string;
@@ -43,10 +42,8 @@ export function renderStreamingLine(text: string): ReactNode {
   if (hMatch) {
     const level = hMatch[1].length;
     const title = hMatch[2];
-    const light = isLightBackground();
-    const color = level <= 2 ? (light ? 'black' : 'white') : (light ? 'blue' : undefined);
     return (
-      <Text bold color={color}>
+      <Text bold color={level <= 2 ? 'white' : undefined}>
         {level <= 2 ? title : '  ' + title}
       </Text>
     );

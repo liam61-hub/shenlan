@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { formatSkillList, runSkillsCommand, skillSourceLabel, sortSkills } from '../skills.js';
 import type { SkillEntry } from '@shenlan/core';
 
@@ -14,8 +17,39 @@ function entry(partial: Partial<SkillEntry> & Pick<SkillEntry, 'name' | 'source'
 it('reports an invalid installation source as a GitHub URL error', async () => {
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    expect(await runSkillsCommand(['install', 'https://example.com/owner/skill'])).toBe(2);
+    expect(await runSkillsCommand(['install', 'https://example.com/owner/skill'], 'en')).toBe(2);
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining('GitHub repository URL'));
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+it('keeps skills --json output independent of the selected UI language', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'shenlan-skills-json-'));
+  const cwd = join(root, 'project');
+  mkdirSync(cwd, { recursive: true });
+  vi.stubEnv('SHENLAN_CONFIG_DIR', join(root, 'global'));
+  const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await runSkillsCommand(['list', '--json'], 'en')).toBe(0);
+    const english = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+    expect(await runSkillsCommand(['list', '--json'], 'zh-CN')).toBe(0);
+    const chinese = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+    expect(chinese).toEqual(english);
+  } finally {
+    logSpy.mockRestore();
+    cwdSpy.mockRestore();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('uses configured language for standalone install errors', async () => {
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runSkillsCommand(['install', 'https://example.com/owner/skill'], 'zh-CN')).toBe(2);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('skills install：'));
   } finally {
     stderr.mockRestore();
   }

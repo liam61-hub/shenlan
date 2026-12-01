@@ -12,7 +12,7 @@
  *    前景走终端默认色（浅底深点、深底亮点）；**不用格子挖洞**（挖洞会露出方形的底，很难看）；
  *  - 发用 `╷`（U+2577 竖线**下半段**，长度只有 `│` 的一半、下端仍接住脸）。
  *
- * 造型保留村民头的发／脸／腿结构，压缩为 3 行 × 8 列；右侧文字统一从第 11 列开始。
+ * The three rows use an eight-column logo and a one-column gutter.
  */
 import { Text, Box } from 'ink';
 import type { ReactNode } from 'react';
@@ -25,6 +25,8 @@ import { displayWidth } from '../markdown-utils.js';
 
 /** 品牌色：原来的村民青（cyan），与旧版村民头一致 */
 const LOGO_COLOR = 'cyan';
+const LOGO_WIDTH = 8;
+const LOGO_GUTTER = 1;
 
 /** 实心块：n 个空格加背景色（不依赖任何字形） */
 function Block({ n }: { n: number }) {
@@ -112,8 +114,8 @@ export function StatusBar({ version }: { version: string }) {
 
   // Reserve the terminal's final column, including the logo and its gutter.
   const rowWidth = Math.max(0, termWidth - 1);
-  const showLogo = rowWidth >= 13;
-  const infoWidth = Math.max(0, rowWidth - (showLogo ? 12 : 0));
+  const showLogo = rowWidth > LOGO_WIDTH + LOGO_GUTTER;
+  const infoWidth = rowWidth - (showLogo ? LOGO_WIDTH + LOGO_GUTTER : 0);
   const brand = capLine('SHENLAN', infoWidth);
   const versionText = capLine(` v${version}`, infoWidth - displayWidth(brand));
   const modelText = capLine(model, infoWidth);
@@ -140,14 +142,14 @@ export function StatusBar({ version }: { version: string }) {
     <Box flexDirection="column">
       {/* 顶部留白：与上方终端内容（命令行/提示符）隔开 */}
       <Box height={1} />
-      {/* 固定 8 列 logo 区和 2 列间隔，让三行信息始终从同一列开始 */}
       {[0, 1, 2].map(i => (
         <Box key={i} flexDirection="row" alignItems="center">
-          <Box width={8} flexShrink={0}>
-            <LogoRow index={i} />
-          </Box>
-          <Text>  </Text>
-          <Box width={Math.max(1, termWidth - 11)} height={1} overflow="hidden">
+          {showLogo && (
+            <Box width={LOGO_WIDTH} marginRight={LOGO_GUTTER} flexShrink={0}>
+              <LogoRow index={i} />
+            </Box>
+          )}
+          <Box width={infoWidth} height={1} overflow="hidden">
             <Text wrap="truncate-end">{infoLines[i]}</Text>
           </Box>
         </Box>

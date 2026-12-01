@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe('formatPricesReport — 无内置价段', () => {
   it('列出无内置价模型及其估算依据', () => {
-    const out = formatPricesReport(config);
+    const out = formatPricesReport(config, 'zh-CN');
     expect(out).toContain('无内置价');
     expect(out).toContain('qwen3.7-max');
     expect(out).toContain('同档最高价保守估算');
@@ -43,7 +43,7 @@ describe('formatPricesReport — 无内置价段', () => {
   });
 
   it('有内置价的模型不出现在无内置价段', () => {
-    const out = formatPricesReport(config);
+    const out = formatPricesReport(config, 'zh-CN');
     const unpricedBlock = out.slice(out.indexOf('无内置价'));
     expect(unpricedBlock).not.toContain('deepseek-v4-flash');
     expect(unpricedBlock).not.toMatch(/^\s+qwen-turbo/m);
@@ -57,6 +57,18 @@ describe('formatPricesReport — 无内置价段', () => {
       ),
     }), 'utf-8');
     resetPrices();
-    expect(formatPricesReport(config)).not.toContain('无内置价');
+    expect(formatPricesReport(config, 'zh-CN')).not.toContain('无内置价');
+  });
+
+  it('uses the requested language for fixed labels and preserves model identifiers', () => {
+    const english = formatPricesReport(config, 'en');
+    expect(english).toContain('peak');
+    expect(english).toContain('built-in');
+    expect(english).toContain('qwen3.7-max');
+    expect(english).not.toContain('高峰');
+
+    const chinese = formatPricesReport(config, 'zh-CN');
+    expect(chinese).toContain('高峰');
+    expect(chinese).toContain('qwen3.7-max');
   });
 });

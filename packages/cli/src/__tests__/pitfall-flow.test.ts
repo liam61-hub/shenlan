@@ -168,7 +168,7 @@ describe('坑记忆反馈闭环（repl 流程）', () => {
     await runAgentLoop('', baseConfig, [{ role: 'user', content: '装依赖' }], callbacks);
 
     expect(readFileSync(pf, 'utf-8')).toContain('hits: 3');
-    expect(events.some(e => e.kind === 'notice' && e.detail?.includes('升级为 hard'))).toBe(true);
+    expect(events.some(e => e.kind === 'notice' && e.detail?.includes('raising its severity to hard'))).toBe(true);
     expect(readFileSync(pf, 'utf-8')).toContain('severity: soft'); // 未自动升级
   });
 

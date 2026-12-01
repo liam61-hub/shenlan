@@ -6,6 +6,7 @@
  */
 import type { ModelConfig, ShenlanConfig } from './config.js';
 import { chatCompletionsUrl, resolveApiKey } from './config.js';
+import { resolveRequestModel } from './model-aliases.js';
 import { debugLog } from './debug-logger.js';
 
 const STREAM_IDLE_TIMEOUT_MS = 300_000;
@@ -130,10 +131,11 @@ export async function chat(
   tools?: FunctionDef[],
   externalSignal?: AbortSignal,
 ): Promise<ChatResponse> {
+  const model = resolveRequestModel(config.model, config.baseUrl);
   const body: Record<string, unknown> = {
-    model: config.model,
+    model,
     messages: providerMessages(messages),
-    [maxTokensFieldFor(config.model)]: config.maxTokens,
+    [maxTokensFieldFor(model)]: config.maxTokens,
     stream: false,
   };
   if (tools && tools.length > 0) {
@@ -172,10 +174,11 @@ export async function chatStream(
   callbacks: StreamCallbacks,
   externalSignal?: AbortSignal,
 ): Promise<void> {
+  const model = resolveRequestModel(config.model, config.baseUrl);
   const body: Record<string, unknown> = {
-    model: config.model,
+    model,
     messages: providerMessages(messages),
-    [maxTokensFieldFor(config.model)]: config.maxTokens,
+    [maxTokensFieldFor(model)]: config.maxTokens,
     stream: true,
     // 让 OpenAI 兼容端点（DeepSeek / 百炼 compatible-mode 等）在流末尾回传 usage。
     // 否则 chunk.usage 缺失，无法诊断“思考吃光预算 / 被 max_tokens 截断”类空回复。
@@ -187,7 +190,7 @@ export async function chatStream(
   }
 
   debugLog('API Request', {
-    model: config.model,
+    model,
     baseUrl: config.baseUrl,
     msgCount: messages.length,
     msgRoles: messages.map(m => m.role).join(', '),

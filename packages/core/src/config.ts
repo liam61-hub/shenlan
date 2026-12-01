@@ -595,6 +595,17 @@ function loadJsonFile(filePath: string): Record<string, unknown> | null {
   }
 }
 
+/** Read the configured UI language without creating default config files. */
+export function readConfigLanguage(cwd = process.cwd()): Lang {
+  const globalConfig = loadJsonFile(globalConfigPath());
+  const projectConfig = loadJsonFile(projectConfigPath(cwd));
+  const projectLanguage = projectConfig?.language;
+  const raw = projectLanguage !== undefined && projectLanguage !== ''
+    ? projectLanguage
+    : globalConfig?.language;
+  return raw === 'zh-CN' ? 'zh-CN' : 'en';
+}
+
 /** Read legacy balance fields while dropping the retired cost guardrail configuration. */
 function migrateLegacyBalanceConfig(raw: Record<string, unknown>): Record<string, unknown> {
   const legacy = raw.costGuardrails;

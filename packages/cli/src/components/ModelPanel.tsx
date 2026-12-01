@@ -16,6 +16,7 @@ import { useContext } from 'react';
 import { AppContext } from '../context.js';
 import type { ModelOption, ModelPanelState } from '../context.js';
 import { capLine } from '../streaming.js';
+import { langOf, MODEL_UI } from '../i18n.js';
 
 /** 上下文窗口展示：1M / 128k / ... */
 function formatCtx(n: number): string {
@@ -77,7 +78,8 @@ export function computePanelWindow(
 }
 
 export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
-  const { termHeight, termWidth } = useContext(AppContext);
+  const { config, termHeight, termWidth } = useContext(AppContext);
+  const ui = MODEL_UI[langOf(config.language)];
   const maxRows = Math.max(1, termHeight - 1);
   const rowBudget = Math.max(1, maxRows - CHROME_ROWS);
   const n = panel.models.length;
@@ -100,8 +102,8 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
 
   return (
     <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
-      <Text bold color="cyan">  Select model</Text>
-      <Text dimColor>  选择后成为默认模型（写入全局配置）；其他模型名可用 /model &lt;名称&gt; 指定。</Text>
+      <Text bold color="cyan">  {ui.title}</Text>
+      <Text dimColor>  {ui.subtitle}</Text>
       <Box height={1} />
       {rows.map((row, i) => {
         if (row.type === 'sep') {
@@ -113,14 +115,14 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
         const { opt, idx } = row;
         const selected = idx === panel.selected;
         const number = String(idx + 1);
-        const name = opt.kind === 'auto' ? 'Default (自动路由)' : opt.model;
+        const name = opt.kind === 'auto' ? ui.defaultModel : opt.model;
         const info = opt.kind === 'auto'
           ? opt.tag
           : [
-              opt.contextWindow > 0 ? `${formatCtx(opt.contextWindow)} 上下文` : '',
+              opt.contextWindow > 0 ? ui.context(formatCtx(opt.contextWindow)) : '',
               opt.tag,
               opt.priceText,
-              opt.available ? '' : '无 key',
+              opt.available ? '' : ui.noKey,
             ].filter(Boolean).join(' · ');
         const prefix = `${selected ? '❯ ' : '  '}${number}. ${name}${opt.current ? ' ✔' : ''}`;
         const line = capLine(`${prefix.padEnd(NAME_COL)}  ${info}`, maxWidth);
@@ -131,12 +133,12 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
         );
       })}
       {noAvailable && (
-        <Text dimColor>  当前没有可用的模型 key：配置 providerKeys 或环境变量后可用</Text>
+        <Text dimColor>  {ui.noAvailable}</Text>
       )}
       <Box height={1} />
-      <Text dimColor>  Enter 设为默认 · s 仅本次会话 · Esc 取消</Text>
+      <Text dimColor>  {ui.footer}</Text>
       {n > count && (
-        <Text dimColor>  … {n - (start + count)} 个未显示</Text>
+        <Text dimColor>  {ui.hidden(n - (start + count))}</Text>
       )}
     </Box>
   );

@@ -31,7 +31,7 @@ function report(messages: Message[], cwd: string, config: ShenlanConfig = baseCo
     contextWindow: 128_000,
     history: [],
     cwd,
-  });
+  }, 'zh-CN');
 }
 
 describe('buildContextReport', () => {
@@ -62,9 +62,9 @@ describe('buildContextReport', () => {
       ],
       cwd,
     );
-    expect(lines[0]).toMatch(/^ {2}~\d+.* tokens \/ 3 msgs（自动压缩阈值 /);
-    expect(lines[1]).toContain('system ');
-    expect(lines[1]).toContain('最近20轮 ');
+    expect(lines[0]).toMatch(/^ {2}~\d+.* tokens \/ 3 条消息（自动压缩阈值 /);
+    expect(lines[1]).toContain('系统 ');
+    expect(lines[1]).toContain('最近 20 轮 ');
     expect(lines[2]).toMatch(/toolOutputLimit=\S+ chars/);
   });
 
@@ -106,9 +106,40 @@ describe('buildContextReport', () => {
       contextWindow: 128_000,
       history: [{ time: new Date(2026, 8, 15, 10, 30, 0), round: 3, method: 'llm', savedTokens: 1200 }],
       cwd,
-    });
+    }, 'zh-CN');
     const line = lines.find((l) => l.includes('压缩记录'))!;
     expect(line).toContain('1 次');
     expect(line).toContain('LLM');
+  });
+
+  it('renders the report in English while preserving config keys and dynamic values', () => {
+    const lines = buildContextReport(
+      {
+        messages: [{ role: 'user', content: 'hi' }],
+        config: baseConfig,
+        model: 'deepseek-v4-flash',
+        contextWindow: 128_000,
+        history: [],
+        cwd,
+      }, 'en',
+    );
+    expect(lines[0]).toMatch(/tokens \/ 1 message \(auto-compaction threshold /);
+    expect(lines[2]).toMatch(/toolOutputLimit=\S+ chars/);
+    expect(lines.some(line => line.includes('建议:'))).toBe(false);
+  });
+
+  it('renders Chinese report labels when requested', () => {
+    const lines = buildContextReport(
+      {
+        messages: [{ role: 'user', content: 'hi' }],
+        config: baseConfig,
+        model: 'deepseek-v4-flash',
+        contextWindow: 128_000,
+        history: [],
+        cwd,
+      }, 'zh-CN',
+    );
+    expect(lines[0]).toMatch(/条消息（自动压缩阈值 /);
+    expect(lines[2]).toMatch(/toolOutputLimit=\S+ chars/);
   });
 });

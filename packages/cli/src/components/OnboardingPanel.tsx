@@ -16,12 +16,14 @@ import type { KeysPanelState, OnboardingState } from '../context.js';
 import { KeysPanelView } from './KeysPanel.js';
 import { providerDef } from '../keys.js';
 import { capLine } from '../streaming.js';
+import { ONBOARDING_UI, langOf } from '../i18n.js';
 
 export function OnboardingPanelView({ onboarding, keysPanel }: {
   onboarding: OnboardingState;
   keysPanel: KeysPanelState | null;
 }) {
-  const { termHeight, termWidth } = useContext(AppContext);
+  const { config, termHeight, termWidth } = useContext(AppContext);
+  const ui = ONBOARDING_UI[langOf(config.language)];
   const maxRows = Math.max(1, termHeight - 1);
   const maxWidth = Math.max(8, termWidth - 2);
 
@@ -29,8 +31,8 @@ export function OnboardingPanelView({ onboarding, keysPanel }: {
     // 复用 /keys 面板，顶部加步骤引导行
     return (
       <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
-        <Text bold color="cyan">  第 1 步 · 配置 API Key</Text>
-        <Text dimColor>  密钥只保存在本地配置文件（0600），环境变量优先。Esc 返回欢迎页</Text>
+        <Text bold color="cyan">  {ui.stepOne}</Text>
+        <Text dimColor>  {ui.keySubtitle}</Text>
         <Box height={1} />
         <KeysPanelView panel={keysPanel} />
       </Box>
@@ -40,21 +42,19 @@ export function OnboardingPanelView({ onboarding, keysPanel }: {
   if (onboarding.step === 'tips') {
     const saved = onboarding.saved;
     const providerName = saved ? providerDef(saved.provider)?.name ?? saved.provider : '';
-    const savedText = saved
-      ? `✓ 配置完成${providerName ? `（${providerName} ${saved.masked}` : `（${saved.masked}`}）`
-      : '✓ 配置完成';
+    const savedText = ui.setupComplete(providerName, saved?.masked ?? '');
     return (
       <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
         <Text bold color="green">  {savedText}</Text>
         <Box height={1} />
-        <Text dimColor>  快速上手：</Text>
-        <Text>  /model     切换模型（自动路由 / 手动锁定）</Text>
-        <Text>  /goal      长任务目标模式（/goal &lt;可验证目标&gt;）</Text>
-        <Text>  /security  提交时安全检查（pre-commit 钩子）</Text>
-        <Text>  /keys      随时重新配置 API Key</Text>
-        <Text>  /help      查看全部命令</Text>
+        <Text dimColor>  {ui.quickStart}</Text>
+        <Text>  {ui.modelTip}</Text>
+        <Text>  {ui.goalTip}</Text>
+        <Text>  {ui.securityTip}</Text>
+        <Text>  {ui.keysTip}</Text>
+        <Text>  {ui.helpTip}</Text>
         <Box height={1} />
-        <Text dimColor>  [Enter] 开始使用</Text>
+        <Text dimColor>  {ui.begin}</Text>
       </Box>
     );
   }
@@ -62,17 +62,17 @@ export function OnboardingPanelView({ onboarding, keysPanel }: {
   // welcome
   return (
     <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
-      <Text bold color="cyan">  ⚡ 欢迎使用 shenlan</Text>
+      <Text bold color="cyan">  {ui.welcome}</Text>
       <Box height={1} />
-      <Text>  终端里的 AI 编程助手（私有分发 · 自带 API Key · 密钥仅存本地）</Text>
+      <Text>  {ui.description}</Text>
       <Box height={1} />
-      <Text dimColor>  首次使用只需配置 API Key：</Text>
-      <Text dimColor>  · 支持 DeepSeek / qwen / OpenAI / 自定义 OpenAI 兼容，写入 ~/.shenlan/config.json（0600）</Text>
-      <Text dimColor>  · 环境变量（如 DEEPSEEK_API_KEY）优先级更高</Text>
+      <Text dimColor>  {ui.configureKey}</Text>
+      <Text dimColor>  · {ui.providers}</Text>
+      <Text dimColor>  · {ui.envPriority}</Text>
       <Box height={1} />
-      <Text>  [Enter] 开始配置  ·  [Esc] 跳过（随时 /keys 配置）</Text>
+      <Text>  {ui.startOrSkip}</Text>
       <Box height={1} />
-      <Text dimColor>  {capLine('shenlan 为 AI 编程助手：文件操作、代码搜索、shell 执行、联网搜索、子代理分解。', maxWidth)}</Text>
+      <Text dimColor>  {capLine(ui.tagline, maxWidth)}</Text>
     </Box>
   );
 }

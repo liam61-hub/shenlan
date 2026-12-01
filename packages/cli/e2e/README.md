@@ -43,6 +43,7 @@ SHENLAN_E2E_SCRATCH=/tmp/my-e2e python3 packages/cli/e2e/run_e2e.py
 | `drive_resume.py` | Session save and resume, suspend and resume signals, termination and fatal error diagnostics with session recovery, and `/clear` without terminal clear sequences |
 | `drive_confirm.py` | 确认弹窗 y/Enter/Esc→反馈/Ctrl+C 终止/shell 弹窗，弹窗后界面仍可响应 |
 | `drive_queue.py` | Immediate bounded previews during gated SSE, FIFO submission, queue clearing, dequeue waits for a management panel, permission modal Enter, model context and checkpoints, Esc and `/stop` pause, explicit resume, unsent-count exit notice, empty queue after restart, and no screen clear in a 60×20 PTY |
+| `drive_slash.py` | Slash suggestion pagination, `/model`, `/permissions`, `/memory`, `/help`, single-marker `/status`, warning, and success rendering without an extra model request |
 | `drive_shell_grants.py` | Project grants across restarts, a real fast-forward in a temporary Git checkout, argument and working-directory matching, revocation, four-mode Shell policy, audit events, and compact live and resumed history in a 60×20 PTY |
 | `drive_empty.py` | 空回复自动重试、连续空回复兜底、请求负载无空 assistant 消息 |
 | `drive_filecard.py` | write 新增/覆盖/edit 三张变更卡片：✏️ Added/Updated、预览行、滚动区持久、磁盘验证 |

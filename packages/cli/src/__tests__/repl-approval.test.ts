@@ -84,7 +84,7 @@ describe('approval in agent loop', () => {
       toolMessage('shell', { command: 'node --version' }, 'b'),
       toolMessage('shell', { command: 'node --version && echo more' }, 'c'),
     ]);
-    const prompts = await run('请检查仓库状态', info => info.shellScope ? 'allow_prefix' : 'allow');
+    const prompts = await run('请检查仓库状态', info => info.shellScope ? 'allow_prefix' : 'allow', { ...cfg, language: 'zh-CN' });
     expect(prompts).toHaveLength(2);
     expect(prompts.every(p => p.language === 'zh-CN')).toBe(true);
     expect(prompts[0]?.commandGrant?.family).toBe(false);
@@ -95,6 +95,13 @@ describe('approval in agent loop', () => {
     clearSessionApprovals();
     script([toolMessage('shell', { command: 'node --version' }, 'd')]);
     expect(await run('Check status', () => 'allow')).toHaveLength(1);
+  });
+
+  it('uses config.language for confirmation prompts instead of inferring from the task text', async () => {
+    script([toolMessage('shell', { command: 'node --version' }, 'localized')]);
+    const prompts = await run('Check the repository', () => 'deny', { ...cfg, language: 'zh-CN' });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]?.language).toBe('zh-CN');
   });
 
   it('reuses a saved argv prefix after resetting the session and prompts again after revocation', async () => {

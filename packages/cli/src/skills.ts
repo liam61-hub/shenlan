@@ -5,8 +5,9 @@
  */
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, loadSkillIndex, buildSkillScanDirs, type SkillEntry, type Lang } from '@shenlan/core';
+import { loadConfig, readConfigLanguage, loadSkillIndex, buildSkillScanDirs, type SkillEntry, type Lang } from '@shenlan/core';
 import { SKILLS_UI, langOf } from './i18n.js';
+import { SKILLS_COMMAND_UI } from './command-ui.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BUILTIN_SKILLS_DIR = join(__dirname, '..', 'builtin-skills');
@@ -40,17 +41,17 @@ export function formatSkillList(skills: SkillEntry[], lang: Lang = 'en'): string
     .join('\n');
 }
 
-const INSTALL_USAGE = 'Usage: shenlan skills install <GitHub repository URL> [--project]';
-
 /** Manage installed skills from the non-interactive CLI. */
-export async function runSkillsCommand(argv: string[]): Promise<number> {
+export async function runSkillsCommand(argv: string[], language?: Lang): Promise<number> {
+  const lang = langOf(language ?? readConfigLanguage());
+  const ui = SKILLS_COMMAND_UI[lang];
   const sub = argv[0];
   if (sub === 'list' || sub === undefined) {
     const skills = getAllSkills();
     if (argv.includes('--json')) {
       console.log(JSON.stringify(skills, null, 2));
     } else {
-      console.log(formatSkillList(skills, langOf(loadConfig().language)));
+      console.log(formatSkillList(skills, lang));
     }
     return 0;
   }
@@ -58,19 +59,19 @@ export async function runSkillsCommand(argv: string[]): Promise<number> {
     const args = argv.slice(1);
     const sources = args.filter(arg => arg !== '--project');
     if (sources.length !== 1 || args.length > 2) {
-      console.error(INSTALL_USAGE);
+      console.error(ui.installUsage);
       return 2;
     }
     try {
       const { installSkill } = await import('./skill-install.js');
       const { name, destination } = await installSkill(sources[0]!, process.cwd(), args.includes('--project'), [BUILTIN_SKILLS_DIR]);
-      console.log(`Installed skill "${name}" in ${destination}`);
+      console.log(ui.installed(name, destination));
       return 0;
     } catch (error) {
-      console.error(`skills install: ${(error as Error).message}`);
+      console.error(ui.installFailed((error as Error).message));
       return 2;
     }
   }
-  console.error(`Usage: shenlan skills list [--json]\n${INSTALL_USAGE}`);
+  console.error(ui.usage);
   return 2;
 }

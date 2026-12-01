@@ -3,7 +3,7 @@
  * shenlan CLI — Ink-based full-screen TUI
  */
 import { render } from 'ink';
-import { loadConfig, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, isPriceTableExpired, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, loadUserPrices, syncPrices, resolveApiKey, resolveModelProvider } from '@shenlan/core';
+import { loadConfig, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, isPriceTableExpired, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, loadUserPrices, syncPrices, resolveApiKey, resolveModelProvider } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
 import { formatSyncResult } from './commands/prices.js';
 import { runWizard } from './wizard.js';
@@ -19,7 +19,7 @@ import { VERSION } from './version.js';
 import { printHelp } from './help.js';
 import { capLine } from './streaming.js';
 import { formatResumeCommand } from './resume-hint.js';
-import { QUEUE_UI, langOf } from './i18n.js';
+import { CLI_UI, QUEUE_UI, langOf } from './i18n.js';
 import {
   checkForUpdate,
   formatUpdateResult,
@@ -89,8 +89,7 @@ function gracefulExit(code: number, reason?: ExitReason, errorType?: string): vo
   } catch { /* 终端已失效等场景忽略 */ }
   if (reason) {
     // Write only the category and flush it before process.exit, including when stderr is piped.
-    const detail = errorType ? ` (${errorType})` : '';
-    try { writeSync(process.stderr.fd, `  Shenlan stopped (${reason}${detail}).\n`); } catch { /* stderr may be unavailable */ }
+    try { writeSync(process.stderr.fd, `${CLI_UI[exitLanguage].processStopped(reason, errorType ?? '')}\n`); } catch { /* stderr may be unavailable */ }
   }
   const unsentCount = (globalThis as any).__shenlanPendingCount ?? 0;
   if (code === 0 && unsentCount > 0) {
@@ -99,8 +98,8 @@ function gracefulExit(code: number, reason?: ExitReason, errorType?: string): vo
   if (session && msgs.length > 0) {
     try {
       console.log('');
-      console.log(`  会话已保存 (id: ${session.id})`);
-      console.log(`  继续上次会话：${formatResumeCommand(session.id)}`);
+      console.log(CLI_UI[exitLanguage].savedSession(session.id));
+      console.log(CLI_UI[exitLanguage].resumeSession(formatResumeCommand(session.id)));
       // 与 shell 提示符之间留空行
       console.log('');
     } catch { /* SIGHUP 等 stdout 失效场景忽略 */ }
@@ -125,9 +124,9 @@ function installGracefulExitHandlers(): void {
   process.on('unhandledRejection', (reason: unknown) => gracefulExit(1, 'unhandled rejection', safeErrorType(reason)));
 }
 
-function reportSessionRecovery(session: Session): void {
+function reportSessionRecovery(session: Session, language: ReturnType<typeof langOf>): void {
   if (!session.recovery) return;
-  console.log(`  ⚠ Session data for ${session.projectPath || 'unknown project'} is incomplete at line ${session.recovery.line}; restored ${session.messages.length} valid messages. Original session file was kept unchanged.\n`);
+  console.log(CLI_UI[language].recoveredSession(session.projectPath || 'unknown project', session.recovery.line, session.messages.length));
 }
 
 function sameProjectPath(left: string, right: string): boolean {
@@ -158,6 +157,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   // .env 加载（项目 cwd/.env + 全局 ~/.shenlan/.env），先于配置合并与引导判断
   loadDotEnvFiles(process.cwd());
   const config = loadConfig();
+  const language = langOf(config.language);
   // 恢复持久化的路由策略 / 手动锁定模型（/model 写入全局配置）
   initRoutingFromConfig(config);
   // 启动时用配置里的权限模式初始化运行时模式（此后 Shift+Tab 切换即时生效）
@@ -185,9 +185,9 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   if (gitRoot(process.cwd())) {
     const st = hookStatus(process.cwd());
     if (!st.hookExists) {
-      installPreCommitHook(process.cwd(), { silent: true });
+      installPreCommitHook(process.cwd(), { silent: true, language });
     } else if (!st.ours) {
-      console.log('  ⚠ 检测到已有非 shenlan pre-commit 钩子，未覆盖；可用 /security 查看');
+      console.log(CLI_UI[language].foreignHook);
     }
   }
 
@@ -196,8 +196,8 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
 
   if (options.resumeId) {
     messages.push(...resumedSession!.messages);
-    reportSessionRecovery(resumedSession!);
-    console.log(`  Resumed session ${options.resumeId} for ${projectPath} (${resumedSession!.messages.length} messages)\n`);
+    reportSessionRecovery(resumedSession!, language);
+    console.log(CLI_UI[language].resumed(options.resumeId, projectPath, resumedSession!.messages.length));
   } else if (options.continueLast) {
     const sessions = listSessions().filter((candidate) =>
       candidate.projectPath && sameProjectPath(candidate.projectPath, projectPath),
@@ -206,11 +206,11 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
       const prev = loadSession(sessions[0].id);
       if (prev) {
         messages.push(...prev.messages);
-        reportSessionRecovery(prev);
-        console.log(`  Continued session ${sessions[0].id} for ${projectPath} (${prev.messages.length} messages)\n`);
+        reportSessionRecovery(prev, language);
+        console.log(CLI_UI[language].continued(sessions[0].id, projectPath, prev.messages.length));
       }
     } else {
-      console.log(`  No saved session found for ${projectPath}; starting a new session.\n`);
+      console.log(CLI_UI[language].noSavedSession(projectPath));
     }
   }
 
@@ -224,11 +224,11 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
 
   // 引导已完成但无 key：给一行轻提示（/keys 随时可配），不打断使用
   if (!onboarding && !hasAnyProviderKey(config)) {
-    console.log('  ⚠ 未配置 API Key — 输入 /keys 配置（或运行 shenlan --setup）\n');
+    console.log(CLI_UI[language].noApiKey);
   }
 
   if (!firstRun && isPriceTableExpired()) {
-    console.log('  ⚠ Price table may be outdated. Check official pricing.\n');
+    console.log(CLI_UI[language].outdatedPrices);
   }
 
   // Save terminal dimensions before Ink patches stdout
@@ -261,12 +261,12 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
       // 使 Ink 行计数错位（Windows/Wave 打字界面左移的成因之一）。
       const notice = (text: string) => console.log(capLine(text, noticeWidth()));
       if (!r.available) {
-        notice(`  ⚠ DeepSeek 余额不可用${r.error ? `（${r.error}）` : '（余额不足）'}——请求可能被 402 拒绝，建议充值或 /keys 更换 key`);
+        notice(CLI_UI[language].balanceUnavailable(r.error ?? '', Boolean(r.error)));
       } else if (
         r.balanceCny !== undefined
         && r.balanceCny < (config.balanceCheck?.lowBalanceWarnThreshold ?? 1)
       ) {
-        notice(`  ⚠ DeepSeek 余额偏低：¥${r.balanceCny.toFixed(2)}（阈值 ¥${config.balanceCheck?.lowBalanceWarnThreshold ?? 1}）`);
+        notice(CLI_UI[language].lowBalance(r.balanceCny.toFixed(2), String(config.balanceCheck?.lowBalanceWarnThreshold ?? 1)));
       }
     }).catch(() => { /* 预检失败不影响启动 */ });
   }
@@ -303,7 +303,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
       if (result.status !== 'update') return;
       const dispatch = (globalThis as any).__shenlanDispatch;
       if (!dispatch) return;
-      const content = formatUpdateResult(result)
+      const content = formatUpdateResult(result, language)
         .split('\n')
         .map(line => capLine(line, Math.max(1, termWidth - 5)))
         .join('\n');
@@ -317,7 +317,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   syncPrices(['qwen', 'deepseek'], { config }).then((result) => {
     const dispatch = (globalThis as any).__shenlanDispatch;
     if (dispatch && result.updated.length > 0) {
-      dispatch({ type: 'ADD_SYSTEM_MSG', content: formatSyncResult(result) });
+      dispatch({ type: 'ADD_SYSTEM_MSG', content: formatSyncResult(result, language), systemKind: 'success' });
     }
   }).catch(() => { /* 启动同步失败不打扰用户 */ });
 
@@ -335,24 +335,24 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
 const a = process.argv.slice(2);
 if (a.includes('--version') || a.includes('-v')) { console.log(`shenlan v${VERSION}`); process.exit(0); }
 if (a.includes('--help') || a.includes('-h')) {
-  printHelp();
+  printHelp(readConfigLanguage());
   process.exit(0);
 }
 
 // MCP / skills 管理子命令（非交互）
 if (a[0] === 'mcp') {
   import('./mcp.js').then(async ({ runMcpCommand }) => {
-    const code = await runMcpCommand(a.slice(1));
+    const code = await runMcpCommand(a.slice(1), readConfigLanguage());
     process.exit(code);
   }).catch(e => { console.error(`mcp: ${(e as Error).message}`); process.exit(2); });
 } else if (a[0] === 'skills') {
   import('./skills.js').then(async ({ runSkillsCommand }) => {
-    const code = await runSkillsCommand(a.slice(1));
+    const code = await runSkillsCommand(a.slice(1), readConfigLanguage());
     process.exit(code);
   }).catch(e => { console.error(`skills: ${(e as Error).message}`); process.exit(2); });
 } else if (a[0] === 'security') {
   import('./security.js').then(async ({ runSecurityCommand }) => {
-    const code = await runSecurityCommand(a.slice(1));
+    const code = await runSecurityCommand(a.slice(1), readConfigLanguage());
     process.exit(code);
   }).catch(e => { console.error(`security: ${(e as Error).message}`); process.exit(2); });
 } else if (a[0] === 'audit') {
@@ -369,7 +369,7 @@ if (a[0] === 'mcp') {
 
 // Setup wizard
 else if (a.includes('--setup')) {
-  runWizard().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
+  runWizard(readConfigLanguage()).then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
   process.stdin.resume();
 }
 
@@ -396,7 +396,7 @@ else if (a[0] === 'run') {
     if (args[0] === '--readonly') { readonly = true; args.shift(); }
     const task = args.join(' ').trim();
     if (!task) {
-      console.error('Usage: shenlan run <task description>');
+      console.error(CLI_UI[langOf(config.language)].runUsage);
       process.exit(2);
     }
 
@@ -418,14 +418,14 @@ else if (a[0] === 'run') {
 
     try { disconnectAll(); } catch { /* ignore */ }
     process.exit(result.status === 'completed' ? 0 : result.status === 'failed' ? 2 : 3);
-  })().catch(e => { console.error(`Run failed: ${e.message}`); process.exit(2); });
+  })().catch(e => { console.error(CLI_UI[readConfigLanguage()].runFailed(e.message)); process.exit(2); });
 } else {
   const continueLast = a.includes('--continue') || a.includes('-c');
   const resumeIdx = a.indexOf('--resume');
   const resumeId = resumeIdx >= 0 ? a[resumeIdx + 1] : undefined;
   if (resumeIdx >= 0 && (!resumeId || resumeId.startsWith('-'))) {
-    console.error('Failed: --resume requires a session ID.');
+    console.error(CLI_UI[readConfigLanguage()].resumeRequiresId);
     process.exit(1);
   }
-  startInteractive({ continueLast, resumeId }).catch(e => { console.error(`Failed: ${e.message}`); process.exit(1); });
+  startInteractive({ continueLast, resumeId }).catch(e => { console.error(CLI_UI[readConfigLanguage()].failed(e.message)); process.exit(1); });
 }

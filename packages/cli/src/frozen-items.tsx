@@ -84,6 +84,7 @@ export function buildFrozenItems(state: AppState, version: string, termWidth = p
           content={item.content}
           ts={item.ts}
           toolError={item.toolError}
+          systemKind={item.systemKind}
           fileChange={item.fileChange}
           termWidth={termWidth}
         />,

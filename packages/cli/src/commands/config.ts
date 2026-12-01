@@ -24,6 +24,7 @@ import {
   descText,
   type ShenlanConfig,
   type ConfigKeyMeta,
+  type ConfigValueError,
   type Lang,
 } from '@shenlan/core';
 import { UI, langOf } from '../i18n.js';
@@ -66,6 +67,25 @@ export function sourceLabel(src: 'env' | 'project' | 'global' | 'default', lang:
     case 'project': return UI[lang].sourceProject;
     case 'global': return UI[lang].sourceGlobal;
     default: return UI[lang].sourceDefault;
+  }
+}
+
+/** Render stable core validation issues with the active CLI language. */
+export function formatConfigValueError(error: ConfigValueError, language?: Lang): string {
+  const ui = UI[langOf(language)];
+  switch (error.code) {
+    case 'unknown_config_key':
+      return ui.unknownKey(error.params.key);
+    case 'invalid_boolean':
+      return ui.invalidBoolean(error.params.key, error.params.value);
+    case 'invalid_number':
+      return ui.invalidNumber(error.params.key, error.params.value);
+    case 'invalid_allowed_value':
+      return ui.invalidAllowedValues(error.params.key, error.params.allowedValues.join(' / '), error.params.value);
+    default: {
+      const exhaustive: never = error;
+      return exhaustive;
+    }
   }
 }
 
@@ -166,7 +186,6 @@ export function configCommand(args: string, cwd = process.cwd()): string {
   const sub = (tokens[0] || '').toLowerCase();
   const lang = langOf(loadConfig(cwd).language);
   const ui = UI[lang];
-  const scopeText = ui.scopeLabel(scope);
 
   if (!sub) return renderAll(cwd);
 
@@ -183,10 +202,11 @@ export function configCommand(args: string, cwd = process.cwd()): string {
     const raw = tokens[2];
     if (!key || raw === undefined) return `${ui.missingArgs} ${ui.usage}`;
     const parsed = parseConfigValue(key, raw);
-    if (!parsed.ok) return parsed.error;
+    if (!parsed.ok) return formatConfigValueError(parsed.error, lang);
     const patch = setNested({}, key, parsed.value) as unknown as Parameters<typeof updateConfig>[0];
     updateConfig(patch, { scope, cwd });
-    return `${chalk.dim(key + ' =')} ${maskValue(key, parsed.value)} ${chalk.dim(`(${scopeText})`)}`;
+    const resultUi = key === 'language' ? UI[langOf(parsed.value)] : ui;
+    return `${chalk.dim(key + ' =')} ${maskValue(key, parsed.value)} ${chalk.dim(`(${resultUi.scopeLabel(scope)})`)}`;
   }
 
   if (sub === 'unset') {
@@ -198,7 +218,8 @@ export function configCommand(args: string, cwd = process.cwd()): string {
     if (!raw || !deleteNested(raw, key)) return `${key} ${ui.cmdNotSet}`;
     pruneEmptyParents(raw, key);
     writeConfigFile(file, raw);
-    return `${chalk.dim(key)} ${ui.removed(scopeText)}`;
+    const resultUi = UI[langOf(loadConfig(cwd).language)];
+    return `${chalk.dim(key)} ${resultUi.removed(resultUi.scopeLabel(scope))}`;
   }
 
   return `${ui.unknownSub(sub)} ${ui.usage}`;
@@ -283,9 +304,10 @@ export function configPanelSet(
   raw: string,
   scope: ConfigPanelScope,
   cwd = process.cwd(),
+  language?: Lang,
 ): ConfigPanelSetResult {
   const parsed = parseConfigValue(key, raw);
-  if (!parsed.ok) return parsed;
+  if (!parsed.ok) return { ok: false, error: formatConfigValueError(parsed.error, language ?? langOf(loadConfig(cwd).language)) };
   const patch = setNested({}, key, parsed.value) as unknown as Parameters<typeof updateConfig>[0];
   updateConfig(patch, { scope, cwd });
   return { ok: true, value: parsed.value };

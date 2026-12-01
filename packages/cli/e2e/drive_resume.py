@@ -307,8 +307,7 @@ def check_external_exit(label, trigger_exit, expected_code, node_args=()):
         wait_exit_called = True
         exited, code = wait_exit(pid, fd, out)
         check(f"p4 {label} exit code", exited and code == expected_code, f"code={code}")
-        reason = f"{label} (Error)" if expected_code != 0 else label
-        check(f"p4 {label} exit reason", f"Shenlan stopped ({reason}).".encode() in out)
+        check(f"p4 {label} exit reason", f"Shenlan stopped ({label}).".encode() in out)
         sid = resume_id_from(out)
         check(f"p4 {label} resume hint", sid is not None, f"sid={sid}")
         msgs = jsonl_messages(sid) if sid else None

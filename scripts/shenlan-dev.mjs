@@ -70,4 +70,6 @@ if (previousSignature !== signature || !outputsExist()) {
 
 const cli = join(repoDir, 'packages', 'cli', 'dist', 'index.js');
 process.argv = [process.execPath, cli, ...process.argv.slice(2)];
+// The source checkout version is independent of the published npm package.
+process.env.SHENLAN_NO_UPDATE_CHECK = '1';
 await import(pathToFileURL(cli).href);

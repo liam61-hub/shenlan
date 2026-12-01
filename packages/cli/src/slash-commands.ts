@@ -3,6 +3,8 @@
  * 其他以 / 开头的输入（如绝对路径 /Users/...）按普通用户消息提交，
  * 避免粘贴路径被误判为未知命令。
  */
+import { slashDescriptions } from './i18n.js';
+import type { Lang } from '@shenlan/core';
 
 /** 已注册斜杠命令（含别名），命令路由与 Tab 补全共用 */
 export const SLASH_COMMANDS = [
@@ -19,6 +21,7 @@ export const SLASH_COMMANDS = [
   '/sessions',
   '/plan',
   '/agents', '/a',
+  '/status',
   '/cost',
   '/prices',
   '/update',
@@ -35,40 +38,13 @@ export const SLASH_COMMANDS = [
   '/queue',
 ] as const;
 
-/** 斜杠命令说明（联想列表展示用，对齐 Claude Code /mcp 的 name + description 行） */
-export const SLASH_COMMAND_DESCRIPTIONS: Record<string, string> = {
-  '/help': '显示命令帮助',
-  '/h': '显示命令帮助',
-  '/model': '切换模型',
-  '/keys': '管理 API Key（掩码显示，全局/项目级）',
-  '/security': '提交时安全检查（pre-commit 钩子）',
-  '/goal': '长任务目标模式（/goal <目标>，pause|resume|clear）',
-  '/mcp': '管理 MCP servers',
-  '/skills': '列出已安装 skills',
-  '/memory': '查看本地记忆（edit <name> 编辑 / rm 删除 / open 目录）',
-  '/config': '查看/修改配置项（get|set|unset，Tab 补全键路径）',
-  '/permissions': '查看权限模式和项目授权，revoke <id> 可撤销',
-  '/sessions': '列出会话',
-  '/plan': '计划模式 / 计划落盘',
-  '/agents': '子代理分解执行任务',
-  '/cost': '查看本会话成本',
-  '/prices': '查看价格表（/prices check 手动同步）',
-  '/update': '立即检查 shenlan CLI 新版本',
-  '/context': '上下文构成与压缩阈值',
-  '/compact': '手动压缩上下文',
-  '/undo': '撤销快照恢复',
-  '/pitfall': '查看坑记录（add 添加 / import 从 CLAUDE.md·AGENTS.md 导入）',
-  '/trash': '回收站管理',
-  '/temp': '查看快照数量',
-  '/audit': '会话与模型审计',
-  '/cleanup': '清理快照文件',
-  '/clear': '清空会话',
-  '/stop': '停止当前任务',
-  '/queue': 'View, resume, or clear queued messages',
-  '/quit': '退出',
-  '/exit': '退出',
-  '/q': '退出',
-};
+/** English default for callers that need a stable description table. */
+export const SLASH_COMMAND_DESCRIPTIONS = slashDescriptions('en');
+
+/** Returns command descriptions in the selected UI language. */
+export function slashCommandDescriptions(language: Lang = 'en'): Record<string, string> {
+  return slashDescriptions(language);
+}
 
 const SLASH_COMMAND_SET = new Set<string>(SLASH_COMMANDS);
 

@@ -67,6 +67,67 @@ describe('computePanelWindow — 组标题行计入面板高度预算', () => {
 });
 
 describe('ModelPanel 渲染 — 分组展示', () => {
+  it('uses configured English for fixed labels and keeps model IDs intact', async () => {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1 } });
+    const { unmount } = render(React.createElement(TuiHarness, {
+      state,
+      config: {
+        model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
+        permissions: { mode: 'default', allow: [], deny: [] },
+        skills: [], mcpServers: [], language: 'en',
+      },
+      termHeight: 30,
+      termWidth: 100,
+    }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true });
+    const deadline = Date.now() + 3000;
+    let raw = '';
+    while (Date.now() < deadline) {
+      raw = Buffer.concat(chunks).toString('utf8');
+      if (raw.includes('Select model')) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    unmount();
+    const plain = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+    expect(plain).toContain('Select model');
+    expect(plain).toContain('Choose a default model');
+    expect(plain).toContain('deepseek-v4-flash');
+    expect(plain).not.toContain('选择后成为默认模型');
+  });
+
+  it('uses configured Chinese for fixed labels while retaining technical identifiers', async () => {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1 } });
+    const { unmount } = render(React.createElement(TuiHarness, {
+      state,
+      config: {
+        model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
+        permissions: { mode: 'default', allow: [], deny: [] },
+        skills: [], mcpServers: [], language: 'zh-CN',
+      },
+      termHeight: 30,
+      termWidth: 100,
+    }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true });
+    const deadline = Date.now() + 3000;
+    let raw = '';
+    while (Date.now() < deadline) {
+      raw = Buffer.concat(chunks).toString('utf8');
+      if (raw.includes('选择模型')) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    unmount();
+    const plain = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+    expect(plain).toContain('选择模型');
+    expect(plain).toContain('deepseek-v4-flash');
+    expect(plain).toContain('DeepSeek（官方 API）');
+  });
+
   it('组标题行显示、模型编号连续无跳号、不触发整屏清屏', async () => {
     const stdout = makeTtyStream('stdout');
     // 必须传假 stdin：CI（无 TTY）下 process.stdin 不支持 raw mode，Ink 会渲染错误页

@@ -122,9 +122,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        if b"task relevance classifier" in body or b"task classifier" in body:
-            verdict = "related" if b"task relevance classifier" in body else "general"
-            data = {"choices": [{"message": {"role": "assistant", "content": verdict}}]}
+        if b"task classifier" in body:
+            data = {"choices": [{"message": {"role": "assistant", "content": "general"}}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

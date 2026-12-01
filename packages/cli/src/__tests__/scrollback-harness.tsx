@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { Box, Static } from 'ink';
 import { AppContext } from '../context.js';
 import type { AppContextType, AppState, AppAction } from '../context.js';
-import type { ShenlanConfig } from '@shenlan/core';
+import type { Lang, ShenlanConfig } from '@shenlan/core';
 import { DynamicRegion } from '../components/DynamicRegion.js';
 import { InputBox } from '../components/InputBox.js';
 import { buildFrozenItems } from '../frozen-items.js';
@@ -62,13 +62,15 @@ const testConfig: ShenlanConfig = {
   mcpServers: [],
 };
 
-export function TuiHarness({ state, termHeight = 40, termWidth = 100 }: {
+export function TuiHarness({ state, config = testConfig, language, termHeight = 40, termWidth = 100 }: {
   state: AppState;
+  config?: ShenlanConfig;
+  language?: Lang;
   termHeight?: number;
   termWidth?: number;
 }) {
   const ctx: AppContextType = {
-    config: testConfig,
+    config: language ? { ...config, language } : config,
     mode: 'default',
     model: 'test-model',
     termWidth,

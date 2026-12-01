@@ -4,7 +4,7 @@
  * 从 InputBox 内联块抽出（文件名不叫 context.ts：那个名字已被 AppContext 占用）。
  * 只做计算与格式化，不碰 Ink/dispatch。
  */
-import type { Message, ShenlanConfig } from '@shenlan/core';
+import type { Lang, Message, ShenlanConfig } from '@shenlan/core';
 import {
   estimateTotalTokens,
   isSummaryMessage,
@@ -14,6 +14,7 @@ import {
 } from '@shenlan/core';
 import { formatTokens } from '../render.js';
 import type { CompressionRecord } from '../repl.js';
+import { langOf, REPORT_UI } from '../i18n.js';
 
 export interface ContextReportInput {
   messages: Message[];
@@ -35,7 +36,8 @@ export interface ContextReportInput {
  * 本次进程根本没跑过，任何缓存都不可靠。注意这反映的是「现在重建 prompt 会注入什么」，
  * 与本会话实际已注入的内容可能不同（system prompt 每会话只构建一次）。
  */
-export function buildContextReport(input: ContextReportInput): string[] {
+export function buildContextReport(input: ContextReportInput, language?: Lang): string[] {
+  const ui = REPORT_UI[langOf(language)];
   const { messages, config, history, contextWindow } = input;
 
   const total = estimateTotalTokens(messages);
@@ -59,9 +61,12 @@ export function buildContextReport(input: ContextReportInput): string[] {
   const limit = Math.min(config.context?.autoCompactTokenLimit ?? 200_000, windowLimit);
 
   const lines = [
-    `  ~${formatTokens(total)} tokens / ${messages.length} msgs（自动压缩阈值 ${formatTokens(limit)}）`,
-    `  system ${formatTokens(sysTokens)} · 摘要 ${formatTokens(summaryTokens)} · 最近${keepTurns}轮 ${formatTokens(recentTokens)} · 工具结果 ${formatTokens(toolTokens)} · 中间历史 ${formatTokens(middleTokens)}`,
-    `  toolOutputLimit=${formatTokens(config.context?.toolOutputLimitChars ?? 8000)} chars`,
+    ui.context.total(formatTokens(total), messages.length, formatTokens(limit)),
+    ui.context.breakdown(
+      formatTokens(sysTokens), formatTokens(summaryTokens), keepTurns,
+      formatTokens(recentTokens), formatTokens(toolTokens), formatTokens(middleTokens),
+    ),
+    ui.context.toolOutputLimit(formatTokens(config.context?.toolOutputLimitChars ?? 8000)),
   ];
 
   const mem = buildMemorySection(input.cwd ?? process.cwd(), {
@@ -69,11 +74,11 @@ export function buildContextReport(input: ContextReportInput): string[] {
     autoSave: config.memory?.autoSave ?? true,
   });
   if (mem.text) {
-    const folded = mem.foldedCount > 0 ? `，已折叠 ${mem.foldedCount} 条` : '';
+    const folded = mem.foldedCount > 0 ? ui.context.folded(mem.foldedCount) : '';
     // 预算是配置值，原样显示（不走 formatTokens：4096 会被缩成 "4.1k"，
     // 而用户要照它改 context.maxMemoryTokens）
     lines.push(
-      `  记忆 ~${formatTokens(mem.tokens)} tokens / 预算 ${mem.budget}（${mem.entryCount} 条${folded}）`,
+      ui.context.memory(formatTokens(mem.tokens), mem.budget, mem.entryCount, folded),
     );
   }
 
@@ -82,25 +87,25 @@ export function buildContextReport(input: ContextReportInput): string[] {
     maxTokens: config.context?.maxMemoryTokens ?? DEFAULT_MEMORY_TOKEN_BUDGET,
   });
   if (rules.files > 0 || rules.pathsCount > 0) {
-    const folded = rules.folded > 0 ? `，已折叠 ${rules.folded} 条` : '';
+    const folded = rules.folded > 0 ? ui.context.folded(rules.folded) : '';
     const pathsNote = rules.pathsCount > 0
-      ? `；paths 条件规则 ${rules.pathsCount} 条按轮注入`
+      ? ui.context.pathsPerTurn(rules.pathsCount)
       : '';
     lines.push(
-      `  规则 ~${formatTokens(rules.tokens)} tokens（${rules.files} 个文件${folded}${pathsNote}）`,
+      ui.context.rules(formatTokens(rules.tokens), rules.files, folded, pathsNote),
     );
   }
 
   if (history.length > 0) {
     const recent = history.slice(-3).map((h) =>
-      ` ${h.time.toLocaleTimeString('zh-CN', { hour12: false })} ${h.method === 'llm' ? 'LLM' : '规则'} -${formatTokens(h.savedTokens)}`
+      ` ${h.time.toLocaleTimeString(langOf(language) === 'zh-CN' ? 'zh-CN' : 'en-US', { hour12: false })} ${h.method === 'llm' ? ui.context.llmMethod : ui.context.ruleMethod} -${formatTokens(h.savedTokens)}`
     ).join('');
-    lines.push(`  压缩记录: ${history.length} 次${recent}`);
+    lines.push(ui.context.compressionHistory(history.length, recent));
   }
   if (total > limit) {
-    lines.push('  建议: /compact 手动压缩，或 /clear 新开会话');
+    lines.push(ui.context.compactAdvice);
   } else if (summaryMsgs.length > 0) {
-    lines.push('  提示: 上下文已含压缩摘要，继续输入可接着跑');
+    lines.push(ui.context.summaryPresent);
   }
 
   return lines;
