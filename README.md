@@ -241,8 +241,13 @@ shenlan/
 | `qwen3.8-max` | 最强推理（视觉） | 128K tokens |
 | `qwen3.8-2.4t-a95b` | 最强推理 | 128K tokens |
 | `qwen-vl-max` | 最强（视觉） | 131K tokens |
-| `gpt-5.4` | 强推理（视觉） | 400K tokens |
-| `gpt-5.4-mini` | 快速/经济 | 400K tokens |
+| `gpt-6.2-sol` | 均衡（视觉） | 1.05M tokens |
+| `gpt-6.2-astra` | 最强推理（视觉） | 1.05M tokens |
+| `gpt-6.1-terra` | 均衡（视觉） | 1.05M tokens |
+| `gpt-6.1-sol` | 均衡（视觉） | 1.05M tokens |
+| `gpt-6-astra` | 最强推理（视觉） | 1.05M tokens |
+| `gpt-6-sol` | 均衡（视觉） | 1.05M tokens |
+| `gpt-6-luna` | 快速/经济（视觉） | 1.05M tokens |
 <!-- model-table:end -->
 
 Routing defaults to cost-first: models are picked dynamically by effective price (manual > auto-synced > built-in) — the cheapest for routine tasks, and the strongest for coding, reasoning, and long contexts. `/model auto|cost-first|quality-first|<model name>` switches and persists the policy (restored on restart). The model table is generated from the code catalog (`MODEL_CATALOG`) via `npm run docs:models`.
