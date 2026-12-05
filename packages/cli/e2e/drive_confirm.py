@@ -17,7 +17,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, response_json, write_fixture_sse
 
 PORT = 0  # Let the OS reserve an available local port.
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
@@ -85,7 +85,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         with lock:
             count += 1
@@ -95,14 +95,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         fn = script[n - 1] if n <= len(script) else (lambda: {"choices": [{"delta": {"content": "（后续回复）"}}]})
         delta = fn()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 10},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 10, "output_tokens": 10})
 
     def log_message(self, *args):
         pass
@@ -225,7 +218,7 @@ before = len(out)
 send("写一个文件 d")
 check("popup D shown", wait_for(lambda: "要创建这个文件吗？" in clean_text(out[before:]), drain))
 os.write(fd, b"\x03")
-check("abort error shown", wait_until("已终止"))
+check("abort notice shown", wait_until("已停止"))
 
 # 5) shell 弹窗：按 y（sleep 2）
 send("跑个命令")

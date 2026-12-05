@@ -20,6 +20,7 @@ import signal
 import socketserver
 import threading
 import time
+from pty_fixture import response_json, write_fixture_sse
 
 PORT = 9910
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
@@ -105,7 +106,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps(response_json("general")).encode())
             return
         try:
             json.loads(body)
@@ -121,14 +122,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         fn = script[n - 1] if n <= len(script) else (lambda: text_delta("（结束）"))
         delta = fn()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 100, "output_tokens": 10})
 
     def log_message(self, *args):
         pass

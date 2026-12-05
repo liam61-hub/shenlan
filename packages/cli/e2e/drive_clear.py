@@ -22,6 +22,7 @@ import threading
 import time
 from terminal_text import plain_terminal_text
 import re
+from pty_fixture import response_json, write_fixture_sse
 
 PORT = 9912
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
@@ -49,7 +50,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "general"}}]}).encode())
+            self.wfile.write(json.dumps(response_json("general")).encode())
             return
         with lock:
             count += 1
@@ -58,14 +59,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         delta = {"choices": [{"delta": {"content": "第%d次回复。" % n}}]}
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 10, "output_tokens": 5})
 
     def log_message(self, *args):
         pass

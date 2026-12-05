@@ -1,7 +1,7 @@
 /**
  * LLM 任务分类路由 — flash 一次性分类替代关键词启发式（失败回退启发式）
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ShenlanConfig } from '@shenlan/core';
 
 // 仅 mock chat（分类调用），其余 core 保持真实实现
@@ -10,7 +10,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
   return { ...actual, chat: vi.fn() };
 });
 
-import { chat, DEFAULT_CONFIG } from '@shenlan/core';
+import { chat, DEFAULT_CONFIG, providerEnvVars } from '@shenlan/core';
 import {
   routeModelAsync,
   routeModelSticky,
@@ -24,6 +24,8 @@ function configWith(providerKeys: Record<string, string>): ShenlanConfig {
 }
 
 describe('routeModelAsync — LLM 一次性任务分类', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
     vi.clearAllMocks();
     enableAuto();
@@ -89,6 +91,9 @@ describe('routeModelAsync — LLM 一次性任务分类', () => {
   });
 
   it('OpenAI-only 异步路由：普通任务选 Sol，复杂任务选 Astra，并用 Luna 分类', async () => {
+    for (const provider of ['deepseek', 'qwen', 'bailian', 'openai', 'doubao', 'zhipu', 'kimi', 'anthropic', 'gemini']) {
+      for (const name of providerEnvVars(provider)) vi.stubEnv(name, '');
+    }
     const config = configWith({ openai: 'sk-openai' });
     vi.mocked(chat).mockResolvedValueOnce({
       id: 'x', model: 'm',

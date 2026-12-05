@@ -23,7 +23,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, fixture_messages, response_json, write_fixture_sse
 
 PORT = 0  # Let the OS reserve an available local port.
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
@@ -91,7 +91,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         try:
             parsed = json.loads(body)
@@ -99,7 +99,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parsed = {}
         with lock:
             count += 1
-        joined = json.dumps(parsed.get("messages", []), ensure_ascii=False)
+        messages = fixture_messages(parsed)
+        joined = json.dumps(messages, ensure_ascii=False)
 
         global saw_injection
         if "Complete this subtask independently" in joined:
@@ -107,7 +108,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "[background task" in joined:
             saw_injection = FINDING in joined and "bg-probe" in joined
             content = "已结合后台调研结论作答。"
-        elif any(message.get("role") == "tool" for message in parsed.get("messages", [])):
+        elif any(message.get("role") == "tool" for message in messages):
             content = "后台任务进行中。"
         else:
             content = None  # 工具调用轮
@@ -117,14 +118,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         delta = text_delta(content) if content else bg_tool_delta()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 100, "output_tokens": 10})
 
     def log_message(self, *args):
         pass

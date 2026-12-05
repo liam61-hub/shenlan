@@ -25,7 +25,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, response_json, write_fixture_sse
 
 PORT = 0
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
@@ -114,11 +114,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
         if b"task relevance classifier" in body or b"task classifier" in body:
-            content = "related" if b"task relevance classifier" in body else "coding"
+            content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         try:
             parsed = json.loads(body)
@@ -137,14 +137,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         fn = script[n - 1] if n <= len(script) else (lambda: text_delta("（结束）"))
         delta = fn()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 100, "output_tokens": 10})
 
     def log_message(self, *args):
         pass
@@ -215,7 +208,7 @@ drain(2.0)
 send("/compact")
 expect(wait_text("上下文已压缩"), "compact completed")
 send("/model deepseek-v4-pro")
-expect(wait_text("switched to:"), "model command completed")
+expect(wait_text("已切换到：deepseek-v4-pro"), "model command completed")
 send("/model")
 drain(0.5)
 # /model opens an interactive selector; close it before submitting another task.

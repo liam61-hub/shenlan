@@ -89,6 +89,18 @@ def response_messages(request):
     return messages
 
 
+def fixture_messages(request):
+    """Expose either supported request protocol as the same fixture message list."""
+    messages = request.get("messages")
+    if isinstance(messages, list):
+        return messages
+    converted = response_messages(request)
+    instructions = request.get("instructions")
+    if isinstance(instructions, str) and instructions:
+        return [{"role": "system", "content": instructions}, *converted]
+    return converted
+
+
 def response_json(content, *, usage=None, model="fixture-model"):
     """Build a completed Responses API JSON payload for a local mock endpoint."""
     value = {
@@ -103,21 +115,23 @@ def response_json(content, *, usage=None, model="fixture-model"):
 
 
 def response_sse(content=None, *, tool=None, usage=None, model="fixture-model"):
-    """Yield semantic Responses SSE records for text or a single function call."""
+    """Yield semantic Responses SSE records for text or one or more function calls."""
     events = []
     output = []
     if tool:
-        call_id = tool.get("id", "fixture_call")
-        function = tool.get("function", {})
-        name = function.get("name", "")
-        arguments = function.get("arguments", "{}")
-        item_id = "fc_fixture"
-        item = {"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": ""}
-        events.append(("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": item}))
-        events.append(("response.function_call_arguments.delta", {
-            "type": "response.function_call_arguments.delta", "item_id": item_id, "call_id": call_id, "delta": arguments,
-        }))
-        output = [{"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments}]
+        calls = tool if isinstance(tool, list) else [tool]
+        for index, call in enumerate(calls):
+            call_id = call.get("id", "fixture_call_%d" % index)
+            function = call.get("function", {})
+            name = function.get("name", "")
+            arguments = function.get("arguments", "{}")
+            item_id = "fc_fixture_%d" % index
+            item = {"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": ""}
+            events.append(("response.output_item.added", {"type": "response.output_item.added", "output_index": index, "item": item}))
+            events.append(("response.function_call_arguments.delta", {
+                "type": "response.function_call_arguments.delta", "item_id": item_id, "call_id": call_id, "delta": arguments,
+            }))
+            output.append({"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments})
     else:
         text = content or ""
         if text:
@@ -134,6 +148,18 @@ def write_response_sse(stream, content=None, *, tool=None, usage=None, model="fi
     for event, data in response_sse(content, tool=tool, usage=usage, model=model):
         stream.write(("event: " + event + "\ndata: " + data + "\n\n").encode())
         stream.flush()
+
+
+def write_fixture_sse(stream, chat_delta, *, usage=None, model="fixture-model"):
+    """Translate a compact Chat Completions fixture delta to Responses SSE."""
+    choices = chat_delta.get("choices") or []
+    delta = choices[0].get("delta", {}) if choices else {}
+    calls = delta.get("tool_calls") or []
+    tools = [
+        {"id": call.get("id", "fixture_call_%d" % index), "function": call.get("function", {})}
+        for index, call in enumerate(calls)
+    ]
+    write_response_sse(stream, content=delta.get("content") or "", tool=tools or None, usage=usage, model=model)
 
 
 def clean_text(output):

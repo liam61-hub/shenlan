@@ -25,7 +25,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, fixture_messages, response_json, write_fixture_sse
 
 PORT = 0
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
@@ -100,7 +100,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         try:
             parsed = json.loads(body)
@@ -111,9 +111,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = count
 
         model = parsed.get("model", "unknown")
-        tools = [t.get("function", {}).get("name") for t in (parsed.get("tools") or [])]
-        system = ""
-        for m in (parsed.get("messages") or []):
+        tools = [t.get("name") or t.get("function", {}).get("name") for t in (parsed.get("tools") or [])]
+        system = parsed.get("instructions", "")
+        for m in fixture_messages(parsed):
             if m.get("role") == "system":
                 system = m.get("content") or ""
         with open(LOG, "a") as f:
@@ -125,14 +125,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         fn = script[n - 1] if n <= len(script) else (lambda: text_delta("（结束）"))
         delta = fn()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 50, "completion_tokens": 10},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 50, "output_tokens": 10})
 
     def log_message(self, *args):
         pass
@@ -234,11 +227,18 @@ if os.path.exists(index_file):
     check("索引行格式", "- [use-pnpm](use-pnpm.md) — Use pnpm for installs" in index)
 
 send("/memory")
-check("memory 列表显示开关状态", wait_until("Auto memory: ON（/memory on|off 切换）"))
-check("memory 列表显示新条目", wait_until("use-pnpm — Use pnpm for installs (project)"))
+check("memory 列表显示开关状态", wait_until("自动记忆：开启（/memory on|off 切换）"))
+check("memory 列表显示新条目", wait_until("use-pnpm — Use pnpm for installs (项目)"))
 
 send("/memory off")
-check("memory off 写回配置", wait_until("Auto memory: OFF（已写入"))
+off_notice = wait_until("自动记忆：关闭")
+try:
+    with open(os.path.join(WORK, ".shenlan", "config.json"), encoding="utf-8") as config_file:
+        config = json.load(config_file)
+    off_persisted = config.get("memory", {}).get("autoSave") is False
+except (OSError, json.JSONDecodeError):
+    off_persisted = False
+check("memory off 写回配置", off_notice and off_persisted)
 
 send("再跑一个任务")
 check("task after memory off completed", wait_until("好的。"))
@@ -257,11 +257,11 @@ check("restarted task completed", wait_until("重启后的回答。"))
 send("/memory rm use-pnpm")
 check("rm 弹出确认", wait_until("要删除这条记忆吗？"))
 os.write(fd, b"y")
-check("rm 删除反馈", wait_until("Memory deleted"))
+check("rm 删除反馈", wait_until("已删除记忆："))
 check("主题文件已删除", not os.path.exists(topic_file))
 check("MEMORY.md 已删除", not os.path.exists(index_file))
 send("/memory")
-check("删除后列表为空", wait_until("No memories"))
+check("删除后列表为空", wait_until("暂无记忆"))
 
 exit2 = quit_cli(pid, fd)
 check("会话 2 退出码 0", exit2 == 0, "code=%s" % exit2)

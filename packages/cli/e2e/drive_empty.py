@@ -19,7 +19,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, fixture_messages, response_json, write_fixture_sse
 
 PORT = 0  # Let the OS reserve an available local port.
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
@@ -91,7 +91,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         try:
             parsed = json.loads(body)
@@ -100,7 +100,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock:
             count += 1
             n = count
-            msgs = parsed.get("messages", [])
+            msgs = fixture_messages(parsed)
             bad = [m for m in msgs if m.get("role") == "assistant"
                    and not m.get("content") and not m.get("tool_calls")]
             payload_checks.append({"n": n, "bad_count": len(bad), "user_msgs": sum(1 for m in msgs if m.get("role") == "user")})
@@ -109,11 +109,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         fn = script[n - 1] if n <= len(script) else (lambda: text_delta("（结束）"))
         delta = fn()
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 10}}
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 10, "output_tokens": 10})
 
     def log_message(self, *args):
         pass
@@ -188,7 +184,7 @@ check("follow-up works", wait_until("一切正常。"))
 
 # 3) 再来 → 连续两次空回复 → 提示并收尾，之后仍可用
 send("再来")
-check("double-empty notice", wait_until("模型返回了空回复，本次运行未产生输出"))
+check("double-empty notice", wait_until("模型返回空回复，本次运行没有输出"))
 send("还能用吗")
 check("usable after empty", wait_until("最后正常。"))
 

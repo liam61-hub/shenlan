@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit as child_exit
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit as child_exit, fixture_messages, response_json, write_fixture_sse
 
 PORT = 0
 # scratch 目录可用环境变量覆盖（默认 /private/tmp/shenlan-pty-check）
@@ -88,12 +88,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": content, "finish_reason": "stop"}}]}).encode())
+            self.wfile.write(json.dumps(response_json(content)).encode())
             return
         try:
             parsed = json.loads(body)
         except Exception:
             parsed = {}
+        parsed["messages"] = fixture_messages(parsed)
         with lock:
             count += 1
             requests.append(parsed)
@@ -107,14 +108,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         delta = {"choices": [{"delta": {"content": "resume 后 mock 回复。"}}]}
-        self.wfile.write(("data: " + json.dumps(delta) + "\n\n").encode())
-        done = {
-            "choices": [{"delta": {}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
-        }
-        self.wfile.write(("data: " + json.dumps(done) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_fixture_sse(self.wfile, delta, usage={"input_tokens": 5, "output_tokens": 5})
 
     def log_message(self, *args):
         pass
@@ -157,7 +151,7 @@ def send(text):
     os.write(fd, b"\r")
 
 
-if not wait_for(lambda: "Resumed session" in clean_text(out) and "❯" in clean_text(out), drain):
+if not wait_for(lambda: any(label in clean_text(out) for label in ("Resumed session", "已恢复会话")) and "❯" in clean_text(out), drain):
     raise AssertionError("Resumed input did not become ready")
 send("继续")
 replied = wait_for(lambda: "resume 后 mock 回复。" in clean_text(out), drain)
@@ -187,7 +181,7 @@ def expect(cond, label):
         failed.append(label)
 
 
-expect("Resumed session" in visible_text, "resume 横幅显示")
+expect(any(label in visible_text for label in ("Resumed session", "已恢复会话")), "resume 横幅显示")
 expect("↳ write a.txt: done" in visible_text, "旧工具行保持单行摘要（↳）")
 expect("✏️" not in text, "恢复历史不出现文件变更卡片")
 expect("Write(a.txt)" not in visible_text, "restored tool output has no modern file card")

@@ -128,8 +128,9 @@ def check(name, condition, detail=""):
 
 
 check("input ready", wait_for(lambda: "❯" in plain_terminal_text(out), drain))
+panel_start = len(out)
 enter_command("/model")
-check("model panel opens", wait_until("gpt-6.2-astra"))
+check("model panel opens", wait_until("1. Default (automatic routing)", since=panel_start))
 press(b"\x1b[B")
 press(b"\x1b[B")
 check("down selects Astra", wait_for(lambda: re.search(r"❯\s+3\.\s+gpt-6\.2-astra", plain_terminal_text(out)) is not None, drain))
@@ -150,28 +151,50 @@ config = json.loads(CONFIG.read_text(encoding="utf-8"))
 check("Esc discards draft", config.get("modelEfforts", {}).get("gpt-6.2-astra") == "high")
 
 # Session-only applies the draft to runtime but does not write it. Enter then persists it.
+session_panel_start = len(out)
 enter_command("/model")
-wait_until("gpt-6.2-astra")
+check("session-only model panel opens", wait_until("1. Default (automatic routing)", since=session_panel_start))
 press(b"\x1b[B")
 press(b"\x1b[B")
+astra_pattern = re.compile(r"❯\s+3\.\s+gpt-6\.2-astra")
+check(
+    "Astra selected for session-only change",
+    wait_for(lambda: astra_pattern.search(plain_terminal_text(out[session_panel_start:])) is not None, drain),
+)
+draft_start = len(out)
 press(b"\x1b[D")
-check("second draft is medium", wait_effort("medium"))
+check("second draft is medium", wait_effort("medium", since=draft_start))
+session_switch_start = len(out)
 press(b"s")
-check("session-only switch completes", wait_until("switched to: gpt-6.2-astra (this session only)"))
+check(
+    "session-only switch completes",
+    wait_until("switched to: gpt-6.2-astra (this session only)", since=session_switch_start),
+)
 config = json.loads(CONFIG.read_text(encoding="utf-8"))
 check("s does not persist effort", config.get("modelEfforts", {}).get("gpt-6.2-astra") == "high")
 
+save_panel_start = len(out)
 enter_command("/model")
-wait_until("gpt-6.2-astra")
+check("save model panel opens", wait_until("1. Default (automatic routing)", since=save_panel_start))
+check(
+    "Astra selected before saving",
+    wait_for(lambda: astra_pattern.search(plain_terminal_text(out[save_panel_start:])) is not None, drain),
+)
+check("medium effort restored", wait_effort("medium", since=save_panel_start))
+save_start = len(out)
 press(b"\r")
-check("Enter saves model", wait_until("switched to: gpt-6.2-astra (locked)"))
+check("Enter saves model", wait_until("switched to: gpt-6.2-astra (locked)", since=save_start))
 config = json.loads(CONFIG.read_text(encoding="utf-8"))
 check("Enter persists effort", config.get("modelEfforts", {}).get("gpt-6.2-astra") == "medium")
 
 panel_start = len(out)
 enter_command("/model")
-wait_until("gpt-6.2-astra", since=panel_start)
-wait_effort("medium", since=panel_start)
+check("reset model panel opens", wait_until("1. Default (automatic routing)", since=panel_start))
+check(
+    "Astra selected for effort reset",
+    wait_for(lambda: astra_pattern.search(plain_terminal_text(out[panel_start:])) is not None, drain),
+)
+check("effort is restored", wait_effort("medium", since=panel_start))
 change_start = len(out)
 press(b"\x1b[D")
 check("left reaches low effort", wait_effort("low", since=change_start))
