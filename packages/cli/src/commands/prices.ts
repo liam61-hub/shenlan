@@ -46,6 +46,16 @@ export function formatPricesReport(config: ShenlanConfig, language?: Lang): stri
     lines.push(line);
   }
 
+  const longContextPricing = table.find((price) => price.longContextPricing)?.longContextPricing;
+  if (longContextPricing) {
+    lines.push(ui.longContext(
+      longContextPricing.inputTokenThreshold,
+      longContextPricing.inputMultiplier,
+      longContextPricing.outputMultiplier,
+      longContextPricing.cacheReadMultiplier,
+    ));
+  }
+
   // 无内置价的目录模型：按同档回退估算计费，必须显式可见（否则用户以为账面 ¥0 = 免费）
   const unpriced = unpricedCatalogModels();
   if (unpriced.length > 0) {

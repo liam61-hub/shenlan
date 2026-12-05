@@ -23,7 +23,7 @@
  *   model.model 写最终默认模型；全新配置时 model.baseUrl 置空（resolveBaseUrl 按
  *   provider 自动解析，默认模型为 qwen 时自动走 dashscope），已有文件保留原 baseUrl
  *   等字段。重跑向导 = 合并更新（支持先配 deepseek 再补 qwen）。
- * 不写 routing — 保持 cost-first 自动路由。
+ * 不写 routing — 保持 auto 自动路由。
  */
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
@@ -32,6 +32,7 @@ import type { ConfigScope, Lang, ShenlanConfig } from '@shenlan/core';
 import { updateConfig, projectConfigPath, globalConfigPath, loadDotEnvFiles, detectProvider, normalizeBaseUrl, envVarForProvider } from '@shenlan/core';
 import { PROVIDERS, providerById, DISCOVERED_MODEL_LIST_LIMIT, type ProviderDef } from './providers.js';
 import { langOf, WIZARD_UI, type WizardUiStrings } from './i18n.js';
+import { testConnectivity as discoverModels, verifyPresetModel } from './keys.js';
 
 /** 已配置 provider 条目（provider id + 所选模型） */
 export interface ConfiguredProvider {
@@ -185,6 +186,7 @@ async function configureProvider(
   rl: ReturnType<typeof createInterface>,
   provider: ProviderDef,
   ui: WizardUiStrings,
+  language: Lang,
 ): Promise<ConfiguredEntry | null> {
   let baseUrl = '';
   if (provider.custom) {
@@ -219,7 +221,13 @@ async function configureProvider(
   const model = probe.models.length > 0
     ? await selectDiscoveredModel(rl, provider, probe.models, ui)
     : await askModelName(rl, provider, ui);
-  return { provider: provider.id, model, apiKey, baseUrl, probe };
+  if (provider.protocol && !await verifyPresetModel(provider, apiKey, model)) {
+    console.log(chalk.yellow(language === 'zh-CN'
+      ? `模型 ${model} 未通过工具调用验证，已跳过该服务商。`
+      : `Model ${model} did not pass tool calling verification. Skipping this provider.`));
+    return null;
+  }
+  return { provider: provider.id, model, apiKey, baseUrl: provider.protocol ? provider.baseUrl! : baseUrl, probe };
 }
 
 /** /v1/models 探测结果：连通性 + 发现的模型清单（任何失败都降级为空清单） */
@@ -236,30 +244,8 @@ async function requestModels(
   apiKey: string,
   baseUrl?: string,
 ): Promise<ModelProbeResult> {
-  const target = baseUrl ? `${normalizeBaseUrl(baseUrl)}/v1/models` : provider.testUrl;
-  if (!target) {
-    return { ok: false, error: 'no endpoint to verify (base URL required for unknown models)', models: [] };
-  }
-  try {
-    const resp = await fetch(target, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!resp.ok) return { ok: false, status: resp.status, models: [] };
-    let models: string[] = [];
-    try {
-      const body = await resp.json() as { data?: Array<{ id?: unknown }> };
-      if (Array.isArray(body.data)) {
-        models = [...new Set(body.data
-          .map((item) => typeof item?.id === 'string' ? item.id.trim() : '')
-          .filter((id) => id.length > 0 && id.length <= 200))]
-          .slice(0, 1000);
-      }
-    } catch { /* 成功但非 JSON：只做连通性确认 */ }
-    return { ok: true, status: resp.status, models };
-  } catch (err) {
-    return { ok: false, error: (err as Error).message, models: [] };
-  }
+  const result = await discoverModels(provider, apiKey, baseUrl);
+  return { ...result, models: result.models ?? [] };
 }
 
 /** 探测结果单行播报（失败仅黄色提示，不中断向导） */
@@ -304,7 +290,7 @@ export async function runWizard(language: Lang = 'en'): Promise<WizardResult> {
   // 2-3. 每个选中 provider：API Key（空 = 取消）+ 模型；custom 走 baseUrl 三步
   const configured: ConfiguredEntry[] = [];
   for (const provider of selected) {
-    const entry = await configureProvider(rl, provider, ui);
+    const entry = await configureProvider(rl, provider, ui, language);
     if (entry) configured.push(entry);
   }
 
@@ -337,6 +323,15 @@ export async function runWizard(language: Lang = 'en'): Promise<WizardResult> {
     : projectConfigPath(cwd));
   const patch: Record<string, unknown> = { providerKeys };
   if (Object.keys(providerBaseUrls).length > 0) patch.providerBaseUrls = providerBaseUrls;
+  if (configured.some(entry => providerById(entry.provider)?.protocol)) {
+    // Commit native ownership with the credential and endpoint in the same write.
+    patch.providerModels = Object.fromEntries(configured.filter(entry => providerById(entry.provider)?.protocol)
+      .map(entry => [entry.provider, [...new Set([entry.model, ...(entry.probe?.models ?? [])])]]));
+  }
+  const defaultEntry = configured.find(entry => entry.model === defaultModel);
+  if (defaultEntry && providerById(defaultEntry.provider)?.protocol) {
+    patch.routing = { policy: 'manual', lockedModel: defaultModel };
+  }
   if (isFresh) {
     // 全新配置：baseUrl 置空，实际端点由 resolveBaseUrl 按 provider 自动解析
     patch.model = { baseUrl: '', model: defaultModel, maxTokens: 8192 };
@@ -350,6 +345,7 @@ export async function runWizard(language: Lang = 'en'): Promise<WizardResult> {
   //    第 3 步已探测过的条目复用其结果，避免对同一端点重复请求
   for (const c of configured) {
     const def = PROVIDERS.find((p) => p.id === c.provider) ?? providerById('custom')!;
+    if (def.protocol === 'anthropic' || def.protocol === 'gemini') continue; // Native discovery and verification already completed.
     let discovered: string[];
     if (c.probe) {
       process.stdout.write(chalk.dim(ui.testing(def.name)));

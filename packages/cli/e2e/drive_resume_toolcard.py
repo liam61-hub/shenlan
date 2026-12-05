@@ -157,7 +157,7 @@ def send(text):
     os.write(fd, b"\r")
 
 
-if not wait_for(lambda: "已恢复会话" in clean_text(out) and "❯" in clean_text(out), drain):
+if not wait_for(lambda: "Resumed session" in clean_text(out) and "❯" in clean_text(out), drain):
     raise AssertionError("Resumed input did not become ready")
 send("继续")
 replied = wait_for(lambda: "resume 后 mock 回复。" in clean_text(out), drain)
@@ -187,7 +187,7 @@ def expect(cond, label):
         failed.append(label)
 
 
-expect("已恢复会话" in visible_text, "resume 横幅显示")
+expect("Resumed session" in visible_text, "resume 横幅显示")
 expect("↳ write a.txt: done" in visible_text, "旧工具行保持单行摘要（↳）")
 expect("✏️" not in text, "恢复历史不出现文件变更卡片")
 expect("Write(a.txt)" not in visible_text, "restored tool output has no modern file card")

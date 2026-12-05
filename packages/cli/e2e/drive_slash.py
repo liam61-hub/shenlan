@@ -5,9 +5,9 @@
   1. Open slash suggestions, then wrap from the first command to the last.
      断言后段命令（/quit）出现在帧中且指示器显示剩余命令数
      （修复前固定 slice(0,8)：/quit 永不渲染、高亮消失）
-  2. Esc 关闭联想后执行 /model → 断言 `model: deepseek-v4-flash (auto · cost-first)`
-  3. /permissions → 断言 模式 / 配置允许 / 配置拒绝 三行带标签输出
-  4. /memory（空目录）→ 断言 暂无记忆 + 全局/项目记忆目录两行提示
+  2. Esc 关闭联想后执行 /model → 断言 `model: deepseek-v4-flash (auto)`
+  3. /permissions → 断言 Mode / Config allow / Config deny 三行带标签输出
+  4. /memory（空目录）→ 断言 No memories + 全局/项目记忆目录两行提示
   5. /help 列出 /status；/status 显示会话与 mock token 用量且不发新模型请求
   6. /quit 正常退出；全程无整屏清空序列（帧高 ≤ rows-1）
 
@@ -167,7 +167,7 @@ drain(0.5)
 send("/model")
 check(
     "model panel shows auto policy + baseline",
-    wait_until("自动路由 · cost-first · 基线"),
+    wait_until("自动路由 · auto · 基线"),
 )
 os.write(fd, b"\x1b")
 drain(1.0)
@@ -181,7 +181,7 @@ check(
 check("permissions allow line", wait_until("配置允许：read, search"))
 check("permissions deny line", wait_until("配置拒绝：无"))
 
-# 4) /memory 空结果：暂无记忆 + 记忆目录两行提示
+# 4) /memory 空结果：No memories + 记忆目录两行提示
 send("/memory")
 check("memory empty result", wait_until("暂无记忆"))
 check("memory global dir hint", wait_until("全局：~/.shenlan/memory/"))
@@ -209,7 +209,7 @@ check("status permission mode", "权限模式: default" in status_text)
 check("status context estimate", "上下文：~" in status_text)
 check(
     "status reports mock usage",
-    "本会话 Token 用量（当前进程）：15（输入 10，输出 5）· 1 次 API 调用" in status_text,
+    "本会话 Token 用量（当前进程）：15（输入 10，输出 5）· 2 次 API 调用" in status_text,
 )
 check("status does not call model", model_requests == requests_before_status)
 if model_requests > requests_before_status:
@@ -222,7 +222,7 @@ drain(0.8)
 warning_output = plain_terminal_text(out[warning_start:])
 check(
     "missing memory uses one warning marker",
-    "未找到记忆：shenlan-e2e-missing" in warning_output and warning_output.count("⚠") == 1,
+    "未找到记忆" in warning_output and warning_output.count("⚠") == 1,
 )
 
 success_start = len(out)

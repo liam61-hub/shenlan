@@ -17,6 +17,6 @@ Plan Mode 用于只读分析和实施规划；目标模式为长任务提供更�
 
 You can submit follow-up messages while an interactive turn runs. Shenlan sends them in order after each turn is saved. Use `/queue` to list them, `/queue resume` after a failure or interruption, and `/queue clear` to discard unsent messages.
 
-## 成本与模型路由
+## 用量与模型路由
 
-内置 cost-first 与 quality-first 价格路由，并通过 `/cost` 查看 API 返回的会话 token 用量。价格只用于路由与本地费用估算，不代表供应商账单，也不会拦截请求。用户始终使用自己的模型账户，深蓝不托管模型密钥或代收模型费用。
+自动路由依据任务类型与模型能力选择模型；`quality-first` 选择能力档位更高的模型，手动模式固定模型。`/cost` 显示 API 返回的会话 token 用量和成功调用数，不估算费用。用户使用自己的模型 API 账户，深蓝不托管模型密钥或代收模型费用。

@@ -39,7 +39,8 @@ function isToolCall(value: unknown): boolean {
   if (!isRecord(value.function)) return false;
   return typeof value.function.name === 'string'
     && value.function.name.length > 0
-    && typeof value.function.arguments === 'string';
+    && typeof value.function.arguments === 'string'
+    && (value.geminiThoughtSignature === undefined || typeof value.geminiThoughtSignature === 'string');
 }
 
 function isMessage(value: unknown): value is Message {
@@ -54,6 +55,8 @@ function isMessage(value: unknown): value is Message {
   if (value.tool_calls !== undefined) {
     if (value.role !== 'assistant' || !Array.isArray(value.tool_calls) || !value.tool_calls.every(isToolCall)) return false;
   }
+  if (value.responsesItems !== undefined && (value.role !== 'assistant' || !Array.isArray(value.responsesItems)
+    || !value.responsesItems.every(isRecord))) return false;
   if (value.tool_call_id !== undefined) {
     if (value.role !== 'tool' || typeof value.tool_call_id !== 'string' || !value.tool_call_id) return false;
   }

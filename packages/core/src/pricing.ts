@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { detectProvider } from './config.js';
-import { MODEL_CATALOG, catalogModel, type CatalogModel } from './model-catalog.js';
+import { MODEL_CATALOG, catalogModel, type CatalogModel, type LongContextPricing } from './model-catalog.js';
 import { canonicalDeepSeekModel } from './model-aliases.js';
 
 /** 用户手动覆盖（部分字段可缺省：缺省字段回落 auto/内置） */
@@ -62,6 +62,7 @@ export interface PriceTable {
   offPeakCacheReadPrice?: number;
   contextWindow?: number;
   fetchedAt?: string;
+  longContextPricing?: LongContextPricing;
 }
 
 /** 价格文件加载结果（解析/校验问题不静默） */
@@ -92,6 +93,7 @@ function builtinPriceTable(): PriceTable[] {
       offPeakOutputPrice: c.price!.offPeakOutputPrice,
       offPeakCacheReadPrice: c.price!.offPeakCacheReadPrice,
       effectiveDate: c.price!.effectiveDate,
+      longContextPricing: c.price!.longContextPricing,
       source: 'builtin' as const,
     }));
 }
@@ -272,6 +274,7 @@ export function getEffectivePrices(): PriceTable[] {
       offPeakCacheReadPrice: auto.offPeakCacheReadPrice ?? base.offPeakCacheReadPrice,
       contextWindow: auto.contextWindow ?? base.contextWindow,
       fetchedAt: auto.fetchedAt || base.fetchedAt,
+      longContextPricing: base.longContextPricing,
     });
   }
 
@@ -298,6 +301,7 @@ export function getEffectivePrices(): PriceTable[] {
       offPeakCacheReadPrice: base.offPeakCacheReadPrice,
       contextWindow: base.contextWindow,
       fetchedAt: base.fetchedAt,
+      longContextPricing: base.longContextPricing,
     });
   }
 
@@ -348,6 +352,8 @@ export interface CostEstimate {
   source: CostSource;
   /** source='estimated' 时的估算依据模型（供 UI 解释「这个数是怎么来的」） */
   basedOn?: string[];
+  /** Present for models whose Standard rate changes with context length. */
+  pricingContext?: 'short-context' | 'long-context';
 }
 
 /** 回退单价（无内置价模型的保守估算依据） */
@@ -394,12 +400,14 @@ export function fallbackPriceFor(model: string): FallbackPrice | undefined {
 }
 
 /**
- * 估算单次调用成本并标记来源。
- * 生效价格表命中 → source='price'（与 estimateCost 完全一致）；
- * 目录内但无生效价 → source='estimated'（同档回退单价，见 fallbackPriceFor）；
- * 目录外未知模型 → source='unknown' 且 cny=null。
+ * Estimate one request's cost and mark the source.
+ * `promptTokens` excludes cached input; `cacheReadTokens` is a separate input
+ * pool. Both pools count toward the model's long-context input threshold.
+ * A price-table match returns `source='price'`; an unpriced catalog model uses
+ * same-tier fallback rates and returns `source='estimated'`; an unknown model
+ * returns `source='unknown'` with `cny=null`.
  *
- * 费用仅为本地价格表估算；目录外未知模型保持 null，避免显示为免费。
+ * These are local estimates. Unknown models remain null instead of appearing free.
  */
 export function estimateCostDetailed(
   model: string,
@@ -414,7 +422,21 @@ export function estimateCostDetailed(
 
   const price = getPrice(model);
   if (price) {
-    return { cny: calc(price.inputPrice, price.outputPrice, price.cacheReadPrice), source: 'price' };
+    const longPricing = price.longContextPricing;
+    const totalInputTokens = promptTokens + cacheReadTokens;
+    const useLongContext = Boolean(longPricing && totalInputTokens > longPricing.inputTokenThreshold);
+    const inputMultiplier = useLongContext ? longPricing!.inputMultiplier : 1;
+    const outputMultiplier = useLongContext ? longPricing!.outputMultiplier : 1;
+    const cacheReadMultiplier = useLongContext ? longPricing!.cacheReadMultiplier : 1;
+    return {
+      cny: calc(
+        price.inputPrice * inputMultiplier,
+        price.outputPrice * outputMultiplier,
+        price.cacheReadPrice * cacheReadMultiplier,
+      ),
+      source: 'price',
+      ...(longPricing ? { pricingContext: useLongContext ? 'long-context' : 'short-context' } : {}),
+    };
   }
   const fb = fallbackPriceFor(model);
   if (fb) {

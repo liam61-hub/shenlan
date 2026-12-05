@@ -3,8 +3,8 @@
  *
  * 守死三条，防止再退回"缺字形 → 空心"的老路：
  *  1. 实心块**只用背景色**画：输出含青色背景序列（`46m`），且**不含** `█▐▌│▀▄…` 等整块字形；
- *  2. 字形使用发用的半长竖线 `╷`（U+2577，只占下半格）、腿角字形 `▘▝` 和圆点眼睛 `•`；
- *  3. 配色为原来的村民青（前景 `36m` / 背景 `46m`）。
+ *  2. 字形使用发用的半长竖线 `╷`（U+2577，只占下半格）、一行脸、腿角字形 `▘▝` 和圆点眼睛 `•`；
+ *  3. 深色终端保留原来的村民青（前景 `36m` / 背景 `46m`），浅色终端使用固定青蓝色。
  */
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'ink';
@@ -17,9 +17,11 @@ import type { AppContextType } from '../context.js';
 import { baseState, makeTtyStream } from './scrollback-harness.js';
 import { displayWidth } from '../markdown-utils.js';
 
-/** 村民青，必须与 StatusBar 的 LOGO_COLOR 一致 */
+/** 深色终端的原村民青配色 */
 const CYAN_FG = '\x1b[36m';
 const CYAN_BG = '\x1b[46m';
+const LIGHT_CYAN_BLUE_FG = '\x1b[38;2;0;127;150m';
+const LIGHT_CYAN_BLUE_BG = '\x1b[48;2;0;127;150m';
 
 /** 会"缺字形"的整块/半块/方框类码位（这些就是旧版空心的元凶）。 */
 const BLOCKY = /[█▐▌▀▄▛▜▙▟░▒▓▚▞]/;
@@ -36,30 +38,44 @@ const testConfig: ShenlanConfig = {
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
-function renderStatusBar(termWidth = 120): string {
-  const stdout = makeTtyStream('stdout');
-  const stdin = makeTtyStream('stdin');
-  const chunks: Buffer[] = [];
-  stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
-  const ctx = {
-    config: testConfig,
-    mode: 'default',
-    model: 'deepseek-v4-flash',
-    termWidth,
-    termHeight: 40,
-    state: baseState(),
-    dispatch: (() => {}) as unknown as AppContextType['dispatch'],
-  } satisfies AppContextType;
-  const { unmount } = render(
-    React.createElement(
-      AppContext.Provider,
-      { value: ctx },
-      React.createElement(StatusBar, { version: '0.4.88' }),
-    ),
-    { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true },
-  );
-  unmount();
-  return chunks.map(c => c.toString('utf8')).join('');
+function terminalRows(raw: string): string[] {
+  return stripAnsi(raw).split(/\r?\n/).map(line => line.replace(/\r/g, ''));
+}
+
+function renderStatusBar(termWidth = 120, background: 'dark' | 'light' = 'dark'): string {
+  const previousBackground = process.env.SHENLAN_TERMINAL_BACKGROUND;
+  process.env.SHENLAN_TERMINAL_BACKGROUND = background;
+  try {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+    const ctx = {
+      config: testConfig,
+      mode: 'default',
+      model: 'deepseek-v4-flash',
+      termWidth,
+      termHeight: 40,
+      state: baseState(),
+      dispatch: (() => {}) as unknown as AppContextType['dispatch'],
+    } satisfies AppContextType;
+    const { unmount } = render(
+      React.createElement(
+        AppContext.Provider,
+        { value: ctx },
+        React.createElement(StatusBar, { version: '0.4.88' }),
+      ),
+      { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true },
+    );
+    unmount();
+    return chunks.map(c => c.toString('utf8')).join('');
+  } finally {
+    if (previousBackground === undefined) {
+      delete process.env.SHENLAN_TERMINAL_BACKGROUND;
+    } else {
+      process.env.SHENLAN_TERMINAL_BACKGROUND = previousBackground;
+    }
+  }
 }
 
 function withChalkLevel<T>(level: 0 | 1 | 2 | 3, fn: () => T): T {
@@ -92,11 +108,36 @@ describe('StatusBar logo — 紧凑村民头（背景色涂块）', () => {
     expect(raw).toContain(CYAN_BG);
   });
 
-  it('logo 保留腿并压缩到三行八列，信息仍分三行显示', () => {
-    const clean = stripAnsi(withChalkLevel(3, renderStatusBar));
+  it('renders a three-row logo with a one-row face and three top-aligned information rows', () => {
+    const raw = withChalkLevel(3, renderStatusBar);
+    const clean = stripAnsi(raw);
+    const rows = terminalRows(raw);
+    const hairRow = rows.findIndex(line => line.includes('╷'));
+    const eyesRow = rows.findIndex(line => line.includes('•'));
+    const legsRow = rows.findIndex(line => line.includes('▘') || line.includes('▝'));
+    const rawRows = raw.split(/\r?\n/);
+    const backgroundRows = rawRows
+      .map((line, index) => line.includes(CYAN_BG) ? index : -1)
+      .filter(index => index >= 0);
+
     expect([...clean].filter(c => c === '╷')).toHaveLength(6);
+    expect([...clean].filter(c => c === '•')).toHaveLength(2);
     expect([...clean].filter(c => c === '▘')).toHaveLength(2);
     expect([...clean].filter(c => c === '▝')).toHaveLength(2);
+    expect(backgroundRows).toHaveLength(1);
+    expect(hairRow).toBeGreaterThanOrEqual(0);
+    expect(eyesRow - hairRow).toBe(1);
+    expect(legsRow - hairRow).toBe(2);
+    expect(backgroundRows).toEqual([eyesRow]);
+    expect(rows.findIndex(line => line.includes('SHENLAN')) - hairRow).toBe(0);
+    expect(rows.findIndex(line => line.includes('deepseek-v4-flash')) - hairRow).toBe(1);
+    expect(rows.findIndex(line => line.includes(process.cwd())) - hairRow).toBe(2);
+    expect(rows[legsRow]).not.toContain('SHENLAN');
+    expect(rows[legsRow]).not.toContain('deepseek-v4-flash');
+    const logoRows = new Set([hairRow, eyesRow, ...backgroundRows, legsRow]);
+    for (const row of logoRows) {
+      expect(displayWidth(rows[row].slice(0, 8))).toBeLessThanOrEqual(8);
+    }
     expect(clean).toContain('SHENLAN');
     expect(clean).toContain('deepseek-v4-flash');
     expect(clean).toContain(process.cwd());
@@ -109,6 +150,18 @@ describe('StatusBar logo — 紧凑村民头（背景色涂块）', () => {
     expect(raw).toContain('deepseek-v4-flash');
     expect(raw).toContain('NORMAL');
   });
+
+  it('uses a subdued cyan-blue logo palette on a light terminal background', () => {
+    const raw = withChalkLevel(3, () => renderStatusBar(120, 'light'));
+
+    expect(raw).toContain(LIGHT_CYAN_BLUE_FG);
+    expect(raw).toContain(LIGHT_CYAN_BLUE_BG);
+    expect(raw.match(/\x1b\[37m/g)).toHaveLength(2);
+    expect(raw).not.toContain('\x1b[34m');
+    expect(raw).not.toContain('\x1b[44m');
+    expect(raw).not.toContain(CYAN_FG);
+    expect(raw).not.toContain(CYAN_BG);
+  });
 });
 
 it('keeps long working-directory paths below the terminal width', () => {
@@ -119,4 +172,14 @@ it('keeps long working-directory paths below the terminal width', () => {
     expect(text).toContain('/tmp/');
     for (const line of text.split('\n')) expect(displayWidth(line)).toBeLessThan(60);
   } finally { cwd.mockRestore(); }
+});
+
+it('hides the logo and keeps all information rows within a narrow terminal', () => {
+  const raw = withChalkLevel(3, () => renderStatusBar(10));
+  const rows = terminalRows(raw);
+  const clean = stripAnsi(raw);
+
+  expect(clean).not.toMatch(/[╷•▘▝]/);
+  expect(clean).toContain('SHENLAN');
+  for (const line of rows) expect(displayWidth(line)).toBeLessThan(10);
 });

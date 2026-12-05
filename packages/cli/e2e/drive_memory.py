@@ -4,7 +4,7 @@
 场景（对齐计划 Test Plan）：
   1. 启动 CLI，提交「记住：以后都用 pnpm」→ mock 返回 memory_save 工具调用
      → 断言主题文件 + MEMORY.md 索引生成
-  2. /memory → 列表显示新条目（含 project 来源标记）+ 自动记忆：开启
+  2. /memory → 列表显示新条目（含 project 来源标记）+ Auto memory: ON
   3. /memory off → 下一个请求的工具列表不含 memory_save
   4. 重启会话 → system prompt 含索引行；autoSave 仍为 off
   5. 全程无整屏清空序列、两次退出码均 0
@@ -234,11 +234,11 @@ if os.path.exists(index_file):
     check("索引行格式", "- [use-pnpm](use-pnpm.md) — Use pnpm for installs" in index)
 
 send("/memory")
-check("memory 列表显示开关状态", wait_until("自动记忆：开启（/memory on|off 切换）"))
-check("memory 列表显示新条目", wait_until("use-pnpm — Use pnpm for installs (项目)"))
+check("memory 列表显示开关状态", wait_until("Auto memory: ON（/memory on|off 切换）"))
+check("memory 列表显示新条目", wait_until("use-pnpm — Use pnpm for installs (project)"))
 
 send("/memory off")
-check("memory off 写回配置", wait_until("自动记忆：关闭（已写入"))
+check("memory off 写回配置", wait_until("Auto memory: OFF（已写入"))
 
 send("再跑一个任务")
 check("task after memory off completed", wait_until("好的。"))
@@ -249,7 +249,7 @@ check("会话 1 退出码 0", exit1 == 0, "code=%s" % exit1)
 # ===== 会话 2：重启后 system prompt 含索引、autoSave 仍为 off =====
 pid, fd = spawn_cli()
 before_restart = len(out)
-check("session 2 input ready", wait_for(lambda: "❯" in clean_text(out[before_restart:]), drain, timeout=30))
+check("session 2 input ready", wait_for(lambda: "❯" in clean_text(out[before_restart:]), drain))
 send("介绍一下")
 check("restarted task completed", wait_until("重启后的回答。"))
 
@@ -257,11 +257,11 @@ check("restarted task completed", wait_until("重启后的回答。"))
 send("/memory rm use-pnpm")
 check("rm 弹出确认", wait_until("要删除这条记忆吗？"))
 os.write(fd, b"y")
-check("rm 删除反馈", wait_until("已删除记忆："))
+check("rm 删除反馈", wait_until("Memory deleted"))
 check("主题文件已删除", not os.path.exists(topic_file))
 check("MEMORY.md 已删除", not os.path.exists(index_file))
 send("/memory")
-check("删除后列表为空", wait_until("暂无记忆"))
+check("删除后列表为空", wait_until("No memories"))
 
 exit2 = quit_cli(pid, fd)
 check("会话 2 退出码 0", exit2 == 0, "code=%s" % exit2)

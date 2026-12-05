@@ -18,6 +18,7 @@ export function formatHelp(language?: Lang): string {
     `  shenlan skills install <GitHub repository URL> [--project]  ${ui.skillInstall}`,
     `  shenlan security status|install|uninstall|scan   ${ui.security}`,
     `  shenlan audit                    ${ui.audit}`,
+    `  shenlan connections list|add|verify|use|remove   ${ui.connections}`,
     `  shenlan config [get|set|unset <key>]   ${ui.config}`,
   ].join('\n');
 }

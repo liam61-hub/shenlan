@@ -19,7 +19,7 @@ const SAMPLE_BASE: Record<string, unknown> = {
     qwen: '',
   },
   routing: {
-    policy: 'cost-first',
+    policy: 'auto',
     lockedModel: null,
   },
   permissions: {
@@ -119,9 +119,15 @@ export const CONFIG_README_MD = `# shenlan 配置目录
    QWEN_API_KEY=sk-xxx
    \`\`\`
 
+## 配置模型 API 连接
+
+\`shenlan connections add|verify|use|list|remove\` 可配置命名 API 连接，支持 OpenAI 兼容、Anthropic Messages 和 Gemini API。新增时用 \`--api-key-env\` 指定环境变量；CLI 将 API Key 写入权限为 0600 的配置文件。运行 \`verify\` 发送一次工具调用请求，成功后再运行 \`use\` 激活连接。订阅登录方式暂不支持。
+
+也可直接编辑 \`config.json\` 中的 \`modelConnections\` 数组，字段包括 \`id\`、\`name\`、\`protocol\`、\`baseUrl\`、\`apiKey\`、\`model\` 和 \`maxTokens\`。编辑后运行 \`shenlan connections verify <id>\`，再用 \`shenlan connections use <id>\` 激活。
+
 ## Task relevance checks
 
-\`context.taskIsolation.enabled\` defaults to true, including for existing configs without this field. Set it to false with \`/config set context.taskIsolation.enabled false\`; \`/config unset context.taskIsolation.enabled\` restores the inherited default. Checks use one same-provider lightweight request with a 128-token output limit and a 3-second deadline. Missing credentials, pricing or budget, cancellation and invalid answers are treated as uncertain. Only bounded recent text and raw input are sent; tool results, system messages, images and appended file expansions are excluded. Only clearly unrelated tasks ask whether to keep the current context or start fresh; keeping the current context is the default.
+\`context.taskIsolation.enabled\` defaults to true, including for existing configs without this field. Set it to false with \`/config set context.taskIsolation.enabled false\`; \`/config unset context.taskIsolation.enabled\` restores the inherited default. While a turn is running, follow-up relevance checks run asynchronously after Enter; related or uncertain inputs join the main task, and clearly independent requests can start as background tasks. Idle submissions are sent immediately without a relevance preflight. Checks use one same-provider lightweight request with a 128-token output limit and a 3-second deadline. Missing credentials, cancellation and invalid answers are treated as uncertain. Only bounded recent text and raw input are sent; tool results, system messages, images and appended file expansions are excluded.
 
 ## 安全
 

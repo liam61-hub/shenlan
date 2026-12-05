@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 export const MODEL_MATRIX = [
   { provider: 'deepseek', model: 'deepseek-v4-flash' },
   { provider: 'qwen', model: 'qwen-plus' },
-  { provider: 'openai', model: 'gpt-5.4-mini' },
+  { provider: 'openai', model: 'gpt-6.2-sol' },
 ];
 export const CHECKS = ['text', 'stream', 'tools'];
 

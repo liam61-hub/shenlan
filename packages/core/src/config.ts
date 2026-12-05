@@ -36,6 +36,36 @@ export interface ModelConfig {
    * 可选：缺省时按模型目录 maxOutputTokens / 回退 maxTokens。
    */
   maxOutputTokens?: number;
+  /** Wire protocol used by an explicitly configured model connection. */
+  protocol?: ModelProtocol;
+  /** Active named connection, when the legacy model fields are resolved through a profile. */
+  connectionId?: string;
+  /** Explicitly verified tool calling capability for a named connection. */
+  supportsTools?: boolean;
+  verified?: boolean;
+  nativeSearch?: NativeSearchProtocol;
+  /** Optional Responses API reasoning effort selected for this exact catalog model. */
+  reasoningEffort?: ReasoningEffort;
+}
+
+/** Supported API wire protocols; subscription credentials are intentionally not supported. */
+export type ModelProtocol = 'openai-responses' | 'openai-compatible' | 'anthropic' | 'gemini';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type NativeSearchProtocol = 'none' | 'deepseek' | 'qwen' | 'openai-responses' | 'anthropic' | 'gemini';
+
+/** Named API connection profile. API keys stay local in the owner-only config file. */
+export interface ModelConnection {
+  id: string;
+  name: string;
+  protocol: ModelProtocol;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  maxTokens: number;
+  maxOutputTokens?: number;
+  supportsTools: boolean;
+  verified: boolean;
+  nativeSearch?: NativeSearchProtocol;
 }
 
 /** 权限模式 */
@@ -177,15 +207,16 @@ export interface ProviderPreset {
   name: string;
   baseUrl: string;
   modelsUrl: string;
+  protocol?: ModelProtocol;
 }
 
-/** 路由策略：cost-first（默认）/ quality-first / manual（手动锁定） */
-export type RoutingPolicy = 'cost-first' | 'quality-first' | 'manual';
+/** 路由策略：auto（默认）/ quality-first / manual；cost-first is read as a legacy alias. */
+export type RoutingPolicy = 'auto' | 'cost-first' | 'quality-first' | 'manual';
 
 /** 模型路由持久化配置（/model 命令写入全局配置，启动时恢复） */
 export interface RoutingConfig {
   policy: RoutingPolicy;
-  /** manual 策略下锁定的模型名（auto / cost-first / quality-first 时为 null） */
+  /** manual 策略下锁定的模型名（auto / quality-first 时为 null） */
   lockedModel?: string | null;
 }
 
@@ -196,6 +227,9 @@ export interface ShenlanConfig {
   /** 界面语言（en 默认 / zh-CN；/config 面板与配置注释随语言切换） */
   language?: Lang;
   model: ModelConfig;
+  /** Switchable named API connections; the active profile overrides model fields at runtime. */
+  modelConnections?: ModelConnection[];
+  activeModelConnectionId?: string;
   permissions: PermissionConfig;
   /** 多 Provider API Key（按 provider 名索引，入环境变量不入配置文件） */
   providerKeys?: ProviderKeys;
@@ -203,6 +237,8 @@ export interface ShenlanConfig {
   providerBaseUrls?: ProviderBaseUrls;
   /** 厂商接口动态发现或用户确认的模型名；目录外模型仅支持手动选择。 */
   providerModels?: ProviderModels;
+  /** Per-model Responses API reasoning effort; `default` is represented by an absent key. */
+  modelEfforts?: Record<string, ReasoningEffort>;
   /** 模型路由（/model 持久化：policy + 手动锁定模型） */
   routing?: RoutingConfig;
   /** Skill 目录列表 */
@@ -273,6 +309,148 @@ export function providerEnvVars(provider: string): string[] {
   return [envVarForProvider(provider), ...(ENV_ALIASES[provider] ?? [])];
 }
 
+/** Return the selected connection, validating that it is safe to use as an Agent model. */
+export function resolveActiveModelConnection(config: ShenlanConfig): ModelConnection | null {
+  const activeId = config.activeModelConnectionId;
+  if (!activeId) return null;
+  if (typeof activeId !== 'string') throw new Error('Active model connection id must be a string');
+  if (config.modelConnections !== undefined && !Array.isArray(config.modelConnections)) {
+    throw new Error('modelConnections must be an array');
+  }
+  const connection = config.modelConnections?.find(candidate =>
+    Boolean(candidate && typeof candidate === 'object' && (candidate as ModelConnection).id === activeId),
+  );
+  if (!connection) throw new Error(`Active model connection "${activeId}" not found in modelConnections`);
+  if ([connection.id, connection.name, connection.model, connection.apiKey, connection.baseUrl]
+    .some(value => typeof value !== 'string' || !value.trim())) {
+    throw new Error(`Active model connection "${activeId}" is missing a required field`);
+  }
+  if ([connection.id, connection.name, connection.model, connection.apiKey].some(value => /[\u0000-\u001f\u007f-\u009f]/u.test(value))) {
+    throw new Error(`Active model connection "${activeId}" contains a control character in a field`);
+  }
+  if (!['openai-responses', 'openai-compatible', 'anthropic', 'gemini'].includes(connection.protocol)) {
+    throw new Error(`Active model connection "${activeId}" has an unsupported protocol`);
+  }
+  if (connection.nativeSearch !== undefined && !['none', 'deepseek', 'qwen', 'openai-responses', 'anthropic', 'gemini'].includes(connection.nativeSearch)) {
+    throw new Error(`Active model connection "${activeId}" has an unsupported nativeSearch protocol`);
+  }
+  if ((connection.nativeSearch === 'anthropic' && connection.protocol !== 'anthropic') ||
+      (connection.nativeSearch === 'gemini' && connection.protocol !== 'gemini') ||
+      ((connection.nativeSearch === 'openai-responses' || connection.nativeSearch === 'deepseek' || connection.nativeSearch === 'qwen') && !isOpenAiResponsesProtocol(connection.protocol))) {
+    throw new Error(`Active model connection "${activeId}" has a native search protocol incompatible with its API protocol`);
+  }
+  if (!Number.isSafeInteger(connection.maxTokens) || connection.maxTokens <= 0) {
+    throw new Error(`Active model connection "${activeId}" has an invalid maxTokens value`);
+  }
+  if (connection.maxOutputTokens !== undefined && (!Number.isSafeInteger(connection.maxOutputTokens) || connection.maxOutputTokens <= 0)) {
+    throw new Error(`Active model connection "${activeId}" has an invalid maxOutputTokens value`);
+  }
+  if (connection.supportsTools !== true) {
+    throw new Error(`Active model connection "${activeId}" must support tool calling`);
+  }
+  if (connection.verified !== true) {
+    throw new Error(`Active model connection "${activeId}" must be verified before use`);
+  }
+  try {
+    const url = new URL(connection.baseUrl);
+    if (url.username || url.password) throw new Error(`Active model connection "${activeId}" baseUrl must not contain credentials`);
+    if (url.search || url.hash) throw new Error(`Active model connection "${activeId}" baseUrl must not contain a query or fragment`);
+    if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') {
+      throw new Error('API endpoint must use HTTPS unless it points to localhost');
+    }
+  } catch (error) {
+    if (error instanceof TypeError) throw new Error(`Active model connection "${activeId}" has an invalid baseUrl`);
+    throw error;
+  }
+  return connection;
+}
+
+function inferNativeSearchProtocol(protocol: ModelProtocol, baseUrl: string, provider: string): NativeSearchProtocol {
+  if (protocol === 'anthropic' || protocol === 'gemini') return protocol;
+  if (baseUrl) {
+    let host: string;
+    try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { return 'none'; }
+    if (host === 'api.deepseek.com' && provider === 'deepseek') return 'deepseek';
+    if (host === 'api.openai.com' && provider === 'openai') return 'openai-responses';
+    if (host === 'dashscope.aliyuncs.com' && provider === 'qwen') return 'qwen';
+    if (host === 'dashscope.aliyuncs.com' && provider === 'bailian') return 'openai-responses';
+    // A vendor-named model on an unrelated gateway does not prove that the
+    // endpoint implements that vendor's native search protocol.
+    return 'none';
+  }
+  if (provider === 'deepseek') return 'deepseek';
+  if (provider === 'openai' || provider === 'bailian') return 'openai-responses';
+  if (provider === 'qwen') return 'qwen';
+  return 'none';
+}
+
+/** Resolve the request settings for the active profile or the legacy model configuration. */
+export function resolveModelConfig(config: ShenlanConfig, modelOverride?: string): ModelConfig {
+  const connection = resolveActiveModelConnection(config);
+  if (!connection) {
+    const selectedModel = modelOverride || config.model.model;
+    const selectedProvider = resolveModelProvider(config, selectedModel);
+    let searchBaseUrl = config.model.baseUrl;
+    try { searchBaseUrl = resolveBaseUrl(config, selectedModel); } catch { /* preserve explicit protocol inference when no endpoint exists */ }
+    const preset = PROVIDER_PRESETS.find(item => item.id === selectedProvider);
+    const presetProtocol = preset?.baseUrl === searchBaseUrl.replace(/\/+$/, '') ? preset.protocol : undefined;
+    const isConfiguredModel = selectedModel === config.model.model;
+    const protocol = presetProtocol ?? (isConfiguredModel ? config.model.protocol : undefined) ?? 'openai-responses';
+    if (!['openai-responses', 'openai-compatible', 'anthropic', 'gemini'].includes(protocol)) {
+      throw new Error('model.protocol has an unsupported API protocol');
+    }
+    const inferredSearch = inferNativeSearchProtocol(protocol, searchBaseUrl, selectedProvider);
+    const configuredSearch = isConfiguredModel && (!presetProtocol || config.model.protocol === presetProtocol || config.model.nativeSearch === 'none')
+      ? config.model.nativeSearch
+      : undefined;
+    const nativeSearch = configuredSearch ?? inferredSearch;
+    if (!['none', 'deepseek', 'qwen', 'openai-responses', 'anthropic', 'gemini'].includes(nativeSearch)) {
+      throw new Error('model.nativeSearch has an unsupported native search protocol');
+    }
+    if ((nativeSearch === 'anthropic' && protocol !== 'anthropic') ||
+        (nativeSearch === 'gemini' && protocol !== 'gemini') ||
+        ((nativeSearch === 'openai-responses' || nativeSearch === 'deepseek' || nativeSearch === 'qwen') && !isOpenAiResponsesProtocol(protocol))) {
+      throw new Error('model.nativeSearch is incompatible with model.protocol');
+    }
+    return {
+      ...config.model,
+      model: selectedModel,
+      protocol,
+      nativeSearch,
+      ...(modelEffortFor(config, selectedModel) ? { reasoningEffort: modelEffortFor(config, selectedModel) } : {}),
+    };
+  }
+  const { apiKey: credential } = connection;
+  return {
+    baseUrl: connection.baseUrl,
+    apiKey: credential,
+    model: modelOverride || connection.model,
+    maxTokens: connection.maxTokens,
+    ...(connection.maxOutputTokens !== undefined ? { maxOutputTokens: connection.maxOutputTokens } : {}),
+    protocol: connection.protocol,
+    connectionId: connection.id,
+    supportsTools: connection.supportsTools,
+    verified: connection.verified,
+    nativeSearch: connection.nativeSearch ?? inferNativeSearchProtocol(
+      connection.protocol,
+      connection.baseUrl,
+      detectProvider(modelOverride || connection.model),
+    ),
+    ...(modelEffortFor(config, modelOverride || connection.model) ? { reasoningEffort: modelEffortFor(config, modelOverride || connection.model) } : {}),
+  };
+}
+
+function isOpenAiResponsesProtocol(protocol: ModelProtocol): boolean {
+  return protocol === 'openai-responses' || protocol === 'openai-compatible';
+}
+
+/** Return a persisted effort only when the exact catalog model declares it supported. */
+export function modelEffortFor(config: ShenlanConfig, model: string): ReasoningEffort | undefined {
+  const selected = config.modelEfforts?.[model];
+  const levels = catalogModel(model)?.effortLevels;
+  return selected && levels?.includes(selected) ? selected : undefined;
+}
+
 /**
  * 按 provider 名解析 API Key
  * 优先级：环境变量 <PROVIDER>_API_KEY（含兼容别名） > SHENLAN_API_KEY > config.providerKeys > config.model.apiKey
@@ -287,6 +465,15 @@ export function resolveApiKey(config: ShenlanConfig, provider: string): string {
   for (const name of providerEnvVars(provider)) {
     const envKey = process.env[name];
     if (envKey) return envKey;
+  }
+
+  const activeConnection = resolveActiveModelConnection(config);
+  if (activeConnection) {
+    if (config.providerKeys?.[provider]) return config.providerKeys[provider]!;
+    // Named connection credentials are resolved only through resolveModelConfig.
+    // Keeping them out of provider key lookup prevents a profile id (for example
+    // "tavily") from reusing an unrelated model credential for another service.
+    return '';
   }
 
   // 2. 也检查 SHENLAN_API_KEY 作为通用 fallback
@@ -350,15 +537,17 @@ export function hasProviderKey(config: ShenlanConfig, provider: string): boolean
   for (const name of providerEnvVars(provider)) {
     if (process.env[name]) return true;
   }
+  const activeConnection = resolveActiveModelConnection(config);
+  if (activeConnection?.id === provider && activeConnection.apiKey) return true;
   return Boolean(config.providerKeys?.[provider]);
 }
 
-/** 内置厂商定义（OpenAI 兼容模式）；CLI 厂商列表从这里派生。 */
+/** Built-in provider endpoints shared by request routing and CLI setup. */
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', modelsUrl: 'https://api.deepseek.com/v1/models' },
   { id: 'qwen', name: 'Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/api/v1/models' },
   { id: 'bailian', name: 'Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/api/v1/models' },
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com', modelsUrl: 'https://api.openai.com/v1/models' },
+  { id: 'openai', name: 'OpenAI', protocol: 'openai-responses', baseUrl: 'https://api.openai.com', modelsUrl: 'https://api.openai.com/v1/models' },
   // 以下三家 detectProvider 早已认领模型名（doubao/skylark、glm-*、moonshot-*）却无端点，
   // resolveBaseUrl 直接抛错 —— 认了就要认到底。端点 2026-09-15 经官方文档核实：
   // doubao: 火山引擎方舟「兼容 OpenAI SDK」文档的 base_url 字面值（仅 cn-beijing 有文档；
@@ -369,6 +558,8 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   // kimi: 国内站默认；海外账号 key 与国内不互通，需 providerBaseUrls.kimi =
   //   https://api.moonshot.ai。API host 未随 platform.moonshot.cn → platform.kimi.com 改名
   { id: 'kimi', name: 'Kimi', baseUrl: 'https://api.moonshot.cn', modelsUrl: 'https://api.moonshot.cn/v1/models' },
+  { id: 'anthropic', name: 'Anthropic (Claude)', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', modelsUrl: 'https://api.anthropic.com/v1/models' },
+  { id: 'gemini', name: 'Google (Gemini)', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models' },
 ] as const;
 
 const PROVIDER_DEFAULT_BASE_URLS: Record<string, string> = Object.fromEntries(
@@ -377,6 +568,8 @@ const PROVIDER_DEFAULT_BASE_URLS: Record<string, string> = Object.fromEntries(
 
 /** 显式模型归属优先；旧配置无 providerModels 时保留模型名前缀推断。 */
 export function resolveModelProvider(config: ShenlanConfig, model: string): string {
+  const activeConnection = resolveActiveModelConnection(config);
+  if (activeConnection) return activeConnection.id;
   const owners = Object.entries(config.providerModels ?? {})
     .filter(([, models]) => models?.includes(model))
     .map(([provider]) => provider);
@@ -392,7 +585,7 @@ export function resolveModelProvider(config: ShenlanConfig, model: string): stri
 }
 
 /**
- * 拼接 chat/completions 端点。
+ * Legacy Chat Completions URL helper retained for existing consumers; model requests use responsesUrl.
  *
  * 不能无脑拼 `/v1/chat/completions`：OpenAI 兼容端点的版本段并不都是 `v1` ——
  * 方舟是 `/api/v3`，智谱是 `/api/paas/v4`，它们的完整路径是 `<base>/chat/completions`。
@@ -406,11 +599,22 @@ export function chatCompletionsUrl(baseUrl: string): string {
     : `${base}/v1/chat/completions`;
 }
 
+/** Resolve the Responses endpoint for OpenAI-compatible providers without protocol fallback. */
+export function responsesUrl(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/, '');
+  if (/api\.deepseek\.com(?:\/|$)/i.test(base) && !/\/v\d+(?:\.\d+)?$/i.test(base)) {
+    return `${base}/responses`;
+  }
+  return /\/v\d+(?:\.\d+)?$/.test(base) ? `${base}/responses` : `${base}/v1/responses`;
+}
+
 /**
  * 从 URL 推断 provider（用于判断显式 baseUrl 是否属于已知 provider）。
  * 未知网关（one-api 类自建端点）返回 ''，由 resolveBaseUrl 按「尊重显式配置」处理。
  */
 export function detectProviderFromUrl(url: string): string {
+  const nativePreset = PROVIDER_PRESETS.find(preset => preset.protocol && preset.baseUrl === url.replace(/\/+$/, ''));
+  if (nativePreset) return nativePreset.id;
   if (/deepseek/i.test(url)) return 'deepseek';
   if (/dashscope|aliyuncs/i.test(url)) return 'qwen';
   if (/openai\.com/i.test(url)) return 'openai';
@@ -424,7 +628,7 @@ export function detectProviderFromUrl(url: string): string {
  * 归一化 baseUrl 到 OpenAI 兼容根路径：
  *  - DashScope Anthropic 协议端点（/apps/anthropic）→ 同 host 的 OpenAI 兼容端点 compatible-mode
  *  - 遗留 /anthropic 后缀 → 剥离（deepseek 等）
- *  - 末尾 /v1 → 剥离（客户端统一拼 /v1/chat/completions，避免双重 /v1）
+ *  - 末尾 /v1 → 剥离（客户端拼接 Responses 端点时避免重复版本段）
  */
 export function normalizeBaseUrl(url: string): string {
   const dashscopeAnthropic = url.match(/^https:\/\/(dashscope(?:-intl)?\.aliyuncs\.com)\/apps\/anthropic\/?$/);
@@ -438,10 +642,12 @@ export function normalizeBaseUrl(url: string): string {
  *   2. config.model.baseUrl：其所属 provider 与模型一致，或属于未知网关（one-api 类）时尊重
  *   3. 内置默认表
  *
- * 兼容遗留：老版本默认值带 /anthropic 后缀（与 /v1/chat/completions 拼接不匹配），
+ * 兼容遗留：老版本默认值带 /anthropic 后缀（与 OpenAI 兼容 Responses 端点不匹配），
  * 这里归一化到根路径。
  */
 export function resolveBaseUrl(config: ShenlanConfig, model: string): string {
+  const activeConnection = resolveActiveModelConnection(config);
+  if (activeConnection) return activeConnection.baseUrl;
   const provider = resolveModelProvider(config, model);
 
   // 1. providerBaseUrls 显式覆盖
@@ -475,7 +681,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
   language: 'en',
   model: {
     // 空字符串 = 未显式配置，实际端点由 resolveBaseUrl 按模型 provider 解析
-    // （修掉旧默认 .../anthropic 与 /v1/chat/completions 拼接不匹配的遗留）
+    // （修掉旧默认 .../anthropic 与 OpenAI 兼容 Responses 端点不匹配的遗留）
     baseUrl: '',
     apiKey: '',
     model: 'deepseek-v4-flash',
@@ -563,6 +769,17 @@ function deepMerge(base: Record<string, unknown>, overrides: Record<string, unkn
       // 对象 → 递归合并
       if (typeof val === 'object' && val !== null && !Array.isArray(val) && typeof result[key] === 'object' && result[key] !== null && !Array.isArray(result[key])) {
         result[key] = deepMerge(result[key] as Record<string, unknown>, val as Record<string, unknown>);
+      }
+      // 命名连接按 id 合并，项目配置可以覆盖全局中的同一 profile。
+      else if (key === 'modelConnections' && Array.isArray(val) && Array.isArray(result[key])) {
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const item of result[key] as Array<Record<string, unknown>>) {
+          if (typeof item.id === 'string') byId.set(item.id, item);
+        }
+        for (const item of val as Array<Record<string, unknown>>) {
+          if (typeof item.id === 'string') byId.set(item.id, item);
+        }
+        result[key] = [...byId.values()];
       }
       // 数组 → 合并（去重 name）
       else if (Array.isArray(val) && Array.isArray(result[key])) {
@@ -693,6 +910,7 @@ export function loadConfig(cwd?: string): ShenlanConfig {
  */
 export function hasAnyProviderKey(config: ShenlanConfig): boolean {
   if (process.env.SHENLAN_API_KEY) return true;
+  if (Array.isArray(config.modelConnections) && config.modelConnections.some(connection => typeof connection?.apiKey === 'string' && connection.apiKey.length > 0)) return true;
   // 内置 provider 环境变量（含别名；与 /keys 面板一致；.env 加载后同样生效）
   for (const provider of Object.keys(PROVIDER_DEFAULT_BASE_URLS)) {
     for (const name of providerEnvVars(provider)) {
@@ -804,11 +1022,15 @@ export function writeConfigFile(filePath: string, data: Record<string, unknown>)
   renameSync(tmp, filePath);
 }
 
-/** 定向合并：对象递归合并，数组/标量整体替换（与 loadConfig 的按 name 去重合并语义不同） */
+/** 定向合并：对象递归合并，数组/标量整体替换；modelEfforts is a whole-map patch. */
 function mergeConfigPatch(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const out = { ...base };
   for (const [key, val] of Object.entries(patch)) {
     if (val === undefined) continue;
+    if (key === 'modelEfforts') {
+      out[key] = val;
+      continue;
+    }
     if (
       typeof val === 'object' && val !== null && !Array.isArray(val) &&
       typeof out[key] === 'object' && out[key] !== null && !Array.isArray(out[key])

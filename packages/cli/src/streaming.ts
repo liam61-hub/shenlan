@@ -1,20 +1,4 @@
-/**
- * 流式文本拆分 — 已完成的整行进入终端回滚区（<Static>），
- * 未完成的一行留在动态区实时刷新。
- */
-
-import { displayWidth } from './markdown-utils.js';
-
-/**
- * 把累积的流式文本拆成「已完成整行」+「未完成 tail」。
- * 统一处理 \r\n / \r 换行（Windows 流）。
- */
-export function splitStreaming(text: string): { completed: string[]; tail: string } {
-  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const parts = normalized.split('\n');
-  const tail = parts.pop() ?? '';
-  return { completed: parts, tail };
-}
+import { displayWidth, graphemes } from './markdown-utils.js';
 
 /**
  * 单行截断：超过 maxWidth 时截断并追加 …。
@@ -27,7 +11,7 @@ export function capLine(text: string, maxWidth: number): string {
   if (displayWidth(text) <= maxWidth) return text;
   let width = 0;
   let out = '';
-  for (const ch of Array.from(text)) {
+  for (const { segment: ch } of graphemes.segment(text)) {
     const cw = displayWidth(ch);
     if (width + cw > maxWidth - 1) break; // 预留 1 格给 …
     out += ch;
@@ -41,7 +25,7 @@ export function wrapPlainLine(text: string, width: number): string[] {
   const lines: string[] = [];
   let current = '';
   let currentWidth = 0;
-  for (const char of text) {
+  for (const { segment: char } of graphemes.segment(text)) {
     const charWidth = displayWidth(char);
     if (current && currentWidth + charWidth > width) {
       lines.push(current);

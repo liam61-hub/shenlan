@@ -12,6 +12,7 @@ import {
   DEEPSEEK_FLASH_MODEL,
   DEEPSEEK_FLASH_PRICE_EFFECTIVE_DATE,
 } from './model-aliases.js';
+import type { ReasoningEffort } from './config.js';
 
 /** 内置价（CNY / 1M tokens；OpenAI 官方按美元计价，见 sourceCurrency/fxRate 字段） */
 export interface CatalogPrice {
@@ -32,8 +33,19 @@ export interface CatalogPrice {
   sourceCurrency?: 'USD';
   sourceInputPrice?: number;
   sourceOutputPrice?: number;
+  sourceCacheReadPrice?: number;
   /** 折算汇率（source 币种 → CNY） */
   fxRate?: number;
+  /** Multipliers applied to the full request when input exceeds the provider threshold. */
+  longContextPricing?: LongContextPricing;
+}
+
+export interface LongContextPricing {
+  /** Requests with more than this many input tokens use long-context rates. */
+  inputTokenThreshold: number;
+  inputMultiplier: number;
+  outputMultiplier: number;
+  cacheReadMultiplier: number;
 }
 
 export interface CatalogModel {
@@ -49,6 +61,8 @@ export interface CatalogModel {
   supportsTools: boolean;
   /** 思考/推理模型标记（路由与 UI 标签用，请求体不传 thinking 参数） */
   thinking: boolean;
+  /** Explicit Responses API effort values for this exact model. Missing means not adjustable. */
+  effortLevels?: ReasoningEffort[];
   /**
    * 单次响应硬输出上限（token）。思考模型的推理与正文**共享**该额度，
    * 所以「上限够大」是长任务不被思考饿死正文的前提。
@@ -63,6 +77,15 @@ export interface CatalogModel {
   price?: CatalogPrice;
 }
 
+function openAiLongContextPricing(): LongContextPricing {
+  return {
+    inputTokenThreshold: 272_000,
+    inputMultiplier: 2,
+    outputMultiplier: 1.5,
+    cacheReadMultiplier: 2,
+  };
+}
+
 export const MODEL_CATALOG: CatalogModel[] = [
   {
     provider: 'deepseek',
@@ -73,6 +96,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     // 实测该端点会回传 delta.reasoning_content（思考流），且推理与正文共享 max_tokens。
     // 曾误标 false，导致空回复兜底把空 content 归因为“模型空回”（见 .shenlan 调试日志）。
     thinking: true,
+    effortLevels: ['none', 'low', 'high', 'max'],
     maxOutputTokens: 32_768,
     tier: 1,
     relativeCost: 1,
@@ -93,6 +117,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     contextWindow: 1_000_000,
     supportsTools: true,
     thinking: true,
+    // DeepSeek's official V4 Pro endpoint fixes thinking effort during tool use.
     maxOutputTokens: 32_768,
     tier: 3,
     relativeCost: 3,
@@ -114,6 +139,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     contextWindow: 1_000_000,
     supportsTools: true,
     thinking: true,
+    effortLevels: ['none', 'low', 'high', 'max'],
     maxOutputTokens: 32_768,
     tier: 3,
     relativeCost: 3,
@@ -208,6 +234,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     contextWindow: 128_000,
     supportsTools: true,
     thinking: true,
+    effortLevels: ['none', 'low', 'medium', 'xhigh'],
     maxOutputTokens: 32_768,
     tier: 4,
     relativeCost: 4,
@@ -219,6 +246,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     contextWindow: 128_000,
     supportsTools: true,
     thinking: true,
+    effortLevels: ['none', 'low', 'medium', 'xhigh'],
     maxOutputTokens: 32_768,
     tier: 4,
     relativeCost: 4,
@@ -243,46 +271,144 @@ export const MODEL_CATALOG: CatalogModel[] = [
     },
   },
   {
-    // OpenAI 官方（官方按美元计价，$1≈¥7.2 折算以便跨厂 cost-first 同单位比较；
-    // gpt-4o 已 legacy，2026 主线为 gpt-5.x）
+    // Standard short-context API pricing in USD converted at the catalog's fixed $1 = ¥7.2 rate.
     provider: 'openai',
-    model: 'gpt-5.4',
+    model: 'gpt-6.2-sol',
     modalities: ['text', 'image'],
-    contextWindow: 400_000,
+    contextWindow: 1_050_000,
     supportsTools: true,
     thinking: true,
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     maxOutputTokens: 128_000,
-    tier: 3,
-    relativeCost: 4,
+    tier: 2,
+    relativeCost: 2,
     price: {
-      inputPrice: 18.0,       // $2.50/1M input
-      outputPrice: 108.0,     // $15/1M output
-      cacheReadPrice: 0,
-      effectiveDate: '2026-09',
-      sourceCurrency: 'USD',
-      sourceInputPrice: 2.50,
-      sourceOutputPrice: 15.0,
-      fxRate: 7.2,
+      inputPrice: 14.40,
+      outputPrice: 72,
+      cacheReadPrice: 0.72,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 2, sourceOutputPrice: 10, sourceCacheReadPrice: 0.1, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
     },
   },
   {
     provider: 'openai',
-    model: 'gpt-5.4-mini',
-    modalities: ['text'],
-    contextWindow: 400_000,
+    model: 'gpt-6.2-astra',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
     supportsTools: true,
-    thinking: false,
-    tier: 1,
+    thinking: true,
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 4,
+    relativeCost: 5,
+    price: {
+      inputPrice: 57.60,
+      outputPrice: 288,
+      cacheReadPrice: 2.88,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 8, sourceOutputPrice: 40, sourceCacheReadPrice: 0.4, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
+    },
+  },
+  {
+    provider: 'openai',
+    model: 'gpt-6.1-terra',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
+    supportsTools: true,
+    thinking: true,
+    effortLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 2,
+    relativeCost: 1,
+    price: {
+      inputPrice: 7.20,
+      outputPrice: 36,
+      cacheReadPrice: 0.36,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 1, sourceOutputPrice: 5, sourceCacheReadPrice: 0.05, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
+    },
+  },
+  {
+    provider: 'openai',
+    model: 'gpt-6.1-sol',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
+    supportsTools: true,
+    thinking: true,
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 2,
     relativeCost: 2,
     price: {
-      inputPrice: 5.40,       // $0.75/1M input
-      outputPrice: 32.40,     // $4.50/1M output
-      cacheReadPrice: 0,
-      effectiveDate: '2026-09',
-      sourceCurrency: 'USD',
-      sourceInputPrice: 0.75,
-      sourceOutputPrice: 4.50,
-      fxRate: 7.2,
+      inputPrice: 14.40,
+      outputPrice: 72,
+      cacheReadPrice: 0.72,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 2, sourceOutputPrice: 10, sourceCacheReadPrice: 0.1, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
+    },
+  },
+  {
+    provider: 'openai',
+    model: 'gpt-6-astra',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
+    supportsTools: true,
+    thinking: true,
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 4,
+    relativeCost: 5,
+    price: {
+      inputPrice: 72,
+      outputPrice: 360,
+      cacheReadPrice: 7.2,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 10, sourceOutputPrice: 50, sourceCacheReadPrice: 1, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
+    },
+  },
+  {
+    provider: 'openai',
+    model: 'gpt-6-sol',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
+    supportsTools: true,
+    thinking: true,
+    effortLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 2,
+    relativeCost: 2,
+    price: {
+      inputPrice: 14.40,
+      outputPrice: 72,
+      cacheReadPrice: 1.44,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 2, sourceOutputPrice: 10, sourceCacheReadPrice: 0.2, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
+    },
+  },
+  {
+    provider: 'openai',
+    model: 'gpt-6-luna',
+    modalities: ['text', 'image'],
+    contextWindow: 1_050_000,
+    supportsTools: true,
+    thinking: true,
+    effortLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    maxOutputTokens: 128_000,
+    tier: 1,
+    relativeCost: 1,
+    price: {
+      inputPrice: 0.72,
+      outputPrice: 3.60,
+      cacheReadPrice: 0.07,
+      effectiveDate: '2026-12',
+      sourceCurrency: 'USD', sourceInputPrice: 0.1, sourceOutputPrice: 0.5, sourceCacheReadPrice: 0.01, fxRate: 7.2,
+      longContextPricing: openAiLongContextPricing(),
     },
   },
 ];
@@ -369,7 +495,7 @@ export function defaultCompactModelFor(provider: string): string | null {
   const map: Record<string, string> = {
     deepseek: 'deepseek-v4-flash',
     qwen: 'qwen-plus',
-    openai: 'gpt-5.4-mini',
+    openai: 'gpt-6.2-sol',
     bailian: 'deepseek-v4-pro-0813',
   };
   return map[provider] ?? null;

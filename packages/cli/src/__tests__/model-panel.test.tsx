@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'ink';
 import React from 'react';
 import { baseState, TuiHarness, makeTtyStream } from './scrollback-harness.js';
-import type { ModelOption } from '../context.js';
+import type { ModelOption, ModelPanelState } from '../context.js';
 import { computePanelWindow } from '../components/ModelPanel.js';
 
 function makeOptions(): ModelOption[] {
@@ -16,12 +16,42 @@ function makeOptions(): ModelOption[] {
   };
   return [
     { kind: 'auto', model: 'Default', provider: 'auto', group: '自动路由', ...base },
-    { kind: 'model', model: 'deepseek-v4-flash', provider: 'deepseek', group: 'DeepSeek（官方 API）', ...base },
+    { kind: 'model', model: 'deepseek-v4-flash', provider: 'deepseek', group: 'DeepSeek（官方 API）', ...base, effortLevels: ['low', 'high'] },
     { kind: 'model', model: 'deepseek-v4-pro', provider: 'deepseek', group: 'DeepSeek（官方 API）', ...base },
     { kind: 'model', model: 'deepseek-v4-pro-0813', provider: 'bailian', group: '百炼 DashScope', ...base },
     { kind: 'model', model: 'qwen-turbo', provider: 'qwen', group: '百炼 DashScope', ...base },
     { kind: 'model', model: 'qwen3.8-max', provider: 'qwen', group: '百炼 DashScope', ...base },
   ];
+}
+
+async function renderPanel(
+  panel: ModelPanelState,
+  language: 'en' | 'zh-CN' = 'en',
+  termHeight = 30,
+): Promise<{ plain: string; raw: string }> {
+  const stdout = makeTtyStream('stdout');
+  const stdin = makeTtyStream('stdin');
+  const chunks: Buffer[] = [];
+  stdout.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+  const { unmount } = render(React.createElement(TuiHarness, {
+    state: baseState({ modelPanel: panel }),
+    config: {
+      model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
+      permissions: { mode: 'default', allow: [], deny: [] },
+      skills: [], mcpServers: [], language,
+    },
+    termHeight,
+    termWidth: 100,
+  }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true });
+  const deadline = Date.now() + 3000;
+  let raw = '';
+  while (Date.now() < deadline) {
+    raw = Buffer.concat(chunks).toString('utf8');
+    if (raw.includes(language === 'zh-CN' ? '选择模型' : 'Select model')) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  unmount();
+  return { raw, plain: raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '') };
 }
 
 /** 窗口 [start, start+count) 内的标题行 + 组前空白行（与组件内预算逻辑一致） */
@@ -72,7 +102,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     const stdin = makeTtyStream('stdin');
     const chunks: Buffer[] = [];
     stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
-    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1 } });
+    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1, effortDraft: { 'deepseek-v4-flash': 'high' } } });
     const { unmount } = render(React.createElement(TuiHarness, {
       state,
       config: {
@@ -93,8 +123,11 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     unmount();
     const plain = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
     expect(plain).toContain('Select model');
-    expect(plain).toContain('Choose a default model');
+    expect(plain).toContain('select a model');
+    expect(plain).toContain('Effort: high · ←/→ to adjust');
     expect(plain).toContain('deepseek-v4-flash');
+    const modelLine = plain.split('\n').find(line => line.includes('deepseek-v4-flash'));
+    expect(modelLine).not.toContain('effort high');
     expect(plain).not.toContain('选择后成为默认模型');
   });
 
@@ -103,7 +136,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     const stdin = makeTtyStream('stdin');
     const chunks: Buffer[] = [];
     stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
-    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1 } });
+    const state = baseState({ modelPanel: { models: makeOptions(), selected: 1, effortDraft: { 'deepseek-v4-flash': 'default' } } });
     const { unmount } = render(React.createElement(TuiHarness, {
       state,
       config: {
@@ -124,6 +157,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     unmount();
     const plain = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
     expect(plain).toContain('选择模型');
+    expect(plain).toContain('Effort：Default · ←/→ 调节');
     expect(plain).toContain('deepseek-v4-flash');
     expect(plain).toContain('DeepSeek（官方 API）');
   });
@@ -135,7 +169,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     const stdin = makeTtyStream('stdin');
     const chunks: Buffer[] = [];
     stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
-    const state = baseState({ modelPanel: { models: makeOptions(), selected: 2 } });
+    const state = baseState({ modelPanel: { models: makeOptions(), selected: 2, effortDraft: {} } });
     const { unmount } = render(React.createElement(TuiHarness, { state, termHeight: 30, termWidth: 100 }), {
       stdout,
       stdin,
@@ -171,5 +205,43 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     }
     expect(raw).not.toContain('\x1b[2J');
     expect(raw).not.toContain('\x1b[3J');
+  });
+
+  it('only shows the effort control for a selected model that supports it', async () => {
+    const { plain } = await renderPanel({ models: makeOptions(), selected: 2, effortDraft: {} });
+    expect(plain).not.toContain('Effort:');
+    expect(plain).not.toContain('Effort：');
+  });
+
+  it('keeps the selected effort row visible at short terminal height within the row budget', async () => {
+    const options = makeOptions();
+    const { plain } = await renderPanel({
+      models: options,
+      selected: 1,
+      effortDraft: { 'deepseek-v4-flash': 'high' },
+    }, 'en', 10);
+    expect(plain).toContain('Effort: high · ←/→ to adjust');
+    expect(plain).toContain('deepseek-v4-flash');
+  });
+
+  it.each([8, 9])('keeps both selected model and effort visible at %i terminal rows', async (termHeight) => {
+    const options = makeOptions();
+    const { plain } = await renderPanel({
+      models: options,
+      selected: 1,
+      effortDraft: { 'deepseek-v4-flash': 'high' },
+    }, 'en', termHeight);
+    expect(plain.split('\n').some(line => line.includes('deepseek-v4-flash'))).toBe(true);
+    expect(plain).toContain('Effort: high · ←/→ to adjust');
+  });
+
+  it('shows the configure-key hint while retaining Default when no model is available', async () => {
+    const { plain } = await renderPanel({
+      models: [makeOptions()[0]!],
+      selected: 0,
+      effortDraft: {},
+    });
+    expect(plain).toContain('Default (automatic routing)');
+    expect(plain).toContain('No model keys are available');
   });
 });

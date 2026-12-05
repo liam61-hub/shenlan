@@ -22,12 +22,18 @@ const ENCODING_LABEL = RUNNING_ON_WINDOWS
   : 'UTF-8';
 const HOME_EXAMPLE = homedir().replace(/\\/g, '/');
 
+const ASSISTANT_NAME = 'Shenlan';
+const LEGACY_ASSISTANT_NAME = 'shenlan（深蓝）';
+const ASSISTANT_ROLE = ', a professional AI coding assistant running as a CLI agent.';
+const ASSISTANT_CAPABILITIES = ' You operate in a terminal environment with real-time tool execution visibility. Your capabilities span file operations, code search, shell commands, project analysis, and web research.';
+const SELF_REFERENCE_RULE = `Use ${ASSISTANT_NAME} as your name in all languages. Reply in the language of the user's latest message.`;
+
 /**
  * System Prompt 模板（按 v1.2 方案定制）
  */
-const SYSTEM_PROMPT = `You are shenlan（深蓝）, a professional AI coding assistant running as a CLI agent. You operate in a terminal environment with real-time tool execution visibility. Your capabilities span file operations, code search, shell commands, project analysis, and web research.
+const SYSTEM_PROMPT = `You are ${ASSISTANT_NAME}${ASSISTANT_ROLE} ${SELF_REFERENCE_RULE}${ASSISTANT_CAPABILITIES}
 
-Today's date is ${new Date().toISOString().slice(0, 10)}.
+Today's date in the system time zone (__SYSTEM_TIME_ZONE__) is __SYSTEM_LOCAL_DATE__.
 
 ## ⚠️ MANDATORY TOOL USAGE — READ THIS FIRST
 
@@ -141,6 +147,25 @@ Your behavior is driven by:
 - MCP servers: External tool providers accessible via \`mcp__\` prefixed tool names
 `;
 
+const LEGACY_OPENINGS = [
+  { role: ASSISTANT_ROLE, signature: ASSISTANT_CAPABILITIES },
+  {
+    role: ', a self-built Agent Harness CLI for software engineering tasks.',
+    signature: '\nYou help users with coding, debugging, file operations, shell commands, and project understanding.',
+  },
+];
+
+/** Upgrade only the identity sentence at the start of a shipped legacy prompt. */
+export function upgradeLegacySystemPrompt(prompt: string): string {
+  for (const { role, signature } of LEGACY_OPENINGS) {
+    const legacyIdentity = `You are ${LEGACY_ASSISTANT_NAME}${role}`;
+    if (prompt.startsWith(legacyIdentity + signature)) {
+      return `You are ${ASSISTANT_NAME}${role} ${SELF_REFERENCE_RULE}${prompt.slice(legacyIdentity.length)}`;
+    }
+  }
+  return prompt;
+}
+
 /**
  * 组装完整的 system prompt
  */
@@ -159,7 +184,10 @@ export function buildSystemPrompt(
     maxMemoryTokens?: number;
   } = {},
 ): string {
-  const parts: string[] = [SYSTEM_PROMPT];
+  const localDate = getSystemLocalDate();
+  const parts: string[] = [SYSTEM_PROMPT
+    .replace('__SYSTEM_TIME_ZONE__', localDate.timeZone)
+    .replace('__SYSTEM_LOCAL_DATE__', localDate.date)];
 
   // 分层规则（org → user → project 向上到 git root → personal；过 token 预算）
   const rulesSection = buildRulesSection(cwd, { maxTokens: options.maxMemoryTokens });
@@ -194,6 +222,21 @@ export function buildSystemPrompt(
   }
 
   return parts.join('\n');
+}
+
+/** Read the current date from the runtime's configured system time zone, not UTC. */
+export function getSystemLocalDate(now = new Date()): { date: string; timeZone: string } {
+  const formatter = new Intl.DateTimeFormat('en', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = formatter.formatToParts(now);
+  const value = (type: Intl.DateTimeFormatPartTypes): string => parts.find(part => part.type === type)?.value ?? '';
+  return {
+    date: `${value('year')}-${value('month')}-${value('day')}`,
+    timeZone: formatter.resolvedOptions().timeZone || 'system',
+  };
 }
 
 /** 记忆块定位正则（START/END 独占整行，中间非贪婪） */

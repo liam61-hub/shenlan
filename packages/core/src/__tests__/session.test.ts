@@ -34,6 +34,25 @@ function fileContent(sessionId: string): string {
 }
 
 describe('appendToJsonl / flushSession / loadSession 往返', () => {
+  it('persists opaque Responses items across a complete tool round trip', () => {
+    const session = createSession();
+    const assistant: Message = {
+      role: 'assistant', content: null,
+      tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } }],
+      responsesItems: [
+        { id: 'rs_1', type: 'reasoning', encrypted_content: 'opaque-provider-value' },
+        { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+      ],
+    };
+    const messages: Message[] = [
+      msg('user', 'read'), assistant,
+      { role: 'tool', tool_call_id: 'call_1', content: 'result' },
+    ];
+    syncSessionMessages(session.id, messages);
+    const restored = loadSession(session.id);
+    expect(restored?.messages).toEqual(messages);
+  });
+
   it('批量缓冲：flush 后全部写入并可 load 往返', () => {
     const session = createSession();
     appendToJsonl(session, msg('user', '第一条'));

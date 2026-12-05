@@ -1,11 +1,13 @@
 /**
  * 联网搜索 — 按当前模型 provider 自动选择原生搜索，无原生适配器时走 Tavily
  *
- * deepseek → Responses API（原生 web_search 工具）
- * qwen     → DashScope OpenAI 兼容 chat/completions + enable_search（黑盒回答，不返回来源）
+ * deepseek → Responses API（deepseek-flash + deepseek_web_search）
+ * qwen     → DashScope Responses API + web_search
  * 其他     → Tavily（通用）
  *
- * 原生搜索失败一律报错、不降级 Tavily（避免静默降级掩盖问题）；
+ * DeepSeek 原生搜索优先；仅原生请求失败或明确无法核实最新信息时降级 Tavily；
+ * 每次原生查询附带当前系统时区日期，帮助模型正确解释“昨天/今天”等相对日期。
+ * 其他 provider 的原生搜索失败仍明确报错，不静默降级；
  * 无原生适配器或对应 provider 没配 key 时才落到 Tavily。
  *
  * 活动模型注入：CLI router 在 /model 切换、自动路由、会话粘性时调用 setActiveModel
@@ -14,7 +16,8 @@
  */
 import { registerTool } from './index.js';
 import type { ShenlanConfig } from '../config.js';
-import { chatCompletionsUrl, detectProvider, loadConfig, resolveApiKey, resolveBaseUrl, envVarForProvider } from '../config.js';
+import { responsesUrl, detectProvider, loadConfig, resolveActiveModelConnection, resolveApiKey, resolveBaseUrl, resolveModelConfig, resolveModelProvider, envVarForProvider } from '../config.js';
+import { searchWithNativeProtocol, supportsNativeSearch } from './native-search.js';
 
 /** 搜索结果（文本）或错误；timeout 标记供适配器决定是否走快速回退路径 */
 type SearchResult = { text: string } | { error: string; timeout?: boolean };
@@ -54,25 +57,76 @@ export function getActiveModel(): string | null {
 /** DeepSeek 原生搜索单次请求超时（实测约 20s，历史偶发超时；60s + 超时重试 1 次） */
 const DEEPSEEK_TIMEOUT_MS = 60_000;
 
+/** Give native search providers a local date anchor for relative-date queries. */
+function localDateSearchInput(query: string): string {
+  const formatter = new Intl.DateTimeFormat('en', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const dateParts = formatter.formatToParts(new Date());
+  const systemTimeZone = formatter.resolvedOptions().timeZone;
+  const datePart = (type: Intl.DateTimeFormatPartTypes): string => dateParts.find(part => part.type === type)?.value ?? '';
+  const currentDate = `${datePart('year')}-${datePart('month')}-${datePart('day')}`;
+  return [
+    `Current local date (${systemTimeZone}): ${currentDate}.`,
+    'Resolve relative dates such as “today” and “yesterday” against this date. For current or recent events, use web search to prioritize the latest reliable sources and include their publication dates. Do not answer from training knowledge alone.',
+    `Search query: ${query}`,
+  ].join('\n\n');
+}
+
+/** DeepSeek's Responses request uses a system-local date anchor. */
+function deepseekSearchInput(query: string): string {
+  return localDateSearchInput(query);
+}
+
+/** 只把明确声明知识截止或无法核实实时信息的 DeepSeek 回答视为过期。 */
+function isStaleDeepSeekSearchText(text: string): boolean {
+  return [
+    /\bknowledge[\s-]+cutoff\b/iu,
+    /\bas of my (?:last )?update\b/iu,
+    /\b(?:can't|cannot|unable to)\s+(?:verify|confirm|access)[\s\S]{0,80}\b(?:live|current|latest|real[- ]time)\b/iu,
+    /\b(?:don't|do not) have (?:access to )?(?:live|real[- ]time) information\b/iu,
+    /截至.{0,24}(?:知识截止|知识更新)/u,
+    /截至.{0,24}我(?:可|能)核实的公开记录/u,
+    /无法.{0,12}(?:核实|确认).{0,12}(?:实时|当前|最新)/u,
+  ].some(pattern => pattern.test(text));
+}
+
 /** DeepSeek Responses API 原生搜索 */
-async function deepseekSearch(query: string, apiKey: string, signal?: AbortSignal): Promise<SearchResult> {
+function deepseekResponsesUrl(baseUrl?: string): string {
+  return responsesUrl(baseUrl || 'https://api.deepseek.com');
+}
+
+async function deepseekSearch(query: string, apiKey: string, signal?: AbortSignal, baseUrl?: string): Promise<SearchResult> {
   let lastError = '';
   // 超时重试一次：查询幂等（同 query 重搜）；外部 abort（用户中止/外层工具超时）不重试
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const timeoutSignal = AbortSignal.timeout(DEEPSEEK_TIMEOUT_MS);
       const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const resp = await fetch('https://api.deepseek.com/responses', {
+      const resp = await fetch(deepseekResponsesUrl(baseUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: 'deepseek-v4-flash', input: query, tools: [{ type: 'web_search' }] }),
+        body: JSON.stringify({
+          model: 'deepseek-flash',
+          input: deepseekSearchInput(query),
+          tools: [{ type: 'deepseek_web_search' }],
+        }),
         signal: merged,
       });
       if (!resp.ok) return { error: `HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}` };
 
-      const data = await resp.json() as { output?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }> };
-      const joined = parseResponsesText(data);
-      if (!joined) return { error: 'API returned no text content: ' + JSON.stringify(data.output?.map(i => i.type) || []) };
+      const data = await resp.json() as DeepSeekResponsesSearchResponse;
+      const parsed = parseDeepSeekSearchResponse(data);
+      if (!parsed) return { error: 'API did not return an answer with completed native search results' };
+      const joined = parsed.sources.length
+        ? `${parsed.text}\n\nSources:\n${parsed.sources.map((source, index) => {
+          const title = source.title || source.url;
+          const published = source.published_at ? ` — ${source.published_at}` : '';
+          return `${index + 1}. ${title}${published}\n   ${source.url}`;
+        }).join('\n')}`
+        : parsed.text;
       // Limit output to prevent token waste (max ~2000 chars)
       return { text: joined.length > 2000 ? joined.slice(0, 2000) + '...(truncated)' : joined };
     } catch (err) {
@@ -84,6 +138,47 @@ async function deepseekSearch(query: string, apiKey: string, signal?: AbortSigna
     }
   }
   return { error: lastError };
+}
+
+interface DeepSeekSearchSource {
+  url: string;
+  title?: string;
+  published_at?: string | null;
+}
+
+interface DeepSeekResponsesSearchResponse {
+  output?: Array<{
+    type: string;
+    kind?: string;
+    status?: string;
+    action?: { type?: string; sources?: DeepSeekSearchSource[] };
+    content?: Array<{ type: string; text?: string }>;
+  }>;
+}
+
+/** Only accept an answer when the response proves the native search tool ran successfully. */
+function parseDeepSeekSearchResponse(data: DeepSeekResponsesSearchResponse): { text: string; sources: DeepSeekSearchSource[] } | null {
+  const output = data.output ?? [];
+  const text = parseResponsesText(data);
+  const sources: DeepSeekSearchSource[] = [];
+  let completedSearch = false;
+  for (const item of output) {
+    if (item.type !== 'web_search_call' || item.action?.type !== 'search') continue;
+    if (item.status !== 'completed') continue;
+    completedSearch = true;
+    for (const source of item.action.sources ?? []) {
+      try {
+        const url = new URL(source.url);
+        if ((url.protocol === 'https:' || url.protocol === 'http:') && !sources.some(existing => existing.url === url.href)) {
+          sources.push({ ...source, url: url.href });
+        }
+      } catch {
+        // Ignore malformed URLs in untrusted search output.
+      }
+    }
+  }
+  if (!completedSearch || !text) return null;
+  return { text, sources };
 }
 
 /** 解析 Responses API 输出：跳过 reasoning/thinking，拼接 message 文本（deepseek 与 qwen 共用） */
@@ -99,17 +194,7 @@ function parseResponsesText(
   return texts.join('\n\n');
 }
 
-/**
- * qwen 原生搜索 — DashScope OpenAI 兼容 chat/completions + enable_search。
- * 服务端把搜索结果注入模型上下文并生成回答，客户端只拿到最终文本
- * （OpenAI 兼容协议不返回搜索来源，形态与 DeepSeek 原生搜索一致）。
- *
- * 实测结论（2026-08-27，国内 DashScope 端点）：
- *  - 端点必须带 /v1（compatible-mode/v1/chat/completions），缺 /v1 返回 404 空 body
- *    （由 chatCompletionsUrl 统一拼接：base 无版本段时补 /v1）
- *  - 必须 stream=true：非流式直接 400 "Non-streaming mode does not support Web Search"
- *  - search_options 必须有（仅 enable_search 时不触发搜索）；非思考模型 strategy 用 agent
- */
+/** qwen native search always uses the DashScope Responses endpoint. */
 export async function qwenSearch(
   query: string,
   apiKey: string,
@@ -117,88 +202,19 @@ export async function qwenSearch(
   baseUrl: string,
   signal?: AbortSignal,
 ): Promise<SearchResult> {
-  try {
-    const timeoutSignal = AbortSignal.timeout(30000);
-    const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const resp = await fetch(chatCompletionsUrl(baseUrl), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: query }],
-        // 非 OpenAI 标准参数：enable_search 开启联网搜索；forced_search 保证工具语义下
-        // 每次都真正搜索；非思考模式搜索策略必须为 agent（官方文档 + 实测）
-        enable_search: true,
-        search_options: { forced_search: true, search_strategy: 'agent' },
-        stream: true,
-      }),
-      signal: merged,
-    });
-    if (!resp.ok) return { error: `HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}` };
-
-    // 流式响应：SSE 行逐个拼接 choices[0].delta.content
-    const text = await readSseText(resp);
-    if (!text) return { error: 'qwen search returned empty content' };
-    return { text: text.length > 2000 ? text.slice(0, 2000) + '...(truncated)' : text };
-  } catch (err) { return { error: (err as Error).message }; }
-}
-
-/** 读取 chat/completions SSE 流，拼接 choices[0].delta.content */
-async function readSseText(resp: Response): Promise<string> {
-  const reader = resp.body?.getReader();
-  if (!reader) return '';
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let text = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      // SSE 行以 \n 分隔（兼容 \r\n）；只处理 data: 行
-      let nl: number;
-      while ((nl = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') continue;
-        try {
-          const chunk = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
-          const delta = chunk.choices?.[0]?.delta?.content;
-          if (typeof delta === 'string') text += delta;
-        } catch { /* 忽略非 JSON 行 */ }
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return text.trim();
+  return dashscopeResponsesSearch(query, apiKey, model, baseUrl, signal, QWEN_RESPONSES_TIMEOUT_MS);
 }
 
 /**
- * 可通过 Chat Completions（enable_search + 流式）启用联网搜索的 qwen 模型白名单
- * （2026-08-27 实测）：agent 策略 + 流式，实测返回真实联网结果（含当日实时预报）。
- *
- * 维护约定（#12）：新增 qwen 目录模型时必须复核搜索归属——仅 qwen-plus /
- * qwen3.7-plus 走 enable_search Chat 路径；qwen3.7-max 及之后旗舰走 Responses API；
- * 名单外模型（qwen-turbo/qwen3.7-flash/qwen-vl-max 等）一律回退 qwen-plus（实测不可用）。
- * 无法实测时宁可回退 qwen-plus，不要凭官方能力表猜。漂移守卫测试锁定本表 ⊆ 目录。
+ * Legacy export retained for callers; it is empty because Chat Completions is no longer used.
  */
-export const QWEN_CHAT_SEARCH_MODELS = new Set(['qwen-plus', 'qwen3.7-plus']);
+export const QWEN_CHAT_SEARCH_MODELS = new Set<string>();
 
-/**
- * 仅支持通过 Responses API（tools: web_search）联网搜索的 qwen 模型白名单
- * （2026-08-27 实测）：qwen3.8-max / qwen3.7-max / qwen3.8-2.4t-a95b 均返回真实
- * 联网结果（含当日预警/来源），Chat Completions 路径一律 400 agent 策略不支持
- * （与官方文档「qwen3.7-max 及之后的旗舰仅 Responses API 支持搜索」一致）。
- * 不可用：qwen-max（旧名）Responses API 400 Unsupported model、Chat 路径 500。
- */
+/** Exact Qwen models tested for Responses web search; other names use qwen-plus. */
 export const QWEN_RESPONSES_MODELS = new Set(['qwen3.8-max', 'qwen3.7-max', 'qwen3.8-2.4t-a95b']);
 
 /**
- * qwen Responses API 单次请求超时（实测延迟波动 24s–90s+，旗舰模型+联网搜索偏慢；
- * 30s 内完成才值得等，超时后 qwen 适配器回退 qwen-plus Chat 快速路径 ~10s）
+ * qwen Responses API 单次请求超时（实测延迟波动 24s–90s+）。
  */
 const QWEN_RESPONSES_TIMEOUT_MS = 30_000;
 
@@ -225,21 +241,25 @@ export async function dashscopeResponsesSearch(
   try {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const resp = await fetch(`${baseUrl}/v1/responses`, {
+    const resp = await fetch(responsesUrl(baseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
       body: JSON.stringify({
         model,
-        input: query,
+        input: localDateSearchInput(query),
         tools: [{ type: 'web_search' }],
       }),
       signal: merged,
     });
     if (!resp.ok) return { error: `HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}` };
 
-    const data = await resp.json() as { output?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }> };
+    const data = await resp.json() as { output?: Array<{ type: string; status?: string; content?: Array<{ type: string; text?: string }> }> };
+    const output = data.output ?? [];
+    const completedSearch = output.some(item => item.type === 'web_search_call' &&
+      (item.status === undefined || item.status === 'completed'));
+    if (!completedSearch) return { error: 'The model did not complete a native web search.' };
     const joined = parseResponsesText(data);
-    if (!joined) return { error: 'API returned no text content: ' + JSON.stringify(data.output?.map(i => i.type) || []) };
+    if (!joined) return { error: 'API returned no text content (empty response)' };
     return { text: joined.length > 2000 ? joined.slice(0, 2000) + '...(truncated)' : joined };
   } catch (err) {
     const e = err as Error;
@@ -249,23 +269,36 @@ export async function dashscopeResponsesSearch(
 }
 
 /**
- * qwen 原生搜索适配器模型决策：
- *  - Chat Completions 白名单（qwen-plus / qwen3.7-plus）→ 原模型 + enable_search 流式
- *  - Responses API 白名单（qwen3.8-max / qwen3.7-max / qwen3.8-2.4t-a95b）→ 原模型 + web_search 工具
- *  - 其余（qwen-turbo 实测不触发真实搜索、qwen3.7-flash 单次 65s 超预算、qwen-max 旧名
- *    双路径均报错等）→ 统一回退 qwen-plus 执行搜索
+ * qwen 搜索按 Responses API 模型白名单选择活动模型；不支持的模型使用 qwen-plus，
+ * 所有路径均调用 Responses API。
  */
 export function qwenSearchModel(active: string): { model: string; viaResponses: boolean } {
-  if (QWEN_CHAT_SEARCH_MODELS.has(active)) return { model: active, viaResponses: false };
   if (QWEN_RESPONSES_MODELS.has(active)) return { model: active, viaResponses: true };
-  return { model: 'qwen-plus', viaResponses: false };
+  return { model: QWEN_CHAT_SEARCH_MODELS.has(active) ? active : 'qwen-plus', viaResponses: true };
+}
+
+/** Use the native endpoint supported by each Qwen model; only retry Responses timeouts via qwen-plus. */
+async function qwenNativeSearch(
+  query: string,
+  apiKey: string,
+  activeModelName: string,
+  baseUrl: string,
+  signal?: AbortSignal,
+): Promise<SearchResult> {
+  const selected = qwenSearchModel(activeModelName);
+  const result = await dashscopeResponsesSearch(query, apiKey, selected.model, baseUrl, signal);
+  if ('text' in result || !result.timeout || signal?.aborted) return result;
+  return dashscopeResponsesSearch(query, apiKey, 'qwen-plus', baseUrl, signal);
 }
 
 /** 原生搜索适配器表：新增 provider 时在此登记 */
 const NATIVE_SEARCH_ADAPTERS: Record<string, NativeSearchAdapter> = {
   deepseek: {
     provider: 'deepseek',
-    execute: (query, apiKey, _config, signal) => deepseekSearch(query, apiKey, signal),
+    execute: (query, apiKey, config, signal) => {
+      const active = getActiveModel() ?? resolveModelConfig(config).model;
+      return deepseekSearch(query, apiKey, signal, resolveBaseUrl(config, active));
+    },
   },
   /** 百炼托管的第三方模型（如 deepseek-v4-pro-0813）：DashScope Responses API + web_search */
   bailian: {
@@ -281,24 +314,14 @@ const NATIVE_SEARCH_ADAPTERS: Record<string, NativeSearchAdapter> = {
     provider: 'qwen',
     execute: async (query, apiKey, config, signal) => {
       const active = getActiveModel() ?? config.model.model;
-      const { model, viaResponses } = detectProvider(active) === 'qwen'
-        ? qwenSearchModel(active)
-        : { model: 'qwen-plus', viaResponses: false };
+      const model = detectProvider(active) === 'qwen' ? active : 'qwen-plus';
       const baseUrl = resolveBaseUrl(config, model);
-      if (!viaResponses) return qwenSearch(query, apiKey, model, baseUrl, signal);
-
-      const result = await dashscopeResponsesSearch(query, apiKey, model, baseUrl, signal);
-      // Responses API 延迟波动大（实测同类查询 24s–90s+），超时后回退 qwen-plus
-      // Chat Completions 快速路径（实测 ~10s），保证慢响应不阻塞用户；非超时错误
-      // 仍原样报错（避免掩盖 API 侧真实问题）
-      if ('text' in result || !result.timeout) return result;
-      const fbUrl = resolveBaseUrl(config, 'qwen-plus');
-      return qwenSearch(query, apiKey, 'qwen-plus', fbUrl, signal);
+      return qwenNativeSearch(query, apiKey, model, baseUrl, signal);
     },
   },
 };
 
-/** Tavily Search API（通用 fallback） */
+/** Tavily Search API（通用 fallback 与 DeepSeek 过期/失败时的备用路径） */
 async function tavilySearch(query: string, apiKey: string, signal?: AbortSignal): Promise<string | null> {
   try {
     const timeoutSignal = AbortSignal.timeout(15000);
@@ -319,7 +342,7 @@ async function tavilySearch(query: string, apiKey: string, signal?: AbortSignal)
 
 registerTool({
   name: 'web_search',
-  description: 'Search the web for current information. Uses the active model\'s native search when available, falls back to Tavily for other providers.',
+  description: 'Search the web for current information. Prefer the active model native search. For DeepSeek, use Tavily only if native search fails or explicitly reports a knowledge cutoff or inability to verify current information. Use Tavily for providers without native search.',
   inputSchema: {
     type: 'object',
     properties: { query: { type: 'string', description: 'Search query string' } },
@@ -330,23 +353,71 @@ registerTool({
     const config = loadConfig();
     // 优先使用 CLI 注入的实际生效模型（/model 切换后 web_search 与主循环一致），
     // 未注入（独立 core 使用）时回退配置里的 model.model
-    const model = getActiveModel() ?? config.model.model;
-    const provider = detectProvider(model);
+    let activeConnection;
+    try {
+      activeConnection = resolveActiveModelConnection(config);
+    } catch (error) {
+      return { content: `Web search unavailable: ${(error as Error).message}`, isError: true };
+    }
+    const selectedModel = getActiveModel();
+    const modelConfig = resolveModelConfig(config, activeConnection ? undefined : selectedModel ?? undefined);
+    const model = activeConnection ? modelConfig.model : selectedModel ?? modelConfig.model;
+    const provider = activeConnection?.id ?? detectProvider(model);
+    const tvKey = resolveApiKey(config, 'tavily');
 
-    // 1. 该 provider 有原生搜索适配器且配置了 key → 原生搜索；失败报错不降级
-    const adapter = NATIVE_SEARCH_ADAPTERS[provider];
+    const nativeResult = async (result: SearchResult, label: string): Promise<{ content: string; isError?: boolean }> => {
+      if ('text' in result && !isStaleDeepSeekSearchText(result.text)) return { content: result.text };
+      const stale = 'text' in result;
+      const reason = stale ? 'Native search returned a response that could not verify current information.' : result.error;
+      if (tvKey && !signal?.aborted) {
+        const fallback = await tavilySearch(query, tvKey, signal);
+        if (fallback) return { content: `${fallback}\n\n_(via Tavily fallback)_` };
+        return { content: `${label} search could not be verified and the Tavily fallback failed.`, isError: true };
+      }
+      return { content: `${label} search error: ${reason}; no usable Tavily fallback is available.`, isError: true };
+    };
+
+    // Explicit API profiles (and direct protocol settings) use their declared native
+    // search protocol before any generic search provider or Tavily fallback.
+    const configuredNativeSearch = modelConfig.nativeSearch;
+    if (configuredNativeSearch === 'qwen' || supportsNativeSearch(configuredNativeSearch)) {
+      let nativeConfig = modelConfig;
+      if (!activeConnection) {
+        try { nativeConfig = { ...nativeConfig, baseUrl: resolveBaseUrl(config, model) }; }
+        catch (error) { return { content: `Web search unavailable: ${(error as Error).message}`, isError: true }; }
+      }
+      if (!activeConnection) {
+        nativeConfig = {
+          ...nativeConfig,
+          model,
+          apiKey: resolveApiKey(config, resolveModelProvider(config, model)),
+        };
+      }
+      if (nativeConfig.apiKey) {
+        let result: SearchResult;
+        if (configuredNativeSearch === 'deepseek') {
+          const baseUrl = nativeConfig.baseUrl || resolveBaseUrl(config, model);
+          result = await deepseekSearch(query, nativeConfig.apiKey, signal, baseUrl);
+        } else if (configuredNativeSearch === 'qwen') {
+          result = await qwenNativeSearch(query, nativeConfig.apiKey, model, nativeConfig.baseUrl, signal);
+        } else {
+          result = await searchWithNativeProtocol(nativeConfig, configuredNativeSearch, query, signal);
+        }
+        return nativeResult(result, activeConnection?.name ?? PROVIDER_LABELS[provider] ?? provider);
+      }
+    }
+
+    // 1. 有原生搜索适配器且配置了 key → 首先调用原生搜索。
+    const adapter = activeConnection ? undefined : NATIVE_SEARCH_ADAPTERS[provider];
     if (adapter) {
       const key = resolveApiKey(config, adapter.provider);
       if (key) {
         const result = await adapter.execute(query, key, config, signal);
-        if ('text' in result) return { content: result.text };
-        const label = PROVIDER_LABELS[provider] || provider;
-        return { content: `${label} search error: ${result.error}`, isError: true };
+        return nativeResult(result, PROVIDER_LABELS[provider] || provider);
       }
     }
 
     // 2. 通用 fallback: Tavily（key 统一解析：TAVILY_API_KEY 环境变量 > providerKeys.tavily）
-    const tvKey = resolveApiKey(config, 'tavily');
     if (tvKey) {
       const result = await tavilySearch(query, tvKey, signal);
       if (result) return { content: result + '\n\n_(via Tavily)_' };

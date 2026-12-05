@@ -91,9 +91,9 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
   },
   'routing.policy': {
     type: 'string',
-    description: { en: 'Model routing policy', zh: '模型路由策略' },
-    allowedValues: ['cost-first', 'quality-first', 'manual'],
-    // 无 default 声明：缺省 cost-first 由 router.ts initRoutingFromConfig 应用，
+    description: { en: 'Model routing policy; legacy cost-first is read as auto', zh: '模型路由策略；旧 cost-first 配置按 auto 读取' },
+    allowedValues: ['auto', 'quality-first', 'manual', 'cost-first'],
+    // 无 default 声明：缺省 auto 由 router.ts initRoutingFromConfig 应用，
     // DEFAULT_CONFIG 不落 routing 块（声明 default 会误导生成配置文件）
   },
   'routing.lockedModel': {

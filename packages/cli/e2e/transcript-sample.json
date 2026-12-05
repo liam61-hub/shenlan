@@ -1,0 +1,14 @@
+[
+  "Paragraph starts",
+  " while the reply is streaming.\n\n",
+  "## Field notes\n\n> First quote: **bold and *italic***.\n> Second quote: [Example](https://example.com).\n\n",
+  "1. Parent item\n   - [x] Nested complete\n   - [ ] Nested pending\n   Long continuation with 中文 and 👩🏽‍💻.\n\n",
+  "Name | Result\n",
+  ":--- | ---:\n",
+  "pipe\\|label | ``a`b``\n",
+  "wide 👩🏽‍💻 | `src/modules/example/very-long-path.ts`\n\n",
+  "~~~ts\n",
+  "const transcriptMarker = '👩🏽‍💻 é 中文 0123456789012345678901234567890123456789';\n",
+  "~~~\n\n",
+  "$$\\frac{1}{2}$$\n\nFinal line without newline"
+]

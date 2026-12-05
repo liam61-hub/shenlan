@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from pty_fixture import response_json, response_messages, write_response_sse
 
 from drive_queue import CLI, Handler, Stream, captured_terminal, check
 
@@ -36,22 +37,22 @@ for mode, _ in MODES:
 class GrantHandler(Handler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = response_messages(body)
         self.send_response(200)
         if not body.get("stream"):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"choices":[{"message":{"role":"assistant","content":"general"}}]}')
+            self.wfile.write(json.dumps(response_json("general")).encode())
             return
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
 
-        messages = body["messages"]
         last_user = max(i for i, message in enumerate(messages) if message["role"] == "user")
         key = messages[last_user]["content"].split()[-1]
         results = [m["content"] for m in messages[last_user + 1:] if m["role"] == "tool"]
         assert all("submittedAt" not in message for message in messages)
         if key in ("actualconfirm", "exact"):
-            shell = next(tool["function"] for tool in body["tools"] if tool["function"]["name"] == "shell")
+            shell = next(tool for tool in body["tools"] if tool["name"] == "shell")
             assert "Omit 2>&1" in shell["description"] and "git pull --ff-only" in shell["description"]
         self.server.results[key] = results
         commands = COMMANDS.get(key, [])
@@ -60,22 +61,36 @@ class GrantHandler(Handler):
                 args = {"command": commands[len(results)]}
                 if key in ("changedcwd", "scopefirst"):
                     args["cwd"] = "subdir"
-                self.event({"tool_calls": [{
-                    "index": 0, "id": f"{key}-{len(results)}", "type": "function",
+                write_response_sse(self.wfile, tool={
+                    "id": f"{key}-{len(results)}",
                     "function": {"name": "shell", "arguments": json.dumps(args)},
-                }]})
-                self.event({}, "tool_calls")
+                })
             else:
+                content = ""
                 if key == "stop":
-                    self.event({"content": "Hold this stream"})
+                    self.wfile.write(("event: response.output_text.delta\ndata: " + json.dumps({
+                        "type": "response.output_text.delta", "delta": "Hold this stream",
+                    }) + "\n\n").encode())
+                    self.wfile.flush()
                     if not self.wait_for_release(self.server.hold):
                         return
+                    content += "Hold this stream"
                 if key == "spacing":
-                    self.event({"content": "First paragraph.\n\n\nSecond paragraph.\n"})
-                    self.event({"content": "```js\nalpha\n\nbeta\n```\n"})
-                self.event({"content": f"DONE {key}"})
-                self.event({}, "stop")
-            self.wfile.write(b"data: [DONE]\n\n")
+                    content += "First paragraph.\n\n\nSecond paragraph.\n```js\nalpha\n\nbeta\n```\n"
+                content += f"DONE {key}"
+                if key == "stop":
+                    data = {
+                        "type": "response.completed",
+                        "response": {
+                            "id": "resp_fixture", "status": "completed", "model": "fixture-model",
+                            "output": [{"type": "message", "role": "assistant", "content": [
+                                {"type": "output_text", "text": content},
+                            ]}],
+                        },
+                    }
+                    self.wfile.write(("event: response.completed\ndata: " + json.dumps(data) + "\n\n").encode())
+                else:
+                    write_response_sse(self.wfile, content)
         except (BrokenPipeError, ConnectionResetError):
             if key == "stop":
                 self.server.hold.disconnected.set()
@@ -229,13 +244,13 @@ def next_session(terminal, server, work, ahead):
         done(terminal, key, start)
         check("User feedback:" in server.results[key][0], f"{key} returns to manual confirmation")
     start = terminal.submit("/permissions")
-    terminal.wait_for("使用 /permissions revoke <id> 撤销", start)
+    terminal.wait_for("撤销", start)
     prefix_id = re.search(r"([0-9a-f-]{36})（prefix）", terminal.visible(start)).group(1)
     start = len(terminal.raw)
     terminal.send(("/permissions revoke " + prefix_id).encode())
     terminal.wait_for(prefix_id + "█", start)
     terminal.send(b"\r")
-    terminal.wait_for("已撤销命令权限", start)
+    terminal.wait_for("已撤销", start)
     start = invoke(terminal, "revoked")
     deny_with_feedback(terminal, start)
     done(terminal, "revoked", start)

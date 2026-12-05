@@ -4,7 +4,7 @@
 import { Text, Box } from 'ink';
 import { useInput, usePaste } from 'ink';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength, type SystemMessageKind } from '../context.js';
+import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength, type ModelOption, type SystemMessageKind } from '../context.js';
 import { modeLabel, getMode, setMode, type RunMode } from '../mode.js';
 import { getCompressionHistory, resetCompressionState, clearSessionApprovals } from '../repl.js';
 import { abortActiveLoop } from '../hooks/useAgentLoop.js';
@@ -47,15 +47,14 @@ import { listShellGrants, revokeShellGrant } from '../shell-grants.js';
 import {
   listSessions, listTrash, emptyTrash,
   snapshotCount, undoS,
-  formatCost,
-  clearTodos, clearPlan, clearBackgroundTasks,
+  clearTodos, clearPlan, getAgentTaskEpoch,
   getSessionCost, resetSessionCost, savePlan,
   updateConfig,
   projectMemoryDir, loadConfig, messageTextOf,
   resolveModelProvider, catalogModel,
   setSafetyConfig, setAgentConfig,
 } from '@shenlan/core';
-import { modelCommand, buildModelOptions } from '../commands/model.js';
+import { modelCommand, buildModelOptions, setModelEffort } from '../commands/model.js';
 import { buildStatusReport } from '../commands/status.js';
 import {
   configCommand,
@@ -80,6 +79,8 @@ import {
   providerDef,
   resolveModelChoice,
   maskKey,
+  savePresetModel,
+  verifyPresetModel,
 } from '../keys.js';
 import {
   hookStatus,
@@ -91,7 +92,6 @@ import {
 } from '../security.js';
 import { securityMenu } from './SecurityPanel.js';
 import { KEYS_UI, MODEL_UI, MCP_UI, ONBOARDING_UI, QUEUE_UI, REPL_UI, SECURITY_UI, SLASH_UI, UI, langOf } from '../i18n.js';
-import { formatPricesReport, runPricesCheck } from '../commands/prices.js';
 import {
   memoryAutoSave,
   setMemoryAutoSave,
@@ -106,54 +106,20 @@ import { join } from 'node:path';
 import { formatTokens } from '../render.js';
 import { capLine } from '../streaming.js';
 import { displayWidth } from '../markdown-utils.js';
+import { buildStatusLine, getAgentsShortcutHint } from '../status-line.js';
 import { checkForUpdate, formatUpdateResult } from '../update-check.js';
 import { VERSION } from '../version.js';
 
 const PROMPT = '❯ ';
+const FOOTER_MODE_COLORS = {
+  default: 'green',
+  acceptEdits: 'cyan',
+  plan: 'yellow',
+  bypassPermissions: 'red',
+} satisfies Record<RunMode, string>;
 
 /** /memory rm 确认弹窗的待删条目（确认后执行删除） */
 let pendingMemoryDelete: { name: string; scope: 'project' | 'global' } | null = null;
-
-/**
- * 超宽时只截断尾部（保留右侧部分），左侧补 …。
- * 按显示宽度（displayWidth）预算：CJK/emoji 占 2 列、组合符 0 列，
- * 逐码点累加绝不拆代理对。maxLen ≤ 1 时退化为单个省略号（极窄终端兜底）。
- */
-function fitTail(text: string, maxLen: number): string {
-  if (maxLen <= 1) return '…';
-  if (displayWidth(text) <= maxLen) return text;
-  const budget = maxLen - 1; // 留给左侧 …
-  let width = 0;
-  const tail: string[] = [];
-  for (const ch of [...text].reverse()) {
-    const cw = displayWidth(ch);
-    if (width + cw > budget) break;
-    width += cw;
-    tail.push(ch);
-  }
-  return `…${tail.reverse().join('')}`;
-}
-
-/**
- * 组装输入框下方常驻状态行：`model · MODE · cwd`。
- * 总宽超过 width 时只截断 cwd——保留右侧（basename）部分，左侧补 …，
- * 如 `…/work/code/shenlan`；极窄宽度时整行退化为 …。
- */
-export function buildStatusLine(
-  model: string,
-  mode: RunMode,
-  cwd: string,
-  width: number,
-  queueStatus = '',
-): string {
-  const prefix = `${model} · ${modeLabel(mode)} · `;
-  const suffix = queueStatus ? ` · ${queueStatus}` : '';
-  const cwdBudget = width - displayWidth(prefix + suffix);
-  if (cwdBudget > 1) return prefix + fitTail(cwd, cwdBudget) + suffix;
-  if (!queueStatus) return '…';
-  const withoutCwd = `${model} · ${modeLabel(mode)}${suffix}`;
-  return displayWidth(withoutCwd) <= width ? withoutCwd : capLine(queueStatus, width);
-}
 
 export function InputBox() {
   const {
@@ -179,6 +145,7 @@ export function InputBox() {
   };
 
   const [cursor, setCursor] = useState(0);
+  const nativeSetupRequest = useRef(0);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [inputValue, setInputValue] = useState(state.inputValue);
   const draft = useRef({ value: state.inputValue, cursor: 0 });
@@ -200,6 +167,7 @@ export function InputBox() {
   const skillsSelRef = useRef(0);
   const slashSelRef = useRef(0);
   const modelSelRef = useRef(0);
+  const modelEffortRef = useRef<Record<string, ModelOption['effort'] | 'default'>>({});
   const keysSelRef = useRef(0);
   const securitySelRef = useRef(0);
   const configSelRef = useRef(0);
@@ -210,6 +178,7 @@ export function InputBox() {
     skillsSelRef.current = state.skillsPanel?.selected ?? 0;
     slashSelRef.current = state.slashSuggestions?.selected ?? 0;
     modelSelRef.current = state.modelPanel?.selected ?? 0;
+    modelEffortRef.current = state.modelPanel?.effortDraft ?? {};
     keysSelRef.current = state.keysPanel?.selected ?? 0;
     securitySelRef.current = state.securityPanel?.selected ?? 0;
     configSelRef.current = state.configPanel?.selected ?? 0;
@@ -280,7 +249,11 @@ export function InputBox() {
       }
       case '/model': {
         if (!args.trim()) {
-          dispatch({ type: 'MODEL_PANEL_OPEN', models: buildModelOptions(config) });
+          const models = buildModelOptions(config);
+          modelEffortRef.current = Object.fromEntries(models
+            .filter(option => option.effortLevels?.length)
+            .map(option => [option.model, option.effort ?? 'default']));
+          dispatch({ type: 'MODEL_PANEL_OPEN', models });
           return false;
         }
         const out = modelCommand(args, language);
@@ -554,12 +527,8 @@ export function InputBox() {
         if (c.calls > 0) {
           const lines = [ui.cost.session(formatTokens(c.promptTokens), formatTokens(c.completionTokens), formatTokens(c.promptTokens + c.completionTokens), c.calls)];
           for (const item of c.byModel) {
-            const amount = item.estimatedCostCny === null
-              ? ui.cost.unknown
-              : `${item.hasFallbackEstimate ? ui.cost.estimateFallback : ui.cost.estimate} ${formatCost(item.estimatedCostCny)}`;
-            lines.push(ui.cost.model(item.model, formatTokens(item.promptTokens), formatTokens(item.completionTokens), item.calls, amount));
+            lines.push(ui.cost.model(item.model, formatTokens(item.promptTokens), formatTokens(item.completionTokens), item.calls));
           }
-          lines.push(ui.cost.disclaimer);
           reply(lines.join('\n'));
         } else {
           reply(ui.cost.noUsage);
@@ -620,23 +589,29 @@ export function InputBox() {
         reply(ui.cleanup(c), 'success'); return false;
       }
       case '/agents': case '/a': {
-        if (!args) { reply(ui.agents.usage); return false; }
+        const task = cmd.trim().slice(name.length).trim();
+        if (!task) { dispatch({ type: 'AGENTS_PANEL_OPEN' }); return false; }
         reply(ui.agents.starting);
-        runAgents(args, config, progress => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ⬡ ${progress}` });
+        const taskEpoch = getAgentTaskEpoch();
+        const sameContext = () => getAgentTaskEpoch() === taskEpoch;
+        runAgents(task, config, progress => {
+          if (sameContext()) reply(`  ⬡ ${progress}`);
         }).then(result => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: result });
+          if (sameContext()) reply(result);
         }).catch(err => {
-          dispatch({ type: 'ADD_SYSTEM_MSG', content: ui.agents.error(err.message), systemKind: 'error' });
+          if (sameContext()) reply(ui.agents.error(err.message), 'error');
         });
         return false;
       }
-      case '/stop': stopTurn(); reply(ui.stopped); return false;
+      case '/stop': {
+        stopTurn();
+        if (state.activeTurn === null) reply(ui.stopped);
+        return false;
+      }
       case '/clear': {
         resetCompressionState();
         clearTodos();
         clearPlan();
-        clearBackgroundTasks();
         clearPasteStore();
         resetSessionCost();
         clearSessionApprovals();
@@ -645,19 +620,6 @@ export function InputBox() {
         // 新会话 logo 画在窗口顶部、输入框紧随其下，观感等同刚启动
         resetViewportToTop(termHeight);
         dispatch({ type: 'CLEAR_SESSION' });
-        return false;
-      }
-      case '/prices': {
-        if (args.trim() === 'check') {
-          reply(ui.checkingPrices);
-          runPricesCheck(config).then((text) => {
-            dispatch({ type: 'ADD_SYSTEM_MSG', content: text });
-          }).catch((err) => {
-            dispatch({ type: 'ADD_SYSTEM_MSG', content: ui.priceSyncFailed((err as Error).message), systemKind: 'error' });
-          });
-          return false;
-        }
-        reply(formatPricesReport(config, language));
         return false;
       }
       case '/audit':
@@ -704,6 +666,13 @@ export function InputBox() {
       // 每批只处理第一个事件后 break：dispatch 是异步的，同一批内的后续事件
       // 仍持旧状态快照，连续按键会误操作（如 ↓+Enter 会选中错菜单项）。
       if (panelOpen && !isConfirming) {
+        if (state.agentsPanel != null) {
+          if (key.escape) dispatch({ type: 'AGENTS_PANEL_CLOSE' });
+          else if (key.upArrow || key.downArrow) {
+            dispatch({ type: 'AGENTS_PANEL_SCROLL', direction: key.upArrow ? -1 : 1 });
+          }
+          break;
+        }
         // 首次引导流程（welcome / tips）：Enter 推进，Esc 跳过/关闭
         if (state.onboarding) {
           const ob = state.onboarding;
@@ -732,11 +701,20 @@ export function InputBox() {
         // 密钥面板（/keys）：输入模式接管键盘，列表模式支持选择/删除/作用域切换
         if (state.keysPanel) {
           const kp = state.keysPanel;
+          const selectedProvider = kp.providers[kp.selected];
+          const preset = selectedProvider ? providerDef(selectedProvider.id) : undefined;
+          const cancelNativeSetup = () => {
+            nativeSetupRequest.current++;
+            dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null, apiKey: '' });
+            dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: false });
+            dispatch({ type: 'KEYS_PANEL_BUSY', busy: false });
+          };
           if (kp.inputMode) {
             // 保存/连通性测试进行中：忽略除 Esc 外的按键，避免重复保存
             if (kp.busy) {
               if (key.escape) {
-                if (kp.customStep !== null) dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
+                if (preset?.protocol) cancelNativeSetup();
+                else if (kp.customStep !== null) dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
                 else dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: false });
               }
               break;
@@ -744,7 +722,11 @@ export function InputBox() {
             // 自定义 provider 三步录入（baseUrl → API Key → 模型名）
             if (kp.customStep !== null) {
               const step = kp.customStep;
-              if (key.escape) { dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null }); break; }
+              if (key.escape) {
+                if (preset?.protocol) cancelNativeSetup();
+                else dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
+                break;
+              }
               if (key.return) {
                 if (step === 0) {
                   // baseUrl（允许留空 = 自动推导官方端点）
@@ -754,14 +736,23 @@ export function InputBox() {
                 if (step === 1) {
                   const keyText = kp.inputText.trim();
                   if (!keyText) {
-                    dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
+                    if (preset?.protocol) cancelNativeSetup();
+                    else dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: null });
                     dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].cancelNoKey });
                     break;
                   }
                   dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: 2, apiKey: keyText });
                   // 非阻塞探测厂商 /v1/models：拿到清单则第 3 步可按序号选择，失败退回手输模型名。
                   // 留空 baseUrl（走内置端点）时无法预知厂商，跳过探测。
-                  if (kp.customBaseUrl.trim()) {
+                  if (preset?.protocol) {
+                    const request = ++nativeSetupRequest.current;
+                    dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].testing });
+                    void testConnectivity(preset, keyText).then(result => {
+                      if (request !== nativeSetupRequest.current) return;
+                      dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', models: result.models ?? [] });
+                      dispatch({ type: 'KEYS_PANEL_BUSY', busy: false });
+                    });
+                  } else if (kp.customBaseUrl.trim()) {
                     dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true });
                     (async () => {
                       const res = await testConnectivity(providerDef('custom')!, keyText, kp.customBaseUrl);
@@ -777,6 +768,35 @@ export function InputBox() {
                   break;
                 }
                 const model = choice.model;
+                if (preset?.protocol) {
+                  const request = ++nativeSetupRequest.current;
+                  const ui = KEYS_UI[language];
+                  dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: ui.testing });
+                  void (async () => {
+                    try {
+                      const verified = await verifyPresetModel(preset, kp.customApiKey, model);
+                      if (request !== nativeSetupRequest.current) return;
+                      if (!verified) {
+                        dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: ui.toolVerificationFailed });
+                        return;
+                      }
+                      savePresetModel(preset, kp.customApiKey, model, kp.customModels, kp.scope);
+                      reloadConfigInPlace(config);
+                      initRoutingFromConfig(config);
+                      resetSessionSticky();
+                      setAgentConfig(config, getEffectiveModel());
+                      dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+                      dispatch({
+                        type: 'KEYS_PANEL_SAVED', provider: preset.id, masked: maskKey(kp.customApiKey),
+                        notice: ui.saved(preset.name, ui.scope(kp.scope), ui.connectionOk),
+                      });
+                    } catch (error) {
+                      if (request !== nativeSetupRequest.current) return;
+                      dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: ui.saveFailed((error as Error).message) });
+                    }
+                  })();
+                  break;
+                }
                 dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].saving });
                 (async () => {
                   try {
@@ -910,6 +930,7 @@ export function InputBox() {
                   deleteProviderKey(provider.id, kp.scope);
                   // 派生行（自定义录入）删除时连带清理 providerBaseUrls
                   if (provider.baseUrl) deleteProviderBaseUrl(provider.id, kp.scope);
+                  if (preset?.protocol) reloadConfigInPlace(config);
                   dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: KEYS_UI[language].deleted(provider.name) });
                   if (provider.derived) {
                     dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig()) });
@@ -924,10 +945,12 @@ export function InputBox() {
             break;
           }
           if (key.return) {
-            const provider = kp.providers[kp.selected];
-            if (provider?.id === 'custom') {
+            if (selectedProvider?.id === 'custom') {
               // 自定义入口：三步录入（baseUrl → API Key → 模型名）
               dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: 0 });
+            } else if (preset?.protocol) {
+              dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: true, inputText: '' });
+              dispatch({ type: 'KEYS_PANEL_CUSTOM_STEP', step: 1, baseUrl: '', apiKey: '' });
             } else {
               dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: true, inputText: '' });
             }
@@ -1148,6 +1171,9 @@ export function InputBox() {
           const applyModel = (index: number, sessionOnly: boolean) => {
             const opt = models[index];
             if (!opt || !opt.available) return;
+            if (opt.kind === 'model' && opt.effortLevels?.length) {
+              setModelEffort(config, opt.model, modelEffortRef.current[opt.model] ?? 'default', !sessionOnly);
+            }
             if (opt.kind === 'auto') {
               panelReply(modelCommand('auto', language));
             } else if (sessionOnly) {
@@ -1183,6 +1209,19 @@ export function InputBox() {
                 dispatch({ type: 'MODEL_PANEL_SELECT', index: idx });
                 break;
               }
+            }
+            break;
+          }
+          if (key.leftArrow || key.rightArrow) {
+            const selected = models[modelSelRef.current];
+            if (selected?.kind === 'model' && selected.effortLevels?.length) {
+              const levels = ['default', ...selected.effortLevels] as const;
+              const current = modelEffortRef.current[selected.model] ?? state.modelPanel.effortDraft[selected.model] ?? 'default';
+              const currentIndex = Math.max(0, levels.indexOf(current));
+              const nextIndex = (currentIndex + (key.rightArrow ? 1 : levels.length - 1)) % levels.length;
+              const effort = levels[nextIndex]!;
+              modelEffortRef.current = { ...modelEffortRef.current, [selected.model]: effort };
+              dispatch({ type: 'MODEL_PANEL_EFFORT', model: selected.model, effort });
             }
             break;
           }
@@ -1602,7 +1641,11 @@ export function InputBox() {
       }
 
       // 光标移动
-      if (key.leftArrow) { commitInput(value, Math.max(0, pos - 1)); continue; }
+      if (key.leftArrow) {
+        if (!value.length) { dispatch({ type: 'AGENTS_PANEL_OPEN' }); break; }
+        commitInput(value, Math.max(0, pos - 1));
+        continue;
+      }
       if (key.rightArrow) { commitInput(value, Math.min(value.length, pos + 1)); continue; }
       if (key.home) { commitInput(value, 0); continue; }
       if (key.end) { commitInput(value, value.length); continue; }
@@ -1659,14 +1702,18 @@ export function InputBox() {
     visibleLines.push({ index: i, line: lines[i] });
   }
 
-  // 常驻状态行：模型 · 模式 · 工作目录（模式段着色，与顶部 StatusBar 一致）
-  // 预算按显示宽度：w−1 余量 + GBK 下两个 · 各多占 1 列（−2），cwd 截断用 displayWidth
-  const modeLabelText = modeLabel(mode);
-  const modeColor =
-    mode === 'plan' ? 'yellow' : mode === 'bypassPermissions' ? 'red' : 'green';
-  const queueStatus = state.queue.length ? QUEUE_UI[language].status(state.queue.length, state.queuePaused) : '';
-  const statusLine = buildStatusLine(model, mode, process.cwd(), Math.max(1, w - 3), queueStatus);
-  const statusPrefix = `${model} · ${modeLabelText}`;
+  // The footer reserves a column plus two for wider separators on GBK terminals.
+  const queueStatus = state.queue.length
+    ? {
+      full: QUEUE_UI[language].status(state.queue.length, state.queuePaused),
+      compact: QUEUE_UI[language].compactStatus(state.queue.length, state.queuePaused),
+    }
+    : undefined;
+  const agentsHint = getAgentsShortcutHint(inputValue, language, !state.slashSuggestions);
+  const statusLine = buildStatusLine(model, mode, process.cwd(), Math.max(1, w - 3), {
+    ...(agentsHint ? { agents: agentsHint } : {}),
+    ...(queueStatus ? { queue: queueStatus } : {}),
+  });
 
   // 输入行水平开窗（Windows 左移修复）：帧内任何行显示宽都不得超过 w−1——
   // 满宽行把光标停在末列，帧间 \n 列错位时触发物理折行 → 逐帧漂移。
@@ -1728,10 +1775,10 @@ export function InputBox() {
       )}
       {/* 联想可见时隐藏常驻状态行（对齐 Claude Code：列表出现后状态行消失） */}
       {!state.slashSuggestions && (
-        <Text dimColor>
-          {statusLine.startsWith(statusPrefix) ? (
-            <>{model} · <Text color={modeColor}>{modeLabelText}</Text>{statusLine.slice(statusPrefix.length)}</>
-          ) : statusLine}
+        <Text>
+          <Text dimColor>{statusLine.beforeMode}</Text>
+          {statusLine.modeLabel && <Text color={FOOTER_MODE_COLORS[mode]}>{statusLine.modeLabel}</Text>}
+          <Text dimColor>{statusLine.afterMode}</Text>
         </Text>
       )}
     </Box>

@@ -188,7 +188,7 @@ check("follow-up works", wait_until("一切正常。"))
 
 # 3) 再来 → 连续两次空回复 → 提示并收尾，之后仍可用
 send("再来")
-check("double-empty notice", wait_until("模型返回空回复，本次运行没有输出"))
+check("double-empty notice", wait_until("模型返回了空回复，本次运行未产生输出"))
 send("还能用吗")
 check("usable after empty", wait_until("最后正常。"))
 

@@ -60,11 +60,9 @@ describe('产品站模型页刻意不具体', () => {
     }
   });
 
-  it('免责声明句仍在（本页可以不具体的前提）', () => {
+  it('模型与连接信息由 CLI 实时查看（本页可以不具体的前提）', () => {
     expect(page).toContain('/model');
-    expect(page).toContain('/prices');
-    expect(page, '删掉「以 CLI 输出为准」的免责声明后，本页就成了会过期的事实源').toMatch(
-      /以\s*CLI\s*内的\s*`\/model`\s*与\s*`\/prices`\s*输出为准/,
-    );
+    expect(page).toContain('shenlan connections list');
+    expect(page).not.toContain('/prices');
   });
 });

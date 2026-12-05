@@ -3,8 +3,8 @@
 
 仓库内 E2E 回归脚本（沉淀自 /private/tmp/shenlan-pty-check）。
   1. /exit → 输出含 `shenlan --resume <id>`，sessions 目录存在 <id>.jsonl 且含消息
-  2. --resume <id> 重启 → mock 收到的首个请求包含恢复的历史消息（user 消息数 ≥ 2）
-  3. 运行中 SIGTSTP → ps 状态为 T；SIGCONT → 状态恢复、输出“已恢复”、输入仍可响应
+  2. New sessions, --continue, and --resume send the Shenlan identity in their first conversation request.
+  3. SIGTSTP stops the process; SIGCONT restores input and shows the resume notice.
   4. External signals and fatal JavaScript errors report a safe exit reason and save the session.
   5. /clear 不发任何清屏/清滚动区序列（\\x1b[2J、\\x1b[3J 均不出现），
      旧内容保留在屏幕/滚动区可上滑查看
@@ -39,7 +39,13 @@ CLI = str(PROJECT_ROOT / "packages" / "cli" / "dist" / "index.js")
 
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
-prepare_fixture(HOME, WORK)
+prepare_fixture(HOME, WORK, {"language": "en", "balanceCheck": {"enabled": False}})
+
+LEGACY_IDENTITY = "You are shenlan（深蓝）, a professional AI coding assistant running as a CLI agent."
+CURRENT_IDENTITY = (
+    "You are Shenlan, a professional AI coding assistant running as a CLI agent. "
+    "Use Shenlan as your name in all languages. Reply in the language of the user's latest message."
+)
 
 requests = []
 lock = threading.Lock()
@@ -177,6 +183,11 @@ def wait_exit(pid, fd, out, timeout=10):
 fails = []
 
 
+def request_messages(index):
+    with lock:
+        return requests[index]["messages"] if index < len(requests) else []
+
+
 def check(name, cond, detail=""):
     status = "PASS" if cond else "FAIL"
     print("%-5s %s %s" % (status, name, detail))
@@ -206,10 +217,12 @@ pid, fd = spawn([])
 out = bytearray()
 wait_ready(fd, out)
 send_turn(fd, out, "第一轮对话")
+first_system = next((m["content"] for m in request_messages(0) if m["role"] == "system"), "")
+check("p1 first request uses the Shenlan identity", first_system.startswith(CURRENT_IDENTITY))
 send(fd, "/exit")
 exited, code = wait_exit(pid, fd, out)
 check("p1 exit code", exited and code == 0, "code=%s" % code)
-check("p1 normal exit has no reason notice", "Shenlan 已停止（" not in out.decode("utf-8", errors="replace"))
+check("p1 normal exit has no reason notice", b"Shenlan stopped (" not in out)
 text = out.decode("utf-8", errors="replace")
 sid1 = resume_id_from(out)
 check("p1 resume hint printed", sid1 is not None, "sid=%s" % sid1)
@@ -223,37 +236,43 @@ check(
 )
 all_out += out
 
-# ============ Phase 2: --resume <id> 恢复历史 ============
-with lock:
-    base_req_count = len(requests)
-pid, fd = spawn(["--resume", sid1])
-out = bytearray()
-wait_ready(fd, out)
-check("p2 resumed banner", "已恢复会话" in out.decode("utf-8", errors="replace"))
-send_turn(fd, out, "第二轮追问")
-with lock:
-    reqs = list(requests)[base_req_count:]
-user_count = 0
-last_req_msgs = []
-for r in reqs:
-    msgs = r.get("messages", [])
-    last_req_msgs = msgs
-    user_count = max(user_count, sum(1 for m in msgs if m.get("role") == "user"))
-check(
-    "p2 resumed history sent to mock",
-    user_count >= 2,
-    "user_msgs=%s" % user_count,
+# ============ Phase 2: Restore a saved session with the legacy built-in prompt ============
+legacy_prompt = LEGACY_IDENTITY + (
+    " You operate in a terminal environment with real-time tool execution visibility."
+    " Your capabilities span file operations, code search, shell commands, project analysis, and web research."
+    "\n\n## Project Instructions\nKeep 深蓝 in project documentation."
+    "\n\n<!-- shenlan:memory:start -->\nSaved note about 深蓝.\n<!-- shenlan:memory:end -->"
 )
-check(
-    "p2 old content in request",
-    any("第一轮对话" in str(m.get("content", "")) for m in last_req_msgs),
-)
-send(fd, "/quit")
-exited, code = wait_exit(pid, fd, out)
-check("p2 exit code", exited and code == 0, "code=%s" % code)
-sid2 = resume_id_from(out)
-check("p2 new session id", sid2 is not None and sid2 != sid1, "sid2=%s" % sid2)
-all_out += out
+legacy_messages = [
+    {"role": "system", "content": legacy_prompt},
+    {"role": "user", "content": "第一轮对话：深蓝"},
+    {"role": "assistant", "content": "我是深蓝。"},
+]
+source_session = pathlib.Path(SESSIONS, sid1 + ".jsonl")
+legacy_jsonl = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in legacy_messages)
+source_session.write_text(legacy_jsonl, encoding="utf-8")
+for args, banner in ((["--continue"], "Continued session"), (["--resume", sid1], "Resumed session")):
+    flag = args[0]
+    with lock:
+        base_req_count = len(requests)
+    pid, fd = spawn(args)
+    out = bytearray()
+    wait_ready(fd, out)
+    check(f"p2 {flag} banner selects the legacy session", f"{banner} {sid1}" in clean_text(out))
+    send_turn(fd, out, "第二轮追问")
+    restored = request_messages(base_req_count)
+    check(f"p2 {flag} upgrades only the first identity sentence", bool(restored) and
+          restored[0]["content"] == legacy_prompt.replace(LEGACY_IDENTITY, CURRENT_IDENTITY, 1))
+    check(f"p2 {flag} preserves historical user and assistant text",
+          [(m["role"], m["content"]) for m in restored[1:3]] ==
+          [(m["role"], m["content"]) for m in legacy_messages[1:]])
+    send(fd, "/quit")
+    exited, code = wait_exit(pid, fd, out)
+    check(f"p2 {flag} exit code", exited and code == 0, f"code={code}")
+    sid2 = resume_id_from(out)
+    check(f"p2 {flag} new session id", sid2 is not None and sid2 != sid1, f"sid2={sid2}")
+    check(f"p2 {flag} keeps the source session file", source_session.read_text(encoding="utf-8") == legacy_jsonl)
+    all_out += out
 
 # ============ Phase 3: SIGTSTP / SIGCONT / SIGTERM ============
 pid, fd = spawn([])
@@ -268,17 +287,17 @@ st = ps_state(pid)
 check("p3 stopped by SIGTSTP", "T" in st, "stat=%s" % st)
 
 os.kill(pid, signal.SIGCONT)
-wait_for(lambda: "已恢复" in clean_text(out), lambda timeout: drain(fd, out, timeout))
+wait_for(lambda: "Resumed after being suspended" in clean_text(out), lambda timeout: drain(fd, out, timeout))
 st = ps_state(pid)
 check("p3 resumed by SIGCONT", "T" not in st, "stat=%s" % st)
-check("p3 resumed notice", "已恢复" in out.decode("utf-8", errors="replace"))
+check("p3 resumed notice", "Resumed after being suspended" in clean_text(out))
 
 check("p3 input works after resume", send_turn(fd, out, "挂起后继续"))
 
 os.kill(pid, signal.SIGTERM)
 exited, code = wait_exit(pid, fd, out)
 check("p3 SIGTERM exit code", exited and code == 0, "code=%s" % code)
-check("p3 SIGTERM exit reason", "Shenlan 已停止（SIGTERM）。" in out.decode("utf-8", errors="replace"))
+check("p3 SIGTERM exit reason", b"Shenlan stopped (SIGTERM)." in out)
 sid3 = resume_id_from(out)
 check("p3 SIGTERM resume hint", sid3 is not None, "sid3=%s" % sid3)
 msgs3 = jsonl_messages(sid3) if sid3 else None
@@ -307,9 +326,8 @@ def check_external_exit(label, trigger_exit, expected_code, node_args=()):
         wait_exit_called = True
         exited, code = wait_exit(pid, fd, out)
         check(f"p4 {label} exit code", exited and code == expected_code, f"code={code}")
-        error_type = "（Error）" if expected_code else ""
-        notice = f"Shenlan 已停止（{label}{error_type}）。"
-        check(f"p4 {label} exit reason", notice.encode("utf-8") in out)
+        reason = f"{label} (Error)" if node_args else label
+        check(f"p4 {label} exit reason", f"Shenlan stopped ({reason}).".encode() in out)
         sid = resume_id_from(out)
         check(f"p4 {label} resume hint", sid is not None, f"sid={sid}")
         msgs = jsonl_messages(sid) if sid else None

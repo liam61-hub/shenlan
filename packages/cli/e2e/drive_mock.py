@@ -114,7 +114,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
         if b"task relevance classifier" in body or b"task classifier" in body:
-            content = "related" if b"task relevance classifier" in body else "general"
+            content = "related" if b"task relevance classifier" in body else "coding"
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -215,7 +215,7 @@ drain(2.0)
 send("/compact")
 expect(wait_text("上下文已压缩"), "compact completed")
 send("/model deepseek-v4-pro")
-expect(wait_text("已切换到：deepseek-v4-pro"), "model command completed")
+expect(wait_text("switched to:"), "model command completed")
 send("/model")
 drain(0.5)
 # /model opens an interactive selector; close it before submitting another task.

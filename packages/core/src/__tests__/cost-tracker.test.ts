@@ -19,14 +19,25 @@ describe('session token usage', () => {
     expect(usage.byModel.reduce((sum, item) => sum + item.calls, 0)).toBe(usage.calls);
   });
 
-  it('marks an unknown model estimate unavailable without inventing a zero amount', () => {
+  it('tracks tokens and calls for models without price metadata', () => {
     recordUsage('some-custom-gateway-model', 100, 25);
     const usage = getSessionCost();
-    expect(usage.promptTokens).toBe(100);
-    expect(usage.completionTokens).toBe(25);
-    expect(usage.estimatedCostCny).toBeNull();
-    expect(usage.byModel[0]?.estimatedCostCny).toBeNull();
-    expect(usage.unpricedModels).toEqual(['some-custom-gateway-model']);
+    expect(usage).toEqual({
+      promptTokens: 100,
+      completionTokens: 25,
+      calls: 1,
+      byModel: [{ model: 'some-custom-gateway-model', promptTokens: 100, completionTokens: 25, calls: 1 }],
+    });
+  });
+
+  it('counts a completed API call when the provider omits token usage', () => {
+    recordUsage('custom-model');
+    expect(getSessionCost()).toEqual({
+      promptTokens: 0,
+      completionTokens: 0,
+      calls: 1,
+      byModel: [{ model: 'custom-model', promptTokens: 0, completionTokens: 0, calls: 1 }],
+    });
   });
 
   it('returns defensive copies and resets usage for a new session', () => {

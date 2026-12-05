@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, normalizeBaseUrl, loadConfig } from '../config.js';
+import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, responsesUrl, normalizeBaseUrl, loadConfig } from '../config.js';
 import type { ShenlanConfig } from '../config.js';
 
 /** 路由相关测试需要干净的环境变量（防止宿主 shell 的 key 影响可用集判断） */
@@ -465,9 +465,9 @@ describe('显式 provider 与动态模型归属', () => {
     ...patch,
   });
 
-  it('内置厂商表覆盖 7 家且 id 唯一', () => {
+  it('has nine unique built-in provider IDs', () => {
     expect(PROVIDER_PRESETS.map((p) => p.id)).toEqual([
-      'deepseek', 'qwen', 'bailian', 'openai', 'doubao', 'zhipu', 'kimi',
+      'deepseek', 'qwen', 'bailian', 'openai', 'doubao', 'zhipu', 'kimi', 'anthropic', 'gemini',
     ]);
     expect(new Set(PROVIDER_PRESETS.map((p) => p.id)).size).toBe(PROVIDER_PRESETS.length);
   });
@@ -587,6 +587,16 @@ describe('chatCompletionsUrl — 版本段感知拼接', () => {
       expect(full.match(/\/chat\/completions/g)).toHaveLength(1);
       expect(full).not.toMatch(/\/v\d+\/v\d+\//);
     }
+  });
+});
+
+describe('responsesUrl — Responses endpoint拼接', () => {
+  it('uses vendor-specific and versioned Responses paths', () => {
+    expect(responsesUrl('https://api.deepseek.com')).toBe('https://api.deepseek.com/responses');
+    expect(responsesUrl('https://api.openai.com')).toBe('https://api.openai.com/v1/responses');
+    expect(responsesUrl('https://dashscope.aliyuncs.com/compatible-mode')).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1/responses');
+    expect(responsesUrl('https://ark.cn-beijing.volces.com/api/v3')).toBe('https://ark.cn-beijing.volces.com/api/v3/responses');
+    expect(responsesUrl('https://gateway.example/v1/')).toBe('https://gateway.example/v1/responses');
   });
 });
 

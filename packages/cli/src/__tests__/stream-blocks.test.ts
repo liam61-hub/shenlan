@@ -1,175 +1,112 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ingestStreamLine, flushPendingBlock } from '../stream-blocks.js';
-import type { FlushItem, PendingBlock } from '../stream-blocks.js';
+import fc from 'fast-check';
+import { reducer, messagesToHistory } from '../app.js';
+import { splitTranscript } from '../stream-blocks.js';
+import { layoutTranscript } from '../transcript-layout.js';
+import { displayWidth } from '../markdown-utils.js';
+import { baseState } from './scrollback-harness.js';
 
-/** 模拟逐行流式：累积 flush 条目与最终 pendingBlock */
-function feed(lines: string[]): { pending: PendingBlock | null; out: FlushItem[] } {
-  let pending: PendingBlock | null = null;
-  const out: FlushItem[] = [];
-  for (const line of lines) {
-    const res = ingestStreamLine(line, pending);
-    pending = res.pendingBlock;
-    out.push(...res.flush);
-  }
-  return { pending, out };
+const sampleChunks: string[] = JSON.parse(readFileSync(
+  new URL('../../e2e/transcript-sample.json', import.meta.url), 'utf8',
+));
+const sample = sampleChunks.join('');
+
+function splitAt(source: string, cuts: number[]): string[] {
+  const offsets = [0, ...[...cuts].sort((a, b) => a - b), source.length];
+  return offsets.slice(1).map((end, index) => source.slice(offsets[index], end));
 }
 
-describe('ingestStreamLine（流式块缓冲）', () => {
-  it('完整表格：表头/分隔行/数据行缓冲，未打断前不冻结', () => {
-    const { pending, out } = feed(['| 阶段 | 进度 |', '|---|---|', '| ⏳ | 进行中 |']);
-    expect(out).toEqual([]);
-    expect(pending).toEqual({
-      kind: 'table',
-      lines: ['| 阶段 | 进度 |', '|---|---|', '| ⏳ | 进行中 |'],
-      confirmed: true,
+function finish(chunks: string[], outcome: 'completed' | 'cancelled') {
+  let state = baseState({ activeTurn: 1, phase: 'streaming' });
+  for (const token of chunks) state = reducer(state, { type: 'TOKEN', token });
+  return reducer(state, { type: 'TURN_FINISHED', turnId: 1, outcome });
+}
+
+const rendered = (history: ReturnType<typeof messagesToHistory>, width: number) => history
+  .filter(item => item.role === 'assistant')
+  .flatMap(item => layoutTranscript(item.content, width, false, item.assistantPosition));
+
+describe('transcript streaming', () => {
+  it('holds a possible table header until its separator and body are known', () => {
+    expect(splitTranscript('Name | Result\n').stable).toBe('');
+    expect(splitTranscript('Name | Result\n--- | ---\nvalue | other\n').stable).toBe('');
+    expect(splitTranscript('Name | Result\n--- | ---\nvalue | other\n\n').stable)
+      .toBe('Name | Result\n--- | ---\nvalue | other\n');
+  });
+
+  it('waits for the matching tilde fence and preserves blank code lines', () => {
+    const code = '~~~~ts\nconst x = 1\n\n~~~\n';
+    expect(splitTranscript(code).stable).toBe('');
+    expect(splitTranscript(code + '~~~~\nnewline-free tail')).toEqual({
+      stable: code + '~~~~\n', pending: 'newline-free tail', position: 'continued',
     });
   });
 
-  it('表格被非管道行打断：confirmed 的冻结为表格块，当前行按普通行处理', () => {
-    const { pending, out } = feed([
-      '| a | b |',
-      '|---|---|',
-      '| 1 | 2 |',
-      '正文',
-    ]);
-    expect(pending).toBeNull();
-    expect(out).toEqual([
-      { role: 'assistant-block', content: '| a | b |\n|---|---|\n| 1 | 2 |', blockKind: 'table' },
-      { role: 'assistant-line', content: '正文' },
-    ]);
+  it('treats an over-indented closing fence as code content', () => {
+    const open = '~~~ts\nalpha\n    ~~~\n';
+    expect(splitTranscript(open).stable).toBe('');
+    const close = '**beta**\n~~~\n';
+    expect(rendered(finish([open, close], 'completed').history, 45))
+      .toEqual(layoutTranscript(open + close, 45, false));
   });
 
-  it('无分隔行（未 confirmed）：打断时按普通行逐行冻结', () => {
-    const { pending, out } = feed(['| a | b |', '| c | d |', '正文']);
-    expect(pending).toBeNull();
-    expect(out).toEqual([
-      { role: 'assistant-line', content: '| a | b |' },
-      { role: 'assistant-line', content: '| c | d |' },
-      { role: 'assistant-line', content: '正文' },
-    ]);
+  it('does not add a leading gap after an invisible empty block', () => {
+    const empty = '~~~\n~~~\n\n$$\n$$\n';
+    const text = '\nActual first paragraph';
+    expect(rendered(finish([empty, text], 'completed').history, 45))
+      .toEqual(layoutTranscript(empty + text, 45, false));
   });
 
-  it('消息结束中断：confirmed 表格 → 表格块', () => {
-    const { pending } = feed(['| a | b |', '|---|---|', '| 1 | 2 |']);
-    expect(flushPendingBlock(pending)).toEqual([
-      { role: 'assistant-block', content: '| a | b |\n|---|---|\n| 1 | 2 |', blockKind: 'table' },
-    ]);
+  it.each([
+    ['- list\n', '\u00a0\n', '3. item\n'],
+    ['- list\n', '    ```\n', '  x\n', '\n', '> ---\n'],
+    ['>\n\n', 'First paragraph\n'],
+  ].map(chunks => ({ chunks })))('preserves block-owned whitespace across streamed boundaries ($chunks)', ({ chunks }) => {
+    expect(rendered(finish(chunks, 'completed').history, 45))
+      .toEqual(layoutTranscript(chunks.join(''), 45, false));
   });
 
-  it('消息结束中断：未 confirmed 表格 → 普通行', () => {
-    const { pending } = feed(['| a | b |', '| c | d |']);
-    expect(flushPendingBlock(pending)).toEqual([
-      { role: 'assistant-line', content: '| a | b |' },
-      { role: 'assistant-line', content: '| c | d |' },
-    ]);
+  it('keeps lazy continuations and nested lists together until the next block', () => {
+    const list = '7. First\n   - [x] child\n   lazy continuation\n\n8. Second\n';
+    expect(splitTranscript(list).stable).toBe('');
+    expect(splitTranscript(list + '\n# New heading\n').stable).toContain(list);
   });
 
-  it('跨行行内代码 span：未闭合时缓冲，闭合后整段冻结为一条 assistant-line', () => {
-    const { pending, out } = feed([
-      '`core/config/mod.r  ServerConfig.http2 字段 + 校验「启用 http2 须配置 tls」',
-      '    s`',
-      '正文',
-    ]);
-    expect(out).toEqual([
-      {
-        role: 'assistant-line',
-        content:
-          '`core/config/mod.r  ServerConfig.http2 字段 + 校验「启用 http2 须配置 tls」\n    s`',
+  it('renders random chunks the same as one chunk and a restored message', () => {
+    fc.assert(fc.property(
+      fc.array(fc.integer({ min: 0, max: sample.length }), { maxLength: 32 }),
+      fc.integer({ min: 14, max: 110 }),
+      fc.boolean(),
+      (cuts, width, crlf) => {
+        const source = crlf ? sample.replaceAll('\n', '\r\n') : sample;
+        const lines = rendered(messagesToHistory([{ role: 'assistant', content: source }]), width);
+        expect(rendered(finish(splitAt(source, cuts), 'completed').history, width)).toEqual(lines);
+        expect(rendered(finish([source], 'completed').history, width)).toEqual(lines);
       },
-      { role: 'assistant-line', content: '正文' },
-    ]);
-    expect(pending).toBeNull();
+    ));
   });
 
-  it('跨行行内代码 span 未闭合到消息结束：缓冲保留，flush 时按普通行逐行冻结', () => {
-    const { pending, out } = feed(['`code', '继续']);
-    expect(out).toEqual([]);
-    expect(pending).toEqual({ kind: 'inline', lines: ['`code', '继续'], confirmed: false });
-    const flushed = flushPendingBlock(pending);
-    expect(flushed).toEqual([
-      { role: 'assistant-line', content: '`code' },
-      { role: 'assistant-line', content: '继续' },
-    ]);
+  it('keeps the exact displayed prefix when interrupted at a random offset', () => {
+    fc.assert(fc.property(fc.integer({ min: 1, max: sample.length }), offset => {
+      const text = sample.slice(0, offset);
+      const state = finish(splitAt(text, [Math.floor(offset / 2)]), 'cancelled');
+      expect(state.streamingTail).toBe('');
+      expect(rendered(state.history, 45)).toEqual(layoutTranscript(text, 45, false));
+    }));
   });
 
-  it('公式闭合：$$ 开、内容、$$ 闭 → 整块冻结', () => {
-    const { pending, out } = feed(['$$', 'x = 1', '$$']);
-    expect(pending).toBeNull();
-    expect(out).toEqual([
-      { role: 'assistant-block', content: '$$\nx = 1\n$$', blockKind: 'math' },
-    ]);
-  });
-
-  it('单行闭合公式 $$x = 1$$ → 立即整块冻结', () => {
-    const { pending, out } = feed(['$$x = 1$$']);
-    expect(pending).toBeNull();
-    expect(out).toEqual([
-      { role: 'assistant-block', content: '$$x = 1$$', blockKind: 'math' },
-    ]);
-  });
-
-  it('公式未闭合：消息结束时也按公式块输出', () => {
-    const { pending, out } = feed(['$$', 'x = 1']);
-    expect(out).toEqual([]);
-    expect(flushPendingBlock(pending)).toEqual([
-      { role: 'assistant-block', content: '$$\nx = 1', blockKind: 'math' },
-    ]);
-  });
-
-  it('表格打断后紧跟公式块：先冻结表格块，再开始公式缓冲', () => {
-    const { pending, out } = feed(['| a | b |', '|---|---|', '| 1 | 2 |', '$$', 'x = 1']);
-    expect(out).toEqual([
-      { role: 'assistant-block', content: '| a | b |\n|---|---|\n| 1 | 2 |', blockKind: 'table' },
-    ]);
-    expect(pending).toEqual({ kind: 'math', lines: ['$$', 'x = 1'], confirmed: false });
-  });
-
-  it('普通行不缓冲：直接冻结', () => {
-    const { pending, out } = feed(['hello', 'world']);
-    expect(pending).toBeNull();
-    expect(out).toEqual([
-      { role: 'assistant-line', content: 'hello' },
-      { role: 'assistant-line', content: 'world' },
-    ]);
-  });
-
-  it('代码块：```lang 开、内容入缓冲、``` 闭 → 整块冻结（围栏行不输出）', () => {
-    const { pending, out } = feed(['```yaml', 'listen:', '  addr: "1"', '```']);
-    expect(out).toEqual([
-      { role: 'assistant-block', content: 'listen:\n  addr: "1"', blockKind: 'code', lang: 'yaml' },
-    ]);
-    expect(pending).toBeNull();
-  });
-
-  it('代码块未闭合：消息结束时按代码块输出（带语言）', () => {
-    const { pending } = feed(['```js', 'const x = 1', 'console.log(x)']);
-    expect(pending).toEqual({
-      kind: 'code',
-      lines: ['const x = 1', 'console.log(x)'],
-      confirmed: true,
-      lang: 'js',
-    });
-    expect(flushPendingBlock(pending)).toEqual([
-      { role: 'assistant-block', content: 'const x = 1\nconsole.log(x)', blockKind: 'code', lang: 'js' },
-    ]);
-  });
-
-  it('空代码块（只有开围栏）不输出', () => {
-    const { pending, out } = feed(['```', '```']);
-    expect(out).toEqual([]);
-    expect(pending).toBeNull();
-  });
-
-  it('表格被打断后紧跟代码块：先冻结表格块，再开始代码块缓冲', () => {
-    const { pending, out } = feed(['| a | b |', '|---|---|', '| 1 | 2 |', '```go', 'package main']);
-    expect(out).toEqual([
-      { role: 'assistant-block', content: '| a | b |\n|---|---|\n| 1 | 2 |', blockKind: 'table' },
-    ]);
-    expect(pending).toEqual({
-      kind: 'code',
-      lines: ['package main'],
-      confirmed: true,
-      lang: 'go',
-    });
+  it('preserves code graphemes across generated widths and wrapping boundaries', () => {
+    fc.assert(fc.property(
+      fc.array(fc.constantFrom('中', 'é', '👩🏽‍💻', '🇨🇳', '👨‍👩‍👧‍👦', 'a', '/', '々'), { minLength: 1, maxLength: 35 }),
+      fc.integer({ min: 2, max: 50 }),
+      (parts, width) => {
+        const code = parts.join('');
+        const rows = layoutTranscript('~~~unknown-fixture-language\n' + code + '\n~~~', width, false);
+        const labelRows = layoutTranscript('~~~unknown-fixture-language\n~~~', width, false).length;
+        expect(rows.every(line => displayWidth(line) <= width)).toBe(true);
+        expect(rows.slice(labelRows).join('')).toBe(code);
+      },
+    ));
   });
 });

@@ -22,7 +22,7 @@ import {
   resolveApiKey,
   resolveModelProvider,
   resolveBaseUrl,
-  estimateCost,
+  resolveModelConfig,
   recordUsage,
   formatApiError,
   unregisterGoalComplete,
@@ -48,15 +48,13 @@ export interface RunResult {
   status: 'completed' | 'failed' | 'limit_stopped';
   summary: string;
   steps: number;
-  cost: { promptTokens: number; completionTokens: number };
-  /** 折算成本（CNY） */
-  localEstimateCny: number | null;
+  usage: { promptTokens: number; completionTokens: number; calls: number };
   output?: string;
   error?: string;
 }
 
 function failedImageTask(error: string): RunResult {
-  return { status: 'failed', summary: error, steps: 0, cost: { promptTokens: 0, completionTokens: 0 }, localEstimateCny: null, error };
+  return { status: 'failed', summary: error, steps: 0, usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, error };
 }
 
 /** 执行一次 LLM 调用并返回完整 assistant 消息 */
@@ -72,11 +70,12 @@ function callLLM(
 }> {
   return new Promise((resolve) => {
     const provider = resolveModelProvider(config, model);
+    const resolved = resolveModelConfig(config, model);
+    const credential = resolved.connectionId ? resolved.apiKey : resolveApiKey(config, provider);
     const modelConfig = {
-      ...config.model,
-      baseUrl: resolveBaseUrl(config, model),
-      model,
-      apiKey: resolveApiKey(config, provider),
+      ...resolved,
+      baseUrl: resolved.connectionId ? resolved.baseUrl : resolveBaseUrl(config, model),
+      apiKey: credential,
       // 思考模型的推理与正文共享输出预算：抬到思考下限，避免正文被饿成空（长任务必踩）
       maxTokens: outputBudgetFor(config, model),
     };
@@ -191,9 +190,7 @@ export async function runTask(
   let totalPrompt = 0;
   let totalCompletion = 0;
   let usageCalls = 0;
-  const localEstimate = (): number | null => usageCalls > 0
-    ? estimateCost(routedModel, totalPrompt, totalCompletion)
-    : null;
+  const usage = () => ({ promptTokens: totalPrompt, completionTokens: totalCompletion, calls: usageCalls });
   let lastContent = '';
   const repeatTracker = new RepeatTracker();
   let noProgressRounds = 0;
@@ -219,10 +216,10 @@ export async function runTask(
       }
     }
 
-    const { assistantMsg, usage, error } = await callLLM(config, messages, tools, routedModel);
+    const { assistantMsg, usage: tokenUsage, error } = await callLLM(config, messages, tools, routedModel);
 
-    if (usage && !error) {
-      recordUsage(routedModel, usage.promptTokens, usage.completionTokens);
+    if (!error) {
+      recordUsage(routedModel, tokenUsage?.promptTokens ?? 0, tokenUsage?.completionTokens ?? 0);
       usageCalls++;
     }
 
@@ -231,8 +228,7 @@ export async function runTask(
         status: 'failed',
         summary: lastContent.slice(0, 200) || '(no output)',
         steps: round + 1,
-        cost: { promptTokens: totalPrompt, completionTokens: totalCompletion },
-        localEstimateCny: localEstimate(),
+        usage: usage(),
         error: formatApiError(error),
       };
     }
@@ -242,15 +238,14 @@ export async function runTask(
         status: 'failed',
         summary: '(empty response)',
         steps: round + 1,
-        cost: { promptTokens: totalPrompt, completionTokens: totalCompletion },
-        localEstimateCny: localEstimate(),
+        usage: usage(),
         error: 'No assistant message returned',
       };
     }
 
-    if (usage) {
-      totalPrompt += usage.promptTokens;
-      totalCompletion += usage.completionTokens;
+    if (tokenUsage) {
+      totalPrompt += tokenUsage.promptTokens;
+      totalCompletion += tokenUsage.completionTokens;
     }
 
     messages.push(assistantMsg);
@@ -266,8 +261,7 @@ export async function runTask(
         summary: lastContent.slice(0, 200),
         steps: round + 1,
         output: lastContent,
-        cost: { promptTokens: totalPrompt, completionTokens: totalCompletion },
-        localEstimateCny: localEstimate(),
+        usage: usage(),
       };
     }
 
@@ -280,8 +274,7 @@ export async function runTask(
           status: 'failed',
           summary: `Loop detected: "${tc.function.name}" called ${count}x with same args`,
           steps: round + 1,
-          cost: { promptTokens: totalPrompt, completionTokens: totalCompletion },
-          localEstimateCny: localEstimate(),
+          usage: usage(),
           error: `Tool loop: ${tc.function.name} x${count}`,
         };
       }
@@ -297,7 +290,6 @@ export async function runTask(
     status: 'limit_stopped',
     summary: `${lastContent.slice(0, 200) || '(no output)'} — reached max steps (${maxSteps})`,
     steps: maxSteps,
-    cost: { promptTokens: totalPrompt, completionTokens: totalCompletion },
-    localEstimateCny: localEstimate(),
+    usage: usage(),
   };
 }

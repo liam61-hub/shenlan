@@ -7,12 +7,13 @@ const model = 'deepseek-v4-flash';
 let config: ShenlanConfig;
 
 function response(usage = true, actualModel = model): Response {
-  return new Response(JSON.stringify({
+  return Response.json({
     id: 'auxiliary-test',
     model: actualModel,
-    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-    ...(usage ? { usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } } : {}),
-  }));
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    ...(usage ? { usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } : {}),
+  });
 }
 
 beforeEach(() => {
@@ -48,10 +49,10 @@ describe('auxiliary request boundary', () => {
     expect(getSessionCost().byModel[0]?.model).toBe('deepseek-v4-pro');
   });
 
-  it('does not record usage when the API omits it', async () => {
+  it('counts a successful API request when the provider omits token usage', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => response(false)));
     await requestAuxiliary(config, model, messages);
-    expect(getSessionCost().calls).toBe(0);
+    expect(getSessionCost()).toMatchObject({ calls: 1, promptTokens: 0, completionTokens: 0 });
   });
 
   it('never fetches an already cancelled request', async () => {

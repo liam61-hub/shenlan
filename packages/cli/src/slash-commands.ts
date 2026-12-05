@@ -23,7 +23,6 @@ export const SLASH_COMMANDS = [
   '/agents', '/a',
   '/status',
   '/cost',
-  '/prices',
   '/update',
   '/context',
   '/compact',
@@ -51,8 +50,8 @@ const SLASH_COMMAND_SET = new Set<string>(SLASH_COMMANDS);
 /** 输入是否为已注册斜杠命令（按首词匹配，大小写不敏感） */
 export function isSlashCommand(input: string): boolean {
   const first = input.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-  // Keep the retired command on the slash-command path so users receive “Unknown” locally.
-  return SLASH_COMMAND_SET.has(first) || first === '/budget';
+  // Keep retired commands on the slash path so they receive a local “Unknown” message.
+  return SLASH_COMMAND_SET.has(first) || first === '/budget' || first === '/prices';
 }
 
 /**

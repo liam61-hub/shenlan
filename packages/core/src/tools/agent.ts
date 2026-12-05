@@ -7,11 +7,12 @@
 import { registerTool, getToolSchemas } from './index.js';
 import { executeToolCall } from './execute.js';
 import type { ToolResult } from './index.js';
+import type { ToolExecutionOptions } from './execute.js';
 import type { Message } from '../provider.js';
 import type { ShenlanConfig } from '../config.js';
 import { chatStream, messageTextOf } from '../provider.js';
 import { toolResultToMessages } from '../message-builders.js';
-import { resolveApiKey, resolveModelProvider, resolveBaseUrl } from '../config.js';
+import { resolveApiKey, resolveModelProvider, resolveBaseUrl, resolveModelConfig } from '../config.js';
 import { debugLog } from '../debug-logger.js';
 import { recordUsage } from '../cost-tracker.js';
 
@@ -62,6 +63,7 @@ export async function runSubTask(
   maxRounds: number = 20,
   signal?: AbortSignal,
   onProgress?: (progress: SubTaskProgress) => void,
+  additionalDecision?: ToolExecutionOptions['additionalDecision'],
 ): Promise<SubTaskResult> {
   const startTime = Date.now();
   debugLog('Sub-agent — started', { goalLen: goal.length, taskLen: task.length, maxRounds });
@@ -89,14 +91,14 @@ export async function runSubTask(
     onProgress?.({ kind: 'round', title: `Round ${round + 1}` });
     // Check abort signal before each round
     if (signal?.aborted) {
-      debugLog('Sub-agent — aborted', { goal, round, elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
+      debugLog('Sub-agent — aborted', { goalLen: goal.length, round, elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
       return subTaskResult(goal, lastContent.slice(0, 500) || 'Aborted', 'cancelled');
     }
 
     // 时间预算：接近主循环超时前主动收尾，返回部分结论而不是被硬超时丢弃
     const elapsedMs = Date.now() - startTime;
     if (elapsedMs > SUBTASK_MAX_DURATION_MS) {
-      debugLog('Sub-agent — time budget reached', { goal, round, elapsed: `${(elapsedMs / 1000).toFixed(1)}s`, contentLen: lastContent.length });
+      debugLog('Sub-agent — time budget reached', { goalLen: goal.length, round, elapsed: `${(elapsedMs / 1000).toFixed(1)}s`, contentLen: lastContent.length });
       return subTaskResult(goal, lastContent.slice(0, 500) || '(no partial results)', 'limit_stopped');
     }
 
@@ -105,12 +107,16 @@ export async function runSubTask(
       usage?: { promptTokens: number; completionTokens: number };
       err?: Error;
     }>((resolve) => {
+      const resolvedModel = resolveModelConfig(config, model);
+      const credential = resolvedModel.connectionId
+        ? resolvedModel.apiKey
+        : resolveApiKey(config, resolveModelProvider(config, model));
       chatStream(
         {
-          ...config.model,
-          baseUrl: resolveBaseUrl(config, model),
+          ...resolvedModel,
+          baseUrl: resolvedModel.connectionId ? resolvedModel.baseUrl : resolveBaseUrl(config, model),
           model,
-          apiKey: resolveApiKey(config, resolveModelProvider(config, model)),
+          apiKey: credential,
         },
         messages,
         toolDefs.length > 0 ? toolDefs : undefined,
@@ -125,14 +131,14 @@ export async function runSubTask(
       ).catch((err) => resolve({ msg: null, err }));
     });
 
-    if (resp.usage && !resp.err) recordUsage(model, resp.usage.promptTokens, resp.usage.completionTokens);
+    if (!resp.err && resp.msg) recordUsage(model, resp.usage?.promptTokens ?? 0, resp.usage?.completionTokens ?? 0);
 
     if (signal?.aborted) {
       return subTaskResult(goal, lastContent.slice(0, 500) || 'Aborted', 'cancelled');
     }
 
     if (resp.err || !resp.msg) {
-      debugLog('Sub-agent — LLM error', { goal, round, error: resp.err?.message || 'no response', elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
+      debugLog('Sub-agent — LLM error', { goalLen: goal.length, round, elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
       if (signal?.aborted) {
         return subTaskResult(goal, lastContent.slice(0, 500) || 'Aborted', 'cancelled');
       }
@@ -144,7 +150,7 @@ export async function runSubTask(
 
     // No tool calls → sub-agent is done
     if (!resp.msg.tool_calls || resp.msg.tool_calls.length === 0) {
-      debugLog('Sub-agent — completed', { goal, round, contentLen: lastContent.length, elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
+      debugLog('Sub-agent — completed', { goalLen: goal.length, round, contentLen: lastContent.length, elapsed: `${((Date.now() - startTime) / 1000).toFixed(1)}s` });
       return subTaskResult(goal, lastContent.slice(0, 500), 'completed');
     }
 
@@ -170,6 +176,7 @@ export async function runSubTask(
           cwd: process.cwd(),
           auditEnabled: config.actionSafety?.auditEnabled,
           signal,
+          additionalDecision,
         });
         // 视觉子模型 + 工具携带图片 → 展开 image_url 内容块（非视觉静默丢弃）
         // 视觉判定先按模型名（qwen-vl 家族）；目录单一事实源落地后换 catalog 判定

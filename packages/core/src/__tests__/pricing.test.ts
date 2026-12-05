@@ -346,6 +346,32 @@ describe('estimateCostDetailed — 区分「真 0」与「不知道」', () => {
     expect(estimateCostDetailed('deepseek-v4-flash', 0, 0).cny).toBe(0);
     expect(estimateCostDetailed('qwen3.7-max', 0, 0).cny).toBe(0);
   });
+
+  it('applies the documented long-context multipliers above 272K input tokens', () => {
+    const atThreshold = estimateCostDetailed('gpt-6.2-sol', 272_000, 0);
+    expect(atThreshold.pricingContext).toBe('short-context');
+    expect(atThreshold.cny).toBeCloseTo(3.9168, 8);
+
+    const aboveThreshold = estimateCostDetailed('gpt-6.2-sol', 300_000, 1_000_000, 20_000);
+    expect(aboveThreshold.pricingContext).toBe('long-context');
+    expect(aboveThreshold.cny).toBeCloseTo(116.6688, 8);
+  });
+
+  it('counts cached input tokens toward the long-context threshold', () => {
+    const atThreshold = estimateCostDetailed('gpt-6.2-sol', 260_000, 0, 12_000);
+    expect(atThreshold.pricingContext).toBe('short-context');
+
+    const estimate = estimateCostDetailed('gpt-6.2-sol', 260_000, 0, 20_000);
+    expect(estimate.pricingContext).toBe('long-context');
+    expect(estimate.cny).toBeCloseTo(7.5168, 8);
+  });
+
+  it('retains long-context pricing metadata when a user overrides the model base price', () => {
+    writePrices({ manual: { 'gpt-6.2-sol': { inputPrice: 3, outputPrice: 12, cacheReadPrice: 0.3 } } });
+    const estimate = estimateCostDetailed('gpt-6.2-sol', 300_000, 1_000_000);
+    expect(estimate.pricingContext).toBe('long-context');
+    expect(estimate.cny).toBeCloseTo(19.8, 8);
+  });
 });
 
 describe('unpricedCatalogModels — 无内置价清单（/prices 显式可见）', () => {

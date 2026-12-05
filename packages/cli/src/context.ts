@@ -2,9 +2,9 @@
  * AppContext — 全局状态类型 + Context
  */
 import { createContext } from 'react';
-import type { ShenlanConfig, Message, TodoItem, PlanItem, McpServerStatus, SkillEntry, Lang } from '@shenlan/core';
+import type { ShenlanConfig, Message, TodoItem, PlanItem, McpServerStatus, SkillEntry, Lang, AgentTaskSnapshot, ReasoningEffort } from '@shenlan/core';
+import type { TranscriptPosition } from './transcript-markdown.js';
 import type { RunMode } from './mode.js';
-import type { BlockKind, PendingBlock } from './stream-blocks.js';
 import type { FileChange } from './file-change.js';
 import type { KeyProviderEntry } from './keys.js';
 import type { HookStatus } from './security.js';
@@ -13,7 +13,7 @@ import { MCP_UI, langOf } from './i18n.js';
 import type { TurnOutcome } from './repl.js';
 
 // ===== History item (frozen into <Static>, 写入终端原生回滚区) =====
-export type HistoryRole = 'user' | 'assistant' | 'assistant-line' | 'assistant-block' | 'tool' | 'tool-step' | 'system';
+export type HistoryRole = 'user' | 'assistant' | 'tool' | 'tool-step' | 'system';
 export type SystemMessageKind = 'info' | 'success' | 'warning' | 'error';
 
 export interface ToolStepHistory {
@@ -40,12 +40,8 @@ export interface HistoryItem {
   /** 已完成工具步骤（仅 role='tool-step'，写入终端回滚区，不进入会话 JSONL） */
   toolStep?: ToolStepHistory;
   toolStatuses?: ToolStatusSnapshot[];
-  /** 流式行：是否处于代码围栏内（仅 role='assistant-line'） */
-  code?: boolean;
-  /** 流式块：块类型（仅 role='assistant-block'） */
-  blockKind?: BlockKind;
-  /** 流式代码块：围栏语言（仅 role='assistant-block' 且 blockKind='code'） */
-  lang?: string;
+  /** This fragment follows a block of the same streamed assistant message. */
+  assistantPosition?: TranscriptPosition;
 }
 
 export interface ToolStatusSnapshot {
@@ -176,11 +172,14 @@ export interface ModelOption {
   tag: string;
   /** '¥x/¥y per Mtok' 或 ''（无价格数据时省略） */
   priceText: string;
+  effortLevels?: ReasoningEffort[];
+  effort?: ReasoningEffort;
 }
 
 export interface ModelPanelState {
   models: ModelOption[];
   selected: number;
+  effortDraft: Record<string, ReasoningEffort | 'default'>;
 }
 
 /** /keys 密钥面板状态 */
@@ -273,17 +272,15 @@ export interface AppState {
 
   // streaming
   phase: AppPhase;
-  /** 当前流式消息未完成的一行（动态区单行实时刷新） */
+  /** Markdown still open to reflow in the live preview. */
   streamingTail: string;
-  /** 当前流式消息是否处于代码围栏内（逐行冻结时决定 dim 渲染） */
-  streamFenceOpen: boolean;
-  /** 当前流式消息未完成的表格/公式块缓冲（逐行冻结时整块冻结） */
-  pendingBlock: PendingBlock | null;
+  streamPosition: TranscriptPosition;
 
   // tools
   toolStatuses: ToolStatus[];
   /** 运行中后台任务（background_agent 派发；完成即移除 + notice 瞬态通知） */
   bgTasks: BgTaskStatus[];
+  agentTasks?: AgentTaskSnapshot[];
   toolOutputs: Map<string, string>;
 
   // session 级工具状态（todo_write / update_plan，动态区最小 UI）
@@ -302,6 +299,8 @@ export interface AppState {
   securityPanel: SecurityPanelState | null;
   /** /config 交互配置面板（模态） */
   configPanel: ConfigPanelState | null;
+  /** Index of the first task visible in the Agents panel. */
+  agentsPanel?: number | null;
   /** 首次引导流程（模态，welcome → keys → tips；Esc 可跳过） */
   onboarding: OnboardingState | null;
 
@@ -324,6 +323,8 @@ export interface AppState {
   sessionId: string;
   submitSeq: number;
   activeTurn: number | null;
+  continuingTurn?: boolean;
+  continuationPaused?: boolean;
   turnStopping: boolean;
   queue: string[];
   queuePaused: boolean;
@@ -341,7 +342,7 @@ export interface CompactRequest {
 
 export function isManagementPanelOpen(state: AppState): boolean {
   return Boolean(state.mcpPanel || state.skillsPanel || state.modelPanel || state.keysPanel
-    || state.securityPanel || state.configPanel || state.onboarding);
+    || state.securityPanel || state.configPanel || state.onboarding || state.agentsPanel != null);
 }
 
 type TurnEvent =
@@ -351,6 +352,7 @@ type TurnEvent =
   | { type: 'TASK_ISOLATION_SWITCH'; sessionId: string; notice: string }
   | { type: 'ADD_SYSTEM_MSG'; content: string; systemKind?: SystemMessageKind }
   | { type: 'THINKING_START' }
+  | { type: 'LIVE_INPUT_DELIVERED'; input: string; submittedAt: number }
   | { type: 'TOKEN'; token: string }
   | { type: 'TOOL_START'; id: string; name: string; detail: string; grouped?: boolean }
   | { type: 'TOOL_DONE'; id: string; name: string; detail: string; recordHistory?: boolean }
@@ -366,9 +368,15 @@ type TurnEvent =
 // ===== Actions =====
 export type AppAction = TurnEvent
   | { type: 'SUBMIT_INPUT'; input: string }
+  | { type: 'ACCEPT_LIVE_INPUT'; input: string }
+  | { type: 'QUEUE_LIVE_INPUT'; input: string }
+  | { type: 'CONTINUE_TURN' }
+  | { type: 'AGENT_TASKS_UPDATED'; tasks: AgentTaskSnapshot[] }
+  | { type: 'AGENTS_PANEL_OPEN' | 'AGENTS_PANEL_CLOSE' }
+  | { type: 'AGENTS_PANEL_SCROLL'; direction: -1 | 1 }
   | { type: 'START_QUEUED' }
   | { type: 'QUEUE_SHOW' | 'QUEUE_RESUME' | 'QUEUE_CLEAR'; language: Lang }
-  | { type: 'STOP_TURN' }
+  | { type: 'STOP_TURN'; liveInputs?: readonly string[] }
   | { type: 'TURN_EVENT'; turnId: number; event: TurnEvent }
   | { type: 'TURN_FINISHED'; turnId: number; outcome: TurnOutcome; error?: string }
   | { type: 'COMPACT_START'; focus?: string }
@@ -399,6 +407,7 @@ export type AppAction = TurnEvent
   | { type: 'SKILLS_PANEL_CLOSE' }
   | { type: 'MODEL_PANEL_OPEN'; models: ModelOption[] }
   | { type: 'MODEL_PANEL_SELECT'; index: number }
+  | { type: 'MODEL_PANEL_EFFORT'; model: string; effort: ReasoningEffort | 'default' }
   | { type: 'MODEL_PANEL_CLOSE' }
   | { type: 'KEYS_PANEL_OPEN'; providers: KeyProviderEntry[] }
   | { type: 'KEYS_PANEL_SELECT'; index: number }

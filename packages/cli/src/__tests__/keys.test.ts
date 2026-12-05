@@ -63,6 +63,24 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
     expect(maskKey('sk-abcdefghijklmnopqrstuvwxyz123456')).toBe('****3456');
   });
 
+  it.each([
+    ['anthropic', 'Anthropic (Claude)', 'https://api.anthropic.com/v1/models',
+      { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01' },
+      { data: [{ id: 'claude-sonnet-example' }] }, 'claude-sonnet-example'],
+    ['gemini', 'Google (Gemini)', 'https://generativelanguage.googleapis.com/v1beta/models',
+      { 'x-goog-api-key': 'fixture' },
+      { models: [
+        { name: 'models/gemini-example', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-embedding', supportedGenerationMethods: ['embedContent'] },
+      ] }, 'gemini-example'],
+  ])('lists and discovers chat models for the %s preset', async (id, name, url, headers, body, model) => {
+    expect(buildKeyProviders(baseConfig)).toContainEqual(expect.objectContaining({ id, name }));
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(body)));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await testConnectivity(providerDef(id)!, 'fixture')).toMatchObject({ ok: true, models: [model] });
+    expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ headers }));
+  });
+
   it('buildKeyProviders：providerKeys 显示掩码，env 覆盖标记 [env]', () => {
     process.env.QWEN_API_KEY = 'sk-env-qwen-9999';
     try {

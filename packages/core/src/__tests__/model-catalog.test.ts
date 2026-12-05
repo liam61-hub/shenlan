@@ -21,7 +21,9 @@ describe('model-catalog 目录助手', () => {
   });
 
   it('catalogModel / catalogModelsByProvider', () => {
-    expect(catalogModel('gpt-5.4')?.provider).toBe('openai');
+    expect(catalogModel('gpt-6.2-astra')?.provider).toBe('openai');
+    expect(catalogModel('gpt-6.1-terra')?.provider).toBe('openai');
+    expect(catalogModel('gpt-5.4')).toBeUndefined();
     expect(catalogModel('no-such-model')).toBeUndefined();
     const qwen = catalogModelsByProvider('qwen').map((c) => c.model);
     expect(qwen).toContain('qwen-turbo');
@@ -29,10 +31,30 @@ describe('model-catalog 目录助手', () => {
     expect(qwen).toHaveLength(9);
   });
 
-  it('视觉判定：qwen-vl-max / gpt-5.4 为视觉，文本模型与目录外为 false', () => {
+  it('exposes only exact documented effort levels for selectable catalog models', () => {
+    expect(catalogModel('gpt-6.2-astra')?.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(catalogModelsByProvider('openai').map(model => [model.model, model.effortLevels])).toEqual([
+      ['gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6.1-terra', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6-sol', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
+      ['gpt-6-luna', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
+    ]);
+    expect(catalogModel('qwen3.8-max')?.effortLevels).toEqual(['none', 'low', 'medium', 'xhigh']);
+    expect(catalogModel('deepseek-v4-pro')?.effortLevels).toBeUndefined();
+    expect(catalogModel('dynamic-custom-model')).toBeUndefined();
+  });
+
+  it('视觉判定：qwen-vl-max / all listed GPT-6 models are visual; removed GPT-5.4 is not in the built-in catalog', () => {
     expect(isVisionModelInCatalog('qwen-vl-max')).toBe(true);
-    expect(isVisionModelInCatalog('gpt-5.4')).toBe(true);
-    expect(isVisionModelInCatalog('gpt-5.4-mini')).toBe(false);
+    expect(isVisionModelInCatalog('gpt-6.2-astra')).toBe(true);
+    expect(isVisionModelInCatalog('gpt-6.2-sol')).toBe(true);
+    for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna']) {
+      expect(isVisionModelInCatalog(model)).toBe(true);
+    }
+    expect(isVisionModelInCatalog('gpt-5.4')).toBe(false);
     expect(isVisionModelInCatalog('deepseek-v4-flash')).toBe(false);
     expect(isVisionModelInCatalog('llama-3.1-70b')).toBe(false);
     expect(modelSupportsModality('qwen-vl-max', 'image')).toBe(true);
@@ -97,7 +119,7 @@ describe('defaultCompactModelFor — 压缩默认模型映射（#13）', () => {
   it('各内置 provider 映射', () => {
     expect(defaultCompactModelFor('deepseek')).toBe('deepseek-v4-flash');
     expect(defaultCompactModelFor('qwen')).toBe('qwen-plus');
-    expect(defaultCompactModelFor('openai')).toBe('gpt-5.4-mini');
+    expect(defaultCompactModelFor('openai')).toBe('gpt-6.2-sol');
     expect(defaultCompactModelFor('bailian')).toBe('deepseek-v4-pro-0813');
   });
 
@@ -110,7 +132,7 @@ describe('defaultCompactModelFor — 压缩默认模型映射（#13）', () => {
 describe('外币计价条目：CNY 值必须等于 source × fxRate（A2.5）', () => {
   it('每条带 sourceCurrency 的记录算术自洽', () => {
     const foreign = MODEL_CATALOG.filter((c) => c.price?.sourceCurrency);
-    expect(foreign.length).toBeGreaterThan(0); // OpenAI 两条；为 0 说明字段被误删
+    expect(foreign.length).toBeGreaterThan(0); // GPT-6.2 Astra and Sol are kept in USD source values.
     for (const c of foreign) {
       const p = c.price!;
       expect(p.fxRate, `${c.model} 缺 fxRate`).toBeGreaterThan(0);
@@ -119,14 +141,39 @@ describe('外币计价条目：CNY 值必须等于 source × fxRate（A2.5）', 
       const round2 = (n: number): number => Math.round(n * 100) / 100;
       expect(p.inputPrice, `${c.model} inputPrice 与美元原价不符`).toBe(round2(p.sourceInputPrice! * p.fxRate!));
       expect(p.outputPrice, `${c.model} outputPrice 与美元原价不符`).toBe(round2(p.sourceOutputPrice! * p.fxRate!));
+      expect(p.cacheReadPrice, `${c.model} cacheReadPrice 与美元原价不符`)
+        .toBe(round2(p.sourceCacheReadPrice! * p.fxRate!));
     }
   });
 
-  it('OpenAI 两条按 $1 = ¥7.2 折算', () => {
-    for (const model of ['gpt-5.4', 'gpt-5.4-mini']) {
-      const p = catalogModel(model)!.price!;
-      expect(p.sourceCurrency).toBe('USD');
-      expect(p.fxRate).toBe(7.2);
+  it('OpenAI catalog includes the seven planned models in order with complete Standard metadata', () => {
+    const models = catalogModelsByProvider('openai');
+    expect(models.map(model => model.model)).toEqual([
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol',
+      'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
+    ]);
+    expect(models.map(model => model.tier)).toEqual([2, 4, 2, 2, 4, 2, 1]);
+    for (const model of models) {
+      expect(model).toMatchObject({
+        modalities: ['text', 'image'],
+        contextWindow: 1_050_000,
+        supportsTools: true,
+        thinking: true,
+        maxOutputTokens: 128_000,
+      });
+      expect(model.price?.sourceCurrency).toBe('USD');
+      expect(model.price?.fxRate).toBe(7.2);
+      expect(model.price?.sourceCacheReadPrice).toBeGreaterThanOrEqual(0);
+      expect(model.price?.longContextPricing).toEqual({
+        inputTokenThreshold: 272_000,
+        inputMultiplier: 2,
+        outputMultiplier: 1.5,
+        cacheReadMultiplier: 2,
+      });
     }
+    expect(models.map(model => [model.price?.sourceInputPrice, model.price?.sourceOutputPrice, model.price?.sourceCacheReadPrice])).toEqual([
+      [2, 10, 0.1], [8, 40, 0.4], [1, 5, 0.05], [2, 10, 0.1],
+      [10, 50, 1], [2, 10, 0.2], [0.1, 0.5, 0.01],
+    ]);
   });
 });

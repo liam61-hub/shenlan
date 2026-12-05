@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import React from 'react';
-import { Box } from 'ink';
 import { render } from 'ink';
-import { renderMarkdown } from '../components/MessageItem.js';
-import { StreamingLine } from '../components/StreamingLine.js';
-import { TableBlock } from '../components/Blocks.js';
-import { ingestStreamLine, flushPendingBlock } from '../stream-blocks.js';
-import { splitStreaming } from '../streaming.js';
+import { MessageItem } from '../components/MessageItem.js';
 import { reducer } from '../app.js';
 import { TuiHarness, baseState } from './scrollback-harness.js';
 import { makeTtyStream } from './scrollback-harness.js';
@@ -72,7 +67,7 @@ const LOG_CONTENT = [
 describe('表格行内代码反引号（日志复现回归）', () => {
   it('完成态 renderMarkdown 不残留反引号', () => {
     const text = renderToText(
-      <Box flexDirection="column">{renderMarkdown(LOG_CONTENT)}</Box>,
+      <MessageItem role="assistant" content={LOG_CONTENT} />,
     );
     expect(text).not.toContain('`');
     expect(text.replace(/\n/g, ' ')).toContain('cargo build');
@@ -81,7 +76,7 @@ describe('表格行内代码反引号（日志复现回归）', () => {
 
   it('代码块使用简洁语言标识，不绘制盒状边框', () => {
     const text = renderToText(
-      <Box flexDirection="column">{renderMarkdown('```ts\nconst value = 1;\n```')}</Box>,
+      <MessageItem role="assistant" content={'```ts\nconst value = 1;\n```'} />,
     );
     expect(text).toContain('ts');
     expect(text).toContain('const value = 1;');
@@ -89,43 +84,7 @@ describe('表格行内代码反引号（日志复现回归）', () => {
     expect(text).not.toContain('└');
   });
 
-  it('流式冻结路径（assistant-line + table 块）不残留反引号', () => {
-    let pending: ReturnType<typeof ingestStreamLine>['pendingBlock'] = null;
-    const lines: Array<{ text: string; kind?: string }> = [];
-    for (const raw of splitStreaming(LOG_CONTENT).completed) {
-      const res = ingestStreamLine(raw, pending);
-      pending = res.pendingBlock;
-      for (const item of res.flush) {
-        lines.push({
-          text: item.content,
-          kind: item.role === 'assistant-block' ? item.blockKind : undefined,
-        });
-      }
-    }
-    for (const item of flushPendingBlock(pending)) {
-      lines.push({
-        text: item.content,
-        kind: item.role === 'assistant-block' ? item.blockKind : undefined,
-      });
-    }
-
-    const text = renderToText(
-      <Box flexDirection="column">
-        {lines.map((l, i) => (
-          l.kind === 'table'
-            ? <TableBlock key={i} content={l.text} />
-            : <StreamingLine key={i} text={l.text} />
-        ))}
-      </Box>,
-    );
-    expect(text).not.toContain('`');
-    expect(text).toContain('cargo build');
-    expect(text).toContain('Cargo.toml');
-  });
-
   it('TUI 全链路：日志正文按 token 流式派发后，回滚区输出无裸反引号', () => {
-    // 与真实流式一致：把完整正文切块喂 TOKEN action，走 reducer 的
-    // ingestStreamLine 逐行冻结（inline/table 缓冲），再用 TuiHarness 渲染
     let state = baseState({ phase: 'streaming' });
     const tokens = [
       LOG_CONTENT.slice(0, 137),

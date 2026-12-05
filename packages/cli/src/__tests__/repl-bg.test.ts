@@ -10,6 +10,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
   return {
     ...actual,
     chatStream: vi.fn(),
+    runSubTask: vi.fn(),
     chat: vi.fn().mockRejectedValue(new Error('mock: no network')),
     executeToolCall: vi.fn(async () => ({ status: 'executed', content: 'ok', isError: false })),
     getAvailableTools: vi.fn(() => []),
@@ -28,9 +29,12 @@ import {
   startBackgroundTask,
   consumePendingInjections,
   clearBackgroundTasks,
+  getAvailableTools,
+  runSubTask,
 } from '@shenlan/core';
-import { runAgentLoop, triggerStop, resetStop } from '../repl.js';
+import { launchLiveBackgroundTask, runAgentLoop, triggerStop, resetStop } from '../repl.js';
 import type { AgentCallbacks } from '../repl.js';
+import { getMode, setMode } from '../mode.js';
 
 const baseConfig: ShenlanConfig = {
   model: { baseUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
@@ -154,4 +158,27 @@ describe('/stop 终止后台任务', () => {
     triggerStop();
     expect(seenSignal!.aborted).toBe(true);
   });
+});
+
+it('enforces tighter permissions before a tool runs in an already launched subtask', async () => {
+  const previousMode = getMode();
+  try {
+    clearBackgroundTasks();
+    setMode('acceptEdits');
+    vi.mocked(getAvailableTools).mockReturnValueOnce([{ name: 'write', description: '', parameters: {} }]);
+    vi.mocked(runSubTask).mockResolvedValueOnce({ goal: 'test', summary: 'done', status: 'completed', success: true });
+    launchLiveBackgroundTask('test', baseConfig, baseConfig.model.model, process.cwd());
+    const call = vi.mocked(runSubTask).mock.lastCall!;
+    const decide = call[7]!;
+    expect(call[2].permissions.mode).toBe('acceptEdits');
+    expect(await decide('write', { file_path: 'fixture.txt' })).toBe('allow');
+
+    setMode('default');
+    expect(await decide('write', { file_path: 'fixture.txt' })).toBe('needs_confirmation');
+    setMode('plan');
+    expect(await decide('write', { file_path: 'fixture.txt' })).toBe('deny');
+  } finally {
+    setMode(previousMode);
+    clearBackgroundTasks();
+  }
 });

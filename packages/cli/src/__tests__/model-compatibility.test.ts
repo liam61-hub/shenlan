@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as core from '@shenlan/core';
-import type { ModelConfig, Message, ShenlanConfig } from '@shenlan/core';
+import type { ModelConfig, ShenlanConfig } from '@shenlan/core';
 
 type Check = 'text' | 'stream' | 'tools';
 type Status = 'PASS' | 'FAIL' | 'SKIP';
@@ -45,17 +45,19 @@ const servers: Server[] = [];
 interface RequestBody {
   model: string;
   stream: boolean;
-  max_tokens: number;
-  messages: Message[];
-  tools?: Array<{ function: { name: string } }>;
+  max_output_tokens: number;
+  input: Array<Record<string, unknown>>;
+  tools?: Array<{ name: string }>;
 }
 async function mockEndpoint(reply: (body: RequestBody, response: ServerResponse) => void) {
   const requests: RequestBody[] = [];
+  const paths: string[] = [];
   const server = createServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += String(chunk);
     const body = JSON.parse(raw) as RequestBody;
     requests.push(body);
+    paths.push(request.url ?? '');
     reply(body, response);
   });
   servers.push(server);
@@ -67,15 +69,18 @@ async function mockEndpoint(reply: (body: RequestBody, response: ServerResponse)
     baseUrl: `http://127.0.0.1:${address.port}`,
     apiKey: 'fixture-only', model: 'deepseek-v4-flash', maxTokens: 2048,
   };
-  return { config, requests };
+  return { config, requests, paths };
 }
 function jsonReply(response: ServerResponse, content: string) {
   response.setHeader('Content-Type', 'application/json');
-  response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+  response.end(JSON.stringify({ id: 'fixture-response', status: 'completed', output: [{
+    type: 'message', role: 'assistant', content: [{ type: 'output_text', text: content }],
+  }] }));
 }
-function sseReply(response: ServerResponse, deltas: unknown[]) {
+function sseReply(response: ServerResponse, deltas: Array<{ event: string; data: Record<string, unknown> }>, output: Record<string, unknown>[] = []) {
   response.setHeader('Content-Type', 'text/event-stream');
-  const text = deltas.map(delta => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`).join('');
+  const text = deltas.map(({ event, data }) => `event: ${String(event)}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+    + `event: response.completed\ndata: ${JSON.stringify({ response: { id: 'fixture-stream-response', status: 'completed', output } })}\n\n`;
   response.write(text.slice(0, 13));
   response.end(text.slice(13) + 'data: [DONE]\n\n');
 }
@@ -93,7 +98,7 @@ describe('compatibility evidence and opt-in', () => {
     const config = { ...core.DEFAULT_CONFIG, providerKeys: { qwen: 'scoped-only' } };
     expect(resolveMatrixModel(core, config, 'deepseek', 'deepseek-v4-flash', { SHENLAN_API_KEY: 'generic-only' })).toBeNull();
     expect(resolveMatrixModel(core, config, 'qwen', 'qwen-plus', { SHENLAN_API_KEY: 'generic-only' })?.apiKey).toBe('scoped-only');
-    expect(resolveMatrixModel(core, config, 'openai', 'gpt-5.4-mini', { GPT_API_KEY: 'alias-only' })?.apiKey).toBe('alias-only');
+    expect(resolveMatrixModel(core, config, 'openai', 'gpt-6.2-sol', { GPT_API_KEY: 'alias-only' })?.apiKey).toBe('alias-only');
   });
   it('rejects a model reassigned to a different provider instead of mixing keys and endpoints', async () => {
     const { resolveMatrixModel } = await matrix();
@@ -217,30 +222,40 @@ describe('compatibility probes through the real core HTTP provider', () => {
   it.each(['text', 'stream'] as Check[])('verifies %s and rejects empty output', async check => {
     const { runCheck } = await checks();
     let empty = false;
-    const { config, requests } = await mockEndpoint((_body, response) => {
-      if (check === 'stream') sseReply(response, [{ content: empty ? '' : 'SHENLAN_' }, { content: empty ? '' : 'OK' }]);
+    const { config, requests, paths } = await mockEndpoint((_body, response) => {
+      if (check === 'stream') sseReply(response, [
+        { event: 'response.output_text.delta', data: { delta: empty ? '' : 'SHENLAN_' } },
+        { event: 'response.output_text.delta', data: { delta: empty ? '' : 'OK' } },
+      ], [{ type: 'message', content: [{ type: 'output_text', text: empty ? '' : 'SHENLAN_OK' }] }]);
       else jsonReply(response, empty ? '' : 'SHENLAN_OK');
     });
     await expect(runCheck(config, check)).resolves.toBeUndefined();
-    expect(requests[0]).toMatchObject({ model: config.model, stream: check === 'stream', max_tokens: 2048 });
+    expect(requests[0]).toMatchObject({ model: config.model, stream: check === 'stream', max_output_tokens: 2048 });
+    expect(requests[0]).not.toHaveProperty('messages');
     empty = true;
     await expect(runCheck(config, check)).rejects.toThrow();
+    expect(paths).toEqual(['/v1/responses', '/v1/responses']);
+    expect(paths).not.toContain('/v1/chat/completions');
   });
   it('validates fragmented tool arguments and sends the corresponding tool result back', async () => {
     const { runCheck } = await checks();
-    const { config, requests } = await mockEndpoint((body, response) => {
+    const { config, requests, paths } = await mockEndpoint((body, response) => {
       if (body.stream) sseReply(response, [
-        { tool_calls: [{ index: 0, id: 'probe-call', function: { name: 'compat_echo', arguments: '{"value":' } }] },
-        { tool_calls: [{ index: 0, function: { arguments: '"SHENLAN_TOOL_OK"}' } }] },
-      ]);
+        { event: 'response.output_item.added', data: { item: { type: 'function_call', id: 'item-1', call_id: 'probe-call', name: 'compat_echo', arguments: '' } } },
+        { event: 'response.function_call_arguments.delta', data: { item_id: 'item-1', call_id: 'probe-call', delta: '{"value":' } },
+        { event: 'response.function_call_arguments.delta', data: { item_id: 'item-1', call_id: 'probe-call', delta: '"SHENLAN_TOOL_OK"}' } },
+      ], [{ type: 'function_call', id: 'item-1', call_id: 'probe-call', name: 'compat_echo', arguments: '{"value":"SHENLAN_TOOL_OK"}' }]);
       else jsonReply(response, 'SHENLAN_TOOL_OK');
     });
     await runCheck(config, 'tools');
     expect(requests).toHaveLength(2);
-    expect(requests[0]?.tools?.[0]?.function.name).toBe('compat_echo');
-    expect(requests[1]?.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'probe-call', content: 'SHENLAN_TOOL_OK' });
+    expect(requests[0]?.tools?.[0]?.name).toBe('compat_echo');
+    expect(requests[1]?.input).toContainEqual(expect.objectContaining({ type: 'function_call', call_id: 'probe-call', name: 'compat_echo', arguments: '{"value":"SHENLAN_TOOL_OK"}' }));
+    expect(requests[1]?.input).toContainEqual({ type: 'function_call_output', call_id: 'probe-call', output: 'SHENLAN_TOOL_OK' });
+    expect(requests.every(request => !('messages' in request))).toBe(true);
+    expect(paths).toEqual(['/v1/responses', '/v1/responses']);
   });
-  it.each([[], [{ tool_calls: [{ index: 0, id: 'bad', function: { name: 'compat_echo', arguments: '{broken' } }] }], [{ tool_calls: [{ index: 0, id: 'wrong', function: { name: 'other', arguments: '{"value":"SHENLAN_TOOL_OK"}' } }] }]].map(deltas => ({ deltas })))('rejects missing or invalid tool calls ($deltas)', async ({ deltas }) => {
+  it.each([[], [{ event: 'response.output_item.added', data: { item: { type: 'function_call', id: 'bad', call_id: 'bad-call', name: 'compat_echo', arguments: '{broken' } } }], [{ event: 'response.output_item.added', data: { item: { type: 'function_call', id: 'wrong', call_id: 'wrong-call', name: 'other', arguments: '{"value":"SHENLAN_TOOL_OK"}' } } }]].map(deltas => ({ deltas })))('rejects missing or invalid tool calls ($deltas)', async ({ deltas }) => {
     const { runCheck } = await checks();
     const { config, requests } = await mockEndpoint((_body, response) => sseReply(response, deltas));
     await expect(runCheck(config, 'tools')).rejects.toThrow();
@@ -255,7 +270,7 @@ describe('compatibility probes through the real core HTTP provider', () => {
 
   it.each(['null', '[]', '{}', '{"value":"wrong"}', '{"value":"SHENLAN_TOOL_OK","extra":true}'])('rejects arguments outside the echo contract: %s', async args => {
     const { runCheck } = await checks();
-    const { config, requests } = await mockEndpoint((_body, response) => sseReply(response, [{ tool_calls: [{ index: 0, id: 'probe-call', function: { name: 'compat_echo', arguments: args } }] }]));
+    const { config, requests } = await mockEndpoint((_body, response) => sseReply(response, [{ event: 'response.output_item.added', data: { item: { type: 'function_call', id: 'item-1', call_id: 'probe-call', name: 'compat_echo', arguments: args } } }], [{ type: 'function_call', id: 'item-1', call_id: 'probe-call', name: 'compat_echo', arguments: args }]));
     await expect(runCheck(config, 'tools')).rejects.toThrow();
     expect(requests).toHaveLength(1);
   });

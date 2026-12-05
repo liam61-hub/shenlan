@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runWizard } from '../wizard.js';
+import { loadConfig, resolveBaseUrl, resolveModelConfig } from '@shenlan/core';
 
 const originalStdin = process.stdin;
 const originalStdout = process.stdout;
@@ -81,6 +82,25 @@ describe('runWizard — 多 provider 配置向导', () => {
     expect(output).toContain('首次配置向导');
     expect(output).toContain('未配置任何服务商');
     expect(output).not.toContain('First-time Setup');
+  });
+
+  it('discovers and verifies a Claude model before adding it as the default', async () => {
+    injectStdio(['p', '9', 'fixture-key', '1']);
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ id: 'claude-example' }] }) });
+    fetchMock.mockResolvedValueOnce(new Response([
+      'event: content_block_start\ndata: {"index":0,"content_block":{"type":"tool_use","id":"test","name":"shenlan_connection_probe","input":{"result":"tool_calling_supported"}}}',
+      'event: message_stop\ndata: {}',
+    ].join('\n\n'), { headers: { 'Content-Type': 'text/event-stream' } }));
+
+    await runWizard();
+
+    expect(readConfig(cwd).providerKeys).toEqual({ anthropic: 'fixture-key' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.anthropic.com/v1/models', 'https://api.anthropic.com/v1/messages',
+    ]);
+    const config = loadConfig(cwd);
+    expect(resolveBaseUrl(config, 'claude-example')).toBe('https://api.anthropic.com');
+    expect(resolveModelConfig(config)).toMatchObject({ model: 'claude-example', protocol: 'anthropic', nativeSearch: 'anthropic' });
   });
 
   it('单 provider（deepseek + pro）：写入 providerKeys 与 model.model，默认模型直接采用', async () => {
@@ -206,8 +226,7 @@ describe('runWizard — 多 provider 配置向导', () => {
   });
 
   it('非法输入循环重问后继续（provider 与模型选择）', async () => {
-    // '9' 超范围重问（'3' 现在是合法的 openai 序号，不再用作非法样例）
-    injectStdio(['g', '9', '1', 'sk-ds-6', '9', '2']);
+    injectStdio(['g', '999', '1', 'sk-ds-6', '999', '2']);
     fetchMock.mockResolvedValue({ ok: true } as Response);
 
     const result = await runWizard();
@@ -229,7 +248,7 @@ describe('runWizard — 多 provider 配置向导', () => {
     expect(result).toEqual({ providers: [], defaultModel: '' });
   });
 
-  it('选择 OpenAI(3)：providerKeys.openai 写入、默认 gpt-5.4、连通性命中 api.openai.com 且带 Bearer', async () => {
+  it('选择 OpenAI(3)：providerKeys.openai 写入、默认 GPT-6.2 Sol、连通性命中 api.openai.com 且带 Bearer', async () => {
     injectStdio(['g', '3', 'sk-openai-1', '1']);
     fetchMock.mockResolvedValue({ ok: true } as Response);
 
@@ -237,14 +256,14 @@ describe('runWizard — 多 provider 配置向导', () => {
 
     const cfg = readGlobalConfig(globalDir);
     expect(cfg.providerKeys).toEqual({ openai: 'sk-openai-1' });
-    expect(cfg.model.model).toBe('gpt-5.4');
+    expect(cfg.model.model).toBe('gpt-6.2-sol');
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.openai.com/v1/models',
       expect.objectContaining({ headers: { Authorization: 'Bearer sk-openai-1' } }),
     );
     expect(result).toEqual({
-      providers: [{ provider: 'openai', model: 'gpt-5.4' }],
-      defaultModel: 'gpt-5.4',
+      providers: [{ provider: 'openai', model: 'gpt-6.2-sol' }],
+      defaultModel: 'gpt-6.2-sol',
     });
   });
 

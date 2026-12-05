@@ -125,8 +125,8 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     const state = baseState({
       history: [
         { key: 'u1', role: 'user', content: 'hello world', ts: 1 },
-        { key: 'l1', role: 'assistant-line', content: 'line one' },
-        { key: 'l2', role: 'assistant-line', content: 'line two' },
+        { key: 'l1', role: 'assistant', content: 'line one' },
+        { key: 'l2', role: 'assistant', content: 'line two' },
       ],
     });
 
@@ -182,8 +182,8 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     // 前两行完成，进入静态列表；tail 仍为未完成行
     app.rerender(tree(baseState({
       history: [
-        { key: 'l0', role: 'assistant-line', content: 'hello' },
-        { key: 'l1', role: 'assistant-line', content: 'world' },
+        { key: 'l0', role: 'assistant', content: 'hello' },
+        { key: 'l1', role: 'assistant', content: 'world' },
       ],
       streamingTail: 'partial',
     })));
@@ -191,9 +191,9 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     // COMPLETE：tail 落为最后一行静态项
     app.rerender(tree(baseState({
       history: [
-        { key: 'l0', role: 'assistant-line', content: 'hello' },
-        { key: 'l1', role: 'assistant-line', content: 'world' },
-        { key: 'l2', role: 'assistant-line', content: 'partial' },
+        { key: 'l0', role: 'assistant', content: 'hello' },
+        { key: 'l1', role: 'assistant', content: 'world' },
+        { key: 'l2', role: 'assistant', content: 'partial' },
       ],
       streamingTail: '',
     })));
@@ -218,11 +218,10 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
       history: [
         {
           key: 'b1',
-          role: 'assistant-block' as const,
-          blockKind: 'table' as const,
+          role: 'assistant' as const,
           content: '| 阶段 | 状态 |\n|---|---|\n| 初始化 | ⏳ 进行中 |\n| 收尾 | ⬛ 待办 |',
         },
-        { key: 'l1', role: 'assistant-line', content: '完成' },
+        { key: 'l1', role: 'assistant', content: '完成' },
       ],
     });
 
@@ -246,7 +245,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(countOccurrences(bytes, '⬛')).toBe(1);
   });
 
-  it('空行恢复：assistant-line 空内容渲染为空白行，不跳过后续内容', () => {
+  it('preserves the paragraph gap after a streamed block', () => {
     const stdout = makeTtyStream('stdout');
     const stdin = makeTtyStream('stdin');
     const chunks: Buffer[] = [];
@@ -254,9 +253,8 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
 
     const state = baseState({
       history: [
-        { key: 'l1', role: 'assistant-line', content: 'before' },
-        { key: 'l2', role: 'assistant-line', content: '' },
-        { key: 'l3', role: 'assistant-line', content: 'after' },
+        { key: 'l1', role: 'assistant', content: 'before' },
+        { key: 'l3', role: 'assistant', content: '\nafter', assistantPosition: 'continued' },
       ],
     });
 
@@ -269,7 +267,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).not.toContain(CLEAR_TERMINAL);
     expect(countOccurrences(bytes, 'before')).toBe(1);
     expect(countOccurrences(bytes, 'after')).toBe(1);
-    expect(bytes.indexOf('after')).toBeGreaterThan(bytes.indexOf('before'));
+    expect(bytes).toContain('before\n\n    after');
   });
 
   it('流式行级格式：标题去 #、有序列表保留序号、任务列表渲染 ☐/☑', () => {
@@ -280,10 +278,10 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
 
     const state = baseState({
       history: [
-        { key: 'h1', role: 'assistant-line', content: '# 大标题' },
-        { key: 'o1', role: 'assistant-line', content: '1. 第一步' },
-        { key: 't1', role: 'assistant-line', content: '- [x] 已完成' },
-        { key: 't2', role: 'assistant-line', content: '- [ ] 待办' },
+        { key: 'h1', role: 'assistant', content: '# 大标题' },
+        { key: 'o1', role: 'assistant', content: '1. 第一步' },
+        { key: 't1', role: 'assistant', content: '- [x] 已完成' },
+        { key: 't2', role: 'assistant', content: '- [ ] 待办' },
       ],
     });
 
@@ -1007,11 +1005,12 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     const state = baseState({
       modelPanel: {
         models: [
-          { kind: 'auto', model: 'Default', provider: 'auto', group: '自动路由', contextWindow: 0, available: true, current: true, tag: '自动路由 · cost-first · 基线 deepseek-v4-flash', priceText: '' },
+          { kind: 'auto', model: 'Default', provider: 'auto', group: '自动路由', contextWindow: 0, available: true, current: true, tag: '自动路由 · auto · 基线 deepseek-v4-flash', priceText: '' },
           { kind: 'model', model: 'deepseek-v4-flash', provider: 'deepseek', group: 'DeepSeek（官方 API）', contextWindow: 1_000_000, available: false, current: false, tag: '快速', priceText: '¥3/¥9 per Mtok' },
-          { kind: 'model', model: 'qwen3.8-max', provider: 'qwen', group: '百炼 DashScope', contextWindow: 128_000, available: true, current: false, tag: '推理最强', priceText: '' },
+          { kind: 'model', model: 'qwen3.8-max', provider: 'qwen', group: '百炼 DashScope', contextWindow: 128_000, available: true, current: false, tag: '推理最强', priceText: '', effortLevels: ['none', 'low', 'medium', 'xhigh'] },
         ],
         selected: 2,
+        effortDraft: { 'qwen3.8-max': 'default' },
       },
     });
 
@@ -1028,13 +1027,13 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).toContain('默认（自动路由）');
     expect(bytes).toContain('qwen3.8-max');
     expect(bytes).toContain('无 key');
-    expect(bytes).toContain('Enter 设为默认 · s 仅本次会话 · Esc 取消');
+    expect(bytes).toContain('Enter 保存 · s 仅本次会话 · Esc 取消');
     // 输入区隐藏：面板页脚之后不再出现输入提示符
     const clean = bytes
       .replace(/\x1b\[\?[0-9]+[hl]/g, '')
       .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
     const lines = clean.split('\n');
-    const footerIdx = lines.findIndex(l => l.includes('Enter 设为默认'));
+    const footerIdx = lines.findIndex(l => l.includes('Enter 保存'));
     expect(footerIdx).toBeGreaterThanOrEqual(0);
     expect(lines.slice(footerIdx + 1).some(l => l.includes('❯'))).toBe(false);
   });

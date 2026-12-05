@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive task isolation regression using a local mock model and PTY."""
+"""Verify idle Enter submits immediately without a task-relevance request."""
 import http.server
 import json
 import os
@@ -13,6 +13,7 @@ import socketserver
 import tempfile
 import threading
 import time
+from pty_fixture import response_json, response_messages, write_response_sse
 
 SCRATCH = pathlib.Path(os.environ.get("SHENLAN_E2E_SCRATCH", tempfile.gettempdir()))
 SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -38,13 +39,9 @@ requests = []
 lock = threading.Lock()
 
 
-def relevance_input(request):
-    messages = request.get("messages", [])
-    return json.loads(messages[-1]["content"]).get("untrusted_data", {}).get("input", "")
-
-
 def reply_text(request):
-    user_text = " ".join(str(item.get("content", "")) for item in request.get("messages", []) if item.get("role") == "user")
+    messages = response_messages(request)
+    user_text = " ".join(str(item.get("content", "")) for item in messages if item.get("role") == "user")
     return "reply for " + (user_text[-40:] or "empty")
 
 
@@ -54,45 +51,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length))
         with lock:
             requests.append(body)
-        messages = body.get("messages", [])
+        messages = response_messages(body)
         system = messages[0].get("content", "") if messages else ""
         if "task relevance classifier" in system:
-            time.sleep(0.3)
-            verdict = "related" if relevance_input(body) == "related continuation" else "unrelated"
-            answer = {"choices": [{"message": {"role": "assistant", "content": verdict}, "finish_reason": "stop"}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            try:
-                self.wfile.write(json.dumps(answer).encode())
-            except OSError:
-                pass
+            self.wfile.write(json.dumps(response_json("related")).encode())
             return
         if "task classifier" in system:
-            answer = {"choices": [{"message": {"role": "assistant", "content": "general"}, "finish_reason": "stop"}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps(answer).encode())
-            return
-        if not body.get("stream"):
-            answer = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 1}}
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(answer).encode())
+            self.wfile.write(json.dumps(response_json("general")).encode())
             return
         answer_text = reply_text(body)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for item in (
-            {"choices": [{"delta": {"role": "assistant", "content": answer_text}}]},
-            {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 5}},
-        ):
-            self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        write_response_sse(self.wfile, answer_text, usage={"input_tokens": 20, "output_tokens": 5})
 
     def log_message(self, *_args):
         pass
@@ -142,7 +119,6 @@ def reap_child():
         child_exited.set()
 
 
-# Drain the PTY separately while one blocking wait collects the child's exit status.
 threading.Thread(target=reap_child, daemon=True).start()
 
 
@@ -162,14 +138,8 @@ def drain(timeout):
     return True
 
 
-def clean_output(start=0):
-    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(output[start:])).decode("utf-8", errors="replace")
-
-
-def normalized_output(start=0):
-    # Wrapped assistant lines each include the frozen-history gutter.
-    without_gutters = re.sub(r"(?m)^[ \t]*│ ?", "", clean_output(start))
-    return re.sub(r"\s+", " ", without_gutters)
+def clean_output():
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(output)).decode("utf-8", errors="replace")
 
 
 def wait_for(text, timeout=12):
@@ -182,62 +152,50 @@ def wait_for(text, timeout=12):
     return text in clean_output()
 
 
-def count_requests(predicate):
+def is_relevance(request):
+    messages = response_messages(request)
+    return bool(messages and "task relevance classifier" in messages[0].get("content", ""))
+
+
+def is_stream(request):
+    return bool(request.get("stream"))
+
+
+def matching_requests(predicate):
     with lock:
-        return sum(1 for request in requests if predicate(request))
+        return [request for request in requests if predicate(request)]
 
 
 def wait_for_count(predicate, expected, timeout=12):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if count_requests(predicate) >= expected:
+        if len(matching_requests(predicate)) >= expected:
             return True
         if not drain(0.2):
             return False
-    return count_requests(predicate) >= expected
-
-
-def wait_for_occurrences(text, expected, timeout=12):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if clean_output().count(text) >= expected:
-            return True
-        if not drain(0.2):
-            return False
-    return clean_output().count(text) >= expected
+    return len(matching_requests(predicate)) >= expected
 
 
 def wait_for_normalized(text, timeout=12):
     expected = re.sub(r"\s+", " ", text)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if expected in normalized_output():
+        normalized = re.sub(r"\s+", " ", re.sub(r"(?m)^[ \t]*│ ?", "", clean_output()))
+        if expected in normalized:
             return True
         if not drain(0.2):
             return False
-    return expected in normalized_output()
-
-
-def wait_for_resume_id(prefix, start=0, timeout=12):
-    # Narrow terminals may wrap both the command and the UUID.
-    pattern = re.compile(re.escape(prefix) + r"\s*shenlan\s+--resume\s+([0-9a-f-](?:\s*[0-9a-f-]){35})(?![0-9a-f-])")
-    deadline = time.monotonic() + timeout
-    while True:
-        match = pattern.search(normalized_output(start))
-        if match:
-            session_id = re.sub(r"\s+", "", match.group(1))
-            if re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", session_id):
-                return session_id
-        if time.monotonic() >= deadline or not drain(0.2):
-            return None
+    return expected in clean_output()
 
 
 def send(text):
-    # Let Ink finish the previous response/frame before the first byte is typed.
     time.sleep(0.2)
     os.write(fd, text.encode("utf-8"))
     time.sleep(0.15)
     os.write(fd, b"\r")
+
+
+failures = []
 
 
 def check(name, condition, detail=""):
@@ -246,88 +204,27 @@ def check(name, condition, detail=""):
         failures.append(name)
 
 
-failures = []
 drain(3)
 send("first task history")
 check("first task completes", wait_for("reply for first task history"))
-check("no preflight on first task", sum("task relevance classifier" in str(r) for r in requests) == 0)
+check("first idle submit skips task relevance preflight", len(matching_requests(is_relevance)) == 0)
+check("first user task request reaches the model", wait_for_count(is_stream, 1))
 
-is_relevance = lambda request: "task relevance classifier" in str(request.get("messages", [{}])[0].get("content", ""))
-is_stream = lambda request: bool(request.get("stream"))
-
-# A normal related verdict must release the input lock before the next draft.
 send("related continuation")
-check("related input submits without isolation prompt", wait_for_count(is_relevance, 1) and wait_for_count(is_stream, 2))
-related_body = next((r for r in reversed(requests) if is_stream(r)), {})
-check("related turn completes with previous context", "first task history" in json.dumps(related_body) and wait_for_normalized(reply_text(related_body)))
-check("related verdict does not show isolation prompt", "检测到新任务可能与当前会话无关" not in clean_output())
+check("second idle Enter reaches the model directly", wait_for_count(is_stream, 2))
+check("second idle submit still skips task relevance preflight", len(matching_requests(is_relevance)) == 0)
+related_body = matching_requests(is_stream)[-1]
+related_serialized = json.dumps(related_body, ensure_ascii=False)
+check("second request retains existing conversation context", "first task history" in related_serialized and "related continuation" in related_serialized)
+check("second task completes", wait_for_normalized(reply_text(related_body)))
 
-# A repeated Enter cannot duplicate the preflight; Ctrl+C aborts its bounded request and keeps the draft.
-send("cancel draft task")
-check("preflight starts once", wait_for_count(is_relevance, 2))
-latest_relevance = next((r for r in reversed(requests) if is_relevance(r)), {})
-check("related submission clears draft and unlocks next input", relevance_input(latest_relevance) == "cancel draft task")
-os.write(fd, b"\r")
-time.sleep(0.05)
-os.write(fd, b"\x03")
-time.sleep(0.25)
-check("Ctrl+C cancels in-flight preflight and preserves draft", wait_for("cancel draft task"))
-check("duplicate Enter does not start another preflight", count_requests(is_relevance) == 2)
-before_streams = count_requests(is_stream)
-check("preflight cancellation sends no user request", before_streams == 2)
-
-# Retrying the retained draft reaches the prompt; Ctrl+C there also cancels submission.
-os.write(fd, b"\r")
-check("unrelated prompt appears", wait_for_count(is_relevance, 3) and wait_for_occurrences("检测到新任务可能与当前会话无关", 1))
-old_id = wait_for_resume_id("恢复当前任务：")
-check("old-session recovery command shown", old_id is not None)
-os.write(fd, b"\x03")
-time.sleep(0.25)
-check("confirmation Ctrl+C preserves the pending draft", wait_for("cancel draft task"))
-check("confirmation cancellation sends no user request", count_requests(is_stream) == before_streams)
-
-# Escape keeps the old context and submits the pending input normally.
-os.write(fd, b"\r")
-check("prompt returns for retained draft", wait_for_count(is_relevance, 4) and wait_for_occurrences("检测到新任务可能与当前会话无关", 2))
-os.write(fd, b"\x1b")
-kept = wait_for_count(is_stream, before_streams + 1)
-keep_body = next((r for r in reversed(requests) if r.get("stream")), {})
-check("Escape keeps context and submits", kept and wait_for_normalized(reply_text(keep_body)))
-check("kept request includes previous turn", "first task history" in json.dumps(keep_body, ensure_ascii=False))
-
-# A failed checkpoint leaves the old session active and the draft available for retry.
-session_dir = HOME / ".local" / "share" / "shenlan" / "sessions"
-send("persist failure task")
-check("save-failure prompt appears", wait_for_count(is_relevance, 5) and wait_for_occurrences("检测到新任务可能与当前会话无关", 3))
-before_failed_isolation = count_requests(is_stream)
-os.chmod(session_dir, 0o500)
-try:
-    os.write(fd, b"2")
-    check("save failure is reported", wait_for("保存会话失败"))
-    check("save failure does not submit", count_requests(is_stream) == before_failed_isolation)
-finally:
-    os.chmod(session_dir, 0o700)
-os.write(fd, b"\r")
-check("retained input can be retried", wait_for_count(is_relevance, 6) and wait_for_occurrences("检测到新任务可能与当前会话无关", 4))
-os.write(fd, b"\x1b")
-check("retry is submitted after storage recovers", wait_for_count(is_stream, before_failed_isolation + 1))
-retry_body = next((r for r in reversed(requests) if r.get("stream")), {})
-retry_serialized = json.dumps(retry_body, ensure_ascii=False)
-check("retry request contains retained input and old context", "persist failure task" in retry_serialized and "first task history" in retry_serialized)
-
-# Explicit isolation persists both sessions and sends the next request without old task messages.
-send("fresh isolated task")
-check("second unrelated prompt appears", wait_for_count(is_relevance, 7) and wait_for_occurrences("检测到新任务可能与当前会话无关", 5))
-switch_start = len(output)
-os.write(fd, b"2")
-check("isolated task completes", wait_for_count(is_stream, before_failed_isolation + 2) and wait_for_normalized("reply for fresh isolated task"))
-new_body = next((r for r in reversed(requests) if r.get("stream")), {})
-serialized_new = json.dumps(new_body, ensure_ascii=False)
-check("new request excludes old context", "first task history" not in serialized_new and "cancel draft task" not in serialized_new)
-check("old task remains in terminal scrollback", "first task history" in clean_output())
-saved_id = wait_for_resume_id("Previous task saved. Resume with:", switch_start)
-check("resume path remains in terminal scrollback", old_id is not None and saved_id == old_id)
-check("terminal history did not clear", b"\x1b[2J" not in output and b"\x1b[3J" not in output)
+send("fresh independent task")
+check("third idle Enter reaches the model directly", wait_for_count(is_stream, 3))
+check("third idle submit skips task relevance preflight", len(matching_requests(is_relevance)) == 0)
+fresh_body = matching_requests(is_stream)[-1]
+fresh_serialized = json.dumps(fresh_body, ensure_ascii=False)
+check("third request keeps the ongoing conversation", all(text in fresh_serialized for text in ("first task history", "related continuation", "fresh independent task")))
+check("third task completes", wait_for_normalized(reply_text(fresh_body)))
 
 send("/exit")
 deadline = time.monotonic() + 10
@@ -344,18 +241,6 @@ if not child_exited.is_set():
         pass
     child_exited.wait(2)
 os.close(fd)
-
-if old_id:
-    old_path = session_dir / (old_id + ".jsonl")
-    old_text = old_path.read_text(encoding="utf-8") if old_path.exists() else ""
-    check("old session checkpoint remains resumable", "first task history" in old_text and "cancel draft task" in old_text and "persist failure task" in old_text)
-    fresh_paths = [path for path in session_dir.glob("*.jsonl") if "fresh isolated task" in path.read_text(encoding="utf-8")]
-    check("fresh session checkpoint contains only new task", len(fresh_paths) == 1 and "first task history" not in fresh_paths[0].read_text(encoding="utf-8") and "cancel draft task" not in fresh_paths[0].read_text(encoding="utf-8"))
-    fresh_meta = fresh_paths[0].with_suffix(".meta.json") if fresh_paths else None
-    meta_data = json.loads(fresh_meta.read_text(encoding="utf-8")) if fresh_meta and fresh_meta.exists() else {}
-    check("fresh session retains project scope", meta_data.get("projectPath") == os.path.realpath(WORK))
-
-CAPTURE.parent.mkdir(parents=True, exist_ok=True)
 CAPTURE.write_bytes(output)
 server.shutdown()
 print("requests:", len(requests))

@@ -18,7 +18,7 @@ import { CLI_UI, langOf } from './i18n.js';
 
 export const UPDATE_PACKAGE = '@shenlan/cli';
 export const UPDATE_COMMAND = 'npm install -g @shenlan/cli@latest';
-export const DEFAULT_UPDATE_REGISTRY = 'https://registry.npmjs.org/';
+export const DEFAULT_UPDATE_REGISTRY = 'https://packages.aliyun.com/5edd9f55d1d1abe63b55f384/npm/repo-mxhfx/';
 export const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const UPDATE_TIMEOUT_MS = 3_000;
 

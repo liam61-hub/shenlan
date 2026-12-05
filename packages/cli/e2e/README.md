@@ -39,8 +39,10 @@ SHENLAN_E2E_SCRATCH=/tmp/my-e2e python3 packages/cli/e2e/run_e2e.py
 
 | 脚本 | 覆盖场景 |
 |------|----------|
+| `drive_agents.py` | Empty and nonempty Left, Esc, live follow-up order, automatic assignment, ordinary queue fallback at capacity, continuation after the turn, and Agents panel status and results in a 50×16 PTY |
 | `drive_mock.py` | 35 轮长任务、模型粘性、write 权限弹窗（y/Shift+Tab bypass）、退出码、无整屏清空 |
 | `drive_resume.py` | Session save and resume, suspend and resume signals, termination and fatal error diagnostics with session recovery, and `/clear` without terminal clear sequences |
+| `drive_transcript.py` | Live Markdown visibility, OSC 11 light and dark palettes, a tall preview during resize, interruption and replay, frame-height budgets, and native scrollback in 50×16 and 100×30 PTYs |
 | `drive_confirm.py` | 确认弹窗 y/Enter/Esc→反馈/Ctrl+C 终止/shell 弹窗，弹窗后界面仍可响应 |
 | `drive_queue.py` | Immediate bounded previews during gated SSE, FIFO submission, queue clearing, dequeue waits for a management panel, permission modal Enter, model context and checkpoints, Esc and `/stop` pause, explicit resume, unsent-count exit notice, empty queue after restart, and no screen clear in a 60×20 PTY |
 | `drive_slash.py` | Slash suggestion pagination, `/model`, `/permissions`, `/memory`, `/help`, single-marker `/status`, warning, and success rendering without an extra model request |
@@ -85,14 +87,14 @@ SHENLAN_E2E_LIVE=1 node packages/cli/e2e/vision_e2e.mjs   # 单跑
 
 | 模型/端点 | 兼容范围 | 验证覆盖 | 真机状态 |
 |---|---|---|---|
-| DeepSeek、Qwen、OpenAI 及符合 OpenAI Chat Completions 协议的端点 | 文本对话；工具调用能力取决于端点和模型 | 单元测试与本地 mock E2E 覆盖请求、流式响应和工具循环；具体真机覆盖见下方模型矩阵 | 仅列出的具体模型纳入 opt-in 真机检查；其他端点未纳入定期检查，不得据协议测试推断厂商可用性 |
+| DeepSeek、Qwen、OpenAI 及符合 OpenAI Responses API 协议的端点 | 文本对话；工具调用能力取决于端点和模型 | 单元测试与本地 mock E2E 覆盖请求、流式响应和工具循环；具体真机覆盖见下方模型矩阵 | 仅列出的具体模型纳入 opt-in 真机检查；其他端点未纳入定期检查，不得据协议测试推断厂商可用性 |
 | Qwen `qwen-vl-max` | OpenAI 兼容 `image_url` 图片输入 | `vision_e2e.mjs` 可选真机检查 | 每次 runner 执行会报告 `PASS`、`FAIL` 或 `SKIP(原因)`；未设置 `SHENLAN_E2E_LIVE=1` 或缺少 Qwen key 时必须显示 `SKIP` |
 | 自定义第三方 OpenAI 兼容端点 | 配置 Base URL、Key 和模型 ID 后尝试文本对话；其他能力由服务端决定 | 配置、协议封装和错误处理有本地测试 | 无通用真机保证；未执行的厂商/模型检查应明确记为 `SKIP`，不能记为 `PASS` |
 
 `npm run test:e2e` 的汇总是当前 live 检查状态的事实来源。只有脚本实际连接服务并通过断言才能显示 `PASS`；未 opt-in、缺少凭据或未配置 live 脚本时应显示 `SKIP` 并给出原因。
 ## Model compatibility matrix
 
-The declared targets and current evidence are in [the compatibility matrix](../../../docs/site/guide/model-compatibility.md). `model_compatibility.mjs` checks `deepseek-v4-flash`, `qwen-plus`, and `gpt-5.4-mini` through the real core provider. Each model has separate text, stream, and tool-roundtrip rows. The echo tool runs only in memory.
+The declared targets and current evidence are in [the compatibility matrix](../../../docs/site/guide/model-compatibility.md). `model_compatibility.mjs` checks `deepseek-v4-flash`, `qwen-plus`, and `gpt-6.2-sol` through the real core provider. Each model has separate text, stream, and tool-roundtrip rows. The echo tool runs only in memory. OpenAI-compatible targets use the Responses API.
 
 ```bash
 npm run build

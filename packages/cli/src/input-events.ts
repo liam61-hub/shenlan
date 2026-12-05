@@ -7,7 +7,7 @@
  * 本模块把多字符块拆成独立按键事件，恢复 \r\n=Enter、\t=Tab、退格=Backspace 语义。
  */
 
-import { displayWidth } from './markdown-utils.js';
+import { displayWidth, graphemes } from './markdown-utils.js';
 
 /** 简化的按键标志（Ink key 对象的子集） */
 export interface ExpandedKey {
@@ -203,18 +203,13 @@ export function inputWindow(
 
 // ===== 输入行水平开窗（Windows 左移修复：帧内消灭一切宽度 ≥ w 的行） =====
 
-/** 码元列 → 该前缀的显示列（displayWidth 累计）；光标落在代理对中间时收敛到对首 */
+/** Convert a cursor offset to terminal columns, snapping to the start of a grapheme. */
 export function displayCol(line: string, codeUnitCol: number): number {
-  let end = Math.max(0, Math.min(codeUnitCol, line.length));
-  // 光标落在代理对中间（end 指向低代理）→ 收敛到对首，不把 emoji 拆成半截
-  if (end > 0 && end < line.length) {
-    const prev = line.charCodeAt(end - 1);
-    const next = line.charCodeAt(end);
-    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-      end -= 1;
-    }
-  }
-  return displayWidth(line.slice(0, end));
+  const end = Math.max(0, Math.min(codeUnitCol, line.length));
+  // The common ASCII case never needs grapheme segmentation.
+  if (/^[\x20-\x7e]*$/u.test(line)) return end;
+  const boundary = graphemes.segment(line).containing(end)?.index ?? end;
+  return displayWidth(line.slice(0, boundary));
 }
 
 export interface InputWindowH {
@@ -252,7 +247,7 @@ export function inputWindowH(
 
 /**
  * 按显示列区间 [startCol, startCol+width) 切取子串：
- * - 码点边界切割，绝不拆开代理对 / 宽字符；
+ * - 在字素簇边界切割，保留组合字符和复合 Emoji；
  * - 0 宽字符（组合符/ZWJ/VS）跟随已包含的基字，不占预算；
  * - width ≤ 0 或 startCol 超出行宽时返回空串。
  * 返回码元起止区间，供调用方核算实际渲染宽度。
@@ -269,7 +264,8 @@ export function sliceToDisplayWidth(
   let cur = 0; // 当前显示列
   let cu = 0; // 当前码元的码元偏移
   let sliceStart = -1; // 首个被包含码元的码元偏移
-  for (const ch of line) {
+  const segments = /^[\x20-\x7e]*$/u.test(line) ? line : Array.from(graphemes.segment(line), part => part.segment);
+  for (const ch of segments) {
     const cw = displayWidth(ch);
     const chStart = cur;
     if (sliceStart < 0) {

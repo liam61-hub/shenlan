@@ -9,14 +9,17 @@ import {
 import { isSlashCommand } from './slash-commands.js';
 import { imageReferences } from './image-input.js';
 
+export function canClassifyInput(input: string): boolean {
+  return Boolean(input.trim()) && imageReferences(input).length === 0 && !isSlashCommand(input);
+}
+
 /** Decide whether an idle user submission needs task relevance preflight. */
 export function shouldCheckTaskRelevance(state: Pick<AppState, 'messages' | 'phase' | 'goal'>, enabled: boolean, input: string): boolean {
   return enabled
     && state.phase === 'idle'
     && state.messages.some(message => message.role === 'user')
     && state.goal?.status !== 'active'
-    && imageReferences(input).length === 0
-    && !isSlashCommand(input);
+    && canClassifyInput(input);
 }
 
 export interface TaskRelevanceRequestSnapshot {

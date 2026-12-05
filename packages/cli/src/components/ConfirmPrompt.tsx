@@ -63,8 +63,13 @@ export function ConfirmPromptView({ prompt, width, rows }: { prompt: ConfirmProm
     const title = selection.kind === 'prefix'
       ? (chinese ? '当前项目记住命令前缀' : 'Remember a command prefix for this project')
       : (chinese ? '当前项目记住此命令' : 'Remember this command for this project');
+    const scopeHint = selection.kind === 'prefix'
+      ? (chinese
+        ? '下一步：调整前缀参数范围；保存完成后输入框恢复。'
+        : 'Next: set prefix scope; input returns after save.')
+      : undefined;
     const details = shellScopeRows(scope, selection, width, chinese);
-    const pageRows = Math.max(1, rows - 3);
+    const pageRows = Math.max(1, rows - (scopeHint ? 4 : 3));
     const offset = Math.min(selection.offset, Math.max(0, details.length - pageRows));
     const args = selection.kind === 'prefix'
       ? (chinese ? `←/→ 参数 ${selection.argumentCount}/${scope.argv.length}  ` : `←/→ arguments ${selection.argumentCount}/${scope.argv.length}  `)
@@ -72,6 +77,7 @@ export function ConfirmPromptView({ prompt, width, rows }: { prompt: ConfirmProm
     return (
       <Box flexDirection="column">
         <ApprovalRow><Text bold>{cap(title)}</Text></ApprovalRow>
+        {scopeHint && <ApprovalRow><Text dimColor>{cap(scopeHint)}</Text></ApprovalRow>}
         {details.slice(offset, offset + pageRows).map((line, i) => <ApprovalRow key={i}>{line}</ApprovalRow>)}
         <ApprovalRow><Text dimColor>{cap(args + (details.length > pageRows ? '↑/↓  ' : '') + (chinese ? 'Enter 保存 · Esc 返回' : 'Enter save · Esc back'))}</Text></ApprovalRow>
       </Box>

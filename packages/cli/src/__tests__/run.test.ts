@@ -217,7 +217,7 @@ describe('runTask — 循环检测', () => {
     expect(vi.mocked(chatStream)).toHaveBeenCalledOnce();
   });
 
-  it('headless does not produce a local amount when API usage is absent', async () => {
+  it('headless counts a successful API call when token usage is absent', async () => {
     resetSessionCost();
     vi.mocked(chatStream).mockImplementation((_config, _messages, _tools, callbacks) => {
       setImmediate(() => callbacks.onComplete(textMsg('done')));
@@ -227,7 +227,7 @@ describe('runTask — 循环检测', () => {
     const result = await runTask('check this', baseConfig);
 
     expect(result.status).toBe('completed');
-    expect(result.localEstimateCny).toBeNull();
-    expect(getSessionCost().calls).toBe(0);
+    expect(result.usage).toEqual({ promptTokens: 0, completionTokens: 0, calls: 1 });
+    expect(getSessionCost()).toMatchObject({ promptTokens: 0, completionTokens: 0, calls: 1 });
   });
 });

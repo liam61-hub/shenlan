@@ -1,14 +1,14 @@
 /**
  * /model 模型选择面板 — 动态区模态面板（对齐 Codex CLI /model 样式）
  *
- * 置顶 Default（自动路由）项，随后按 provider 分组列出全部模型（组标题行不编号、
+ * 置顶 Default（自动路由）项，随后按 provider 分组列出已配置 key 的模型（组标题行不编号、
  * 不可选，仅用于区分官方端点与百炼托管模型）：
- *   - ↑/↓ 浏览（跳过无 key 置灰项）、数字键直选
+ *   - ↑/↓ 浏览可用模型、数字键直选
  *   - Enter 设为默认（manual 锁定 + 全局持久化）
  *   - s 仅本次会话（不写全局配置）
  *   - Esc 取消
  *
- * 高度预算：可见行 = 模型行 + 组标题行 + 组前空白行 ≤ rowBudget（= maxRows - CHROME_ROWS），
+ * 高度预算：模型行、组标题、分组空白、控制提示与隐藏项提示都计入动态区上限，
  * 保证动态帧总高 ≤ 终端行数 - 1（AGENTS.md 硬性规则，不出整屏清屏序列）。
  */
 import { Box, Text } from 'ink';
@@ -81,15 +81,38 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
   const { config, termHeight, termWidth } = useContext(AppContext);
   const ui = MODEL_UI[langOf(config.language)];
   const maxRows = Math.max(1, termHeight - 1);
-  const rowBudget = Math.max(1, maxRows - CHROME_ROWS);
   const n = panel.models.length;
-  const { start, count } = computePanelWindow(panel.models, panel.selected, rowBudget);
+  const selectedOption = panel.models[panel.selected];
+  const effortModel = selectedOption?.kind === 'model' && selectedOption.effortLevels?.length
+    ? selectedOption
+    : null;
+  const modelEntries = panel.models.filter(model => model.kind === 'model');
+  const noAvailable = !modelEntries.some(model => model.available);
+  const controlsRows = (effortModel ? 1 : 0) + (noAvailable ? 1 : 0);
+  const contentBudget = Math.max(1, maxRows - CHROME_ROWS - controlsRows);
+  const initialWindow = computePanelWindow(panel.models, panel.selected, contentBudget);
+  const rowBudget = Math.max(1, contentBudget - (initialWindow.count < n ? 1 : 0));
+  let panelWindow = computePanelWindow(panel.models, panel.selected, rowBudget);
+  let showHiddenCount = initialWindow.count < n;
+  let omitLeadingGroupHeading = false;
+  if (panelWindow.count === 0 && panel.selected >= 0 && panel.selected < n) {
+    const withoutHiddenCount = computePanelWindow(panel.models, panel.selected, contentBudget);
+    if (withoutHiddenCount.count > 0) {
+      panelWindow = withoutHiddenCount;
+      showHiddenCount = false;
+    } else {
+      panelWindow = { start: panel.selected, count: 1 };
+      showHiddenCount = false;
+      omitLeadingGroupHeading = isGroupStart(panel.models, panel.selected);
+    }
+  }
+  const { start, count } = panelWindow;
   // 渲染行：组首项前插组标题行（不编号、不可选），模型行保持原编号索引
   const rows: Array<
     { type: 'sep' } | { type: 'header'; label: string } | { type: 'model'; opt: ModelOption; idx: number }
   > = [];
   for (let i = start; i < start + count; i++) {
-    if (isGroupStart(panel.models, i)) {
+    if (isGroupStart(panel.models, i) && !(omitLeadingGroupHeading && i === start)) {
       // 窗口顶部的组标题前不加空白（顶部已有 chrome 空白）
       if (i !== start) rows.push({ type: 'sep' });
       rows.push({ type: 'header', label: panel.models[i]!.group });
@@ -97,8 +120,11 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
     rows.push({ type: 'model', opt: panel.models[i]!, idx: i });
   }
   const maxWidth = Math.max(8, termWidth - 2);
-  const modelEntries = panel.models.filter(m => m.kind === 'model');
-  const noAvailable = modelEntries.length > 0 && !modelEntries.some(m => m.available);
+  const effortValue = effortModel
+    ? (panel.effortDraft[effortModel.model] ?? 'default') === 'default'
+      ? ui.effortDefault
+      : panel.effortDraft[effortModel.model]!
+    : null;
 
   return (
     <Box flexDirection="column" maxHeight={maxRows} overflow="hidden" flexShrink={0}>
@@ -132,12 +158,15 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
           </Box>
         );
       })}
+      {effortModel && effortValue && (
+        <Text bold color="yellow">  {capLine(ui.effortControl(effortValue), maxWidth)}</Text>
+      )}
       {noAvailable && (
         <Text dimColor>  {ui.noAvailable}</Text>
       )}
       <Box height={1} />
       <Text dimColor>  {ui.footer}</Text>
-      {n > count && (
+      {showHiddenCount && n > count && (
         <Text dimColor>  {ui.hidden(n - (start + count))}</Text>
       )}
     </Box>

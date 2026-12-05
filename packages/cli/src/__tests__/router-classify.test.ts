@@ -32,7 +32,7 @@ describe('routeModelAsync — LLM 一次性任务分类', () => {
   });
 
   function setPolicyForTest() {
-    // routeModelAsync 走 cost-first（enableAuto 默认），无需额外设置
+    // routeModelAsync uses automatic routing by default,无需额外设置
   }
 
   it('分类为 coding：按 tier 最高选模型（deepseek key 下选 pro）', async () => {
@@ -44,7 +44,7 @@ describe('routeModelAsync — LLM 一次性任务分类', () => {
     expect(model).toBe('deepseek-v4-pro');
   });
 
-  it('分类为 general：按 cost 最低选模型', async () => {
+  it('分类为 general：按目录顺序选默认模型', async () => {
     vi.mocked(chat).mockResolvedValue({
       id: 'x', model: 'm',
       choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'general' } }],
@@ -88,6 +88,24 @@ describe('routeModelAsync — LLM 一次性任务分类', () => {
     expect(joined).toContain('deep_reasoning');
   });
 
+  it('OpenAI-only 异步路由：普通任务选 Sol，复杂任务选 Astra，并用 Luna 分类', async () => {
+    const config = configWith({ openai: 'sk-openai' });
+    vi.mocked(chat).mockResolvedValueOnce({
+      id: 'x', model: 'm',
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'general' } }],
+    });
+    expect(await routeModelAsync('hello', config)).toBe('gpt-6.2-sol');
+    expect(vi.mocked(chat).mock.calls[0]![0].model).toBe('gpt-6-luna');
+
+    vi.clearAllMocks();
+    vi.mocked(chat).mockResolvedValueOnce({
+      id: 'x', model: 'm',
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'coding' } }],
+    });
+    expect(await routeModelAsync('implement a feature', config)).toBe('gpt-6.2-astra');
+    expect(vi.mocked(chat).mock.calls[0]![0].model).toBe('gpt-6-luna');
+  });
+
   it('keeps the replacement turn model when an invalidated classifier finishes late', async () => {
     let resolveOld!: (response: Awaited<ReturnType<typeof chat>>) => void;
     const response = (content: string): Awaited<ReturnType<typeof chat>> => ({
@@ -127,13 +145,13 @@ describe('routeModelAsync — 输入模态检测（@图片 → 视觉模型）',
     consumeRouteDegradedNotice(); // 清残留
   });
 
-  it('图片输入（@x.png）路由到视觉模型（qwen key 下选 qwen-vl-max）', async () => {
+  it('图片输入（@x.png）路由到最高能力且支持图片的 qwen 模型', async () => {
     vi.mocked(chat).mockResolvedValue({
       id: 'x', model: 'm',
       choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'general' } }],
     });
     const model = await routeModelAsync('看看这张图 @design.png', configWith({ qwen: 'sk-qwen' }));
-    expect(model).toBe('qwen-vl-max');
+    expect(model).toBe('qwen3.8-max');
     expect(consumeRouteDegradedNotice()).toBeNull();
   });
 

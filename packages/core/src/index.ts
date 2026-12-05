@@ -3,15 +3,15 @@
  *
  * 零 UI 依赖，所有决策逻辑在此实现
  */
-export { loadConfig, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, updateConfig, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
+export { loadConfig, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, resolveModelConfig, resolveActiveModelConnection, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, responsesUrl, modelEffortFor, updateConfig, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
 export { MODEL_CATALOG, catalogModel, catalogModelsByProvider, isVisionModelInCatalog, modelSupportsModality, isThinkingModel, getModelMaxOutputTokens, resolveMaxOutputTokens, DEFAULT_THINKING_OUTPUT_FLOOR, defaultCompactModelFor } from './model-catalog.js';
-export type { CatalogModel, CatalogPrice, OutputBudgetOptions } from './model-catalog.js';
-export type { ShenlanConfig, ModelConfig, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
+export type { CatalogModel, CatalogPrice, LongContextPricing, OutputBudgetOptions } from './model-catalog.js';
+export type { ShenlanConfig, ModelConfig, ModelConnection, ModelProtocol, ReasoningEffort, NativeSearchProtocol, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
 export { CONFIG_KEYS, CONFIG_KEY_PREFIXES, lookupConfigKey, parseConfigValue, getNested, setNested, deleteNested, ENV_VARS, descText } from './config-schema.js';
 export type { ConfigKeyMeta, ConfigKeyPrefixRule, ConfigValueError, ParseConfigResult, EnvVarMeta, Lang, BilingualText } from './config-schema.js';
 
 export { chat, chatStream, messageTextOf, maxTokensFieldFor } from './provider.js';
-export type { Message, Role, ToolCall, FunctionDef, ChatResponse, StreamCallbacks, TokenUsage, ContentPart } from './provider.js';
+export type { Message, Role, ToolCall, FunctionDef, ChatResponse, StreamCallbacks, TokenUsage, ContentPart, ResponsesItem } from './provider.js';
 export { toolResultToMessages } from './message-builders.js';
 
 export {
@@ -28,7 +28,7 @@ export {
 } from './session.js';
 export type { Session } from './session.js';
 
-export { buildSystemPrompt, getAvailableTools, refreshMemorySection } from './context.js';
+export { buildSystemPrompt, getAvailableTools, refreshMemorySection, upgradeLegacySystemPrompt } from './context.js';
 
 export {
   estimateTokens,
@@ -163,6 +163,10 @@ export { savePlan, renderPlanMarkdown, sanitizePlanTitle } from './plans.js';
 export type { PlanSaveMeta, SavedPlan } from './plans.js';
 export {
   startBackgroundTask,
+  trackAgentTask,
+  listAgentTasks,
+  getAgentTaskEpoch,
+  hasPendingInjections,
   consumePendingInjections,
   listRunningBackgroundTasks,
   countRunningBackgroundTasks,
@@ -170,8 +174,9 @@ export {
   clearBackgroundTasks,
   setBackgroundRunner,
   setBackgroundListener,
+  setAgentTaskListener,
 } from './background-tasks.js';
-export type { BackgroundRunner, BackgroundInjection, BackgroundEvent } from './background-tasks.js';
+export type { AgentTaskEvent, AgentTaskOrigin, AgentTaskSnapshot, BackgroundRunner, BackgroundInjection, BackgroundEvent } from './background-tasks.js';
 
 export { canExecuteReadOnlyShell, isHighRiskCommand, HIGH_RISK_PATTERNS } from './tools/shell.js';
 export { IMAGE_MIMES, encodeImageAsDataUrl } from './tools/view-image.js';

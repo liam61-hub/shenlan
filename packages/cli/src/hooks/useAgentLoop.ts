@@ -18,6 +18,7 @@ import { formatToolSummary } from '../tool-summary.js';
 import { formatShellOutputChange } from '../shell-summary.js';
 import { continuesToolGroup } from '../tool-group.js';
 import { shellActivities, shellActivityLines, type ShellActivity } from '../shell-activity.js';
+import type { createLiveInputQueue } from '../live-input.js';
 
 interface ShellRunSummary {
   command: string;
@@ -71,9 +72,10 @@ interface UseAgentLoopParams {
   config: ShenlanConfig;
   checkpoint: (messages: Message[]) => void;
   projectPath?: string;
+  liveInput?: ReturnType<typeof createLiveInputQueue>;
 }
 
-export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath }: UseAgentLoopParams) {
+export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath, liveInput }: UseAgentLoopParams) {
   const turnId = state.activeTurn;
 
   useEffect(() => {
@@ -88,6 +90,8 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
     };
 
     let pendingTokens = '';
+    let responseText = '';
+    let responseMessageIndex = state.messages.length;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     const flushTokens = () => {
       if (flushTimer) clearTimeout(flushTimer);
@@ -153,6 +157,13 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
           config,
           state.messages,
           {
+            takeLiveInputs: liveInput?.drain,
+            onLiveInput(input, submittedAt) {
+              flushTokens();
+              flushShellSummaries();
+              flushToolRunGroup();
+              emit({ type: 'LIVE_INPUT_DELIVERED', input, submittedAt });
+            },
             onShellActivity(event) {
               if (!isCurrent()) return;
               flushTokens();
@@ -161,11 +172,15 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
             },
             onThinkingStart() {
               if (!isCurrent()) return;
+              flushTokens();
+              responseText = '';
+              responseMessageIndex = state.messages.length;
               // 新一轮 LLM 请求：进入 thinking，显示 spinner
               emit({ type: 'THINKING_START' });
             },
             onToken(token: string) {
               if (!isCurrent() || abortController.signal.aborted) return;
+              responseText += token;
               pendingTokens += token;
               flushTimer ??= setTimeout(flushTokens, 50);
             },
@@ -347,6 +362,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
               clearTodos();
               clearPlan();
               clearTaskProgress();
+              liveInput?.clear();
               clearBackgroundTasks();
               emit({ type: 'PLAN_CONTEXT_CLEARED' });
             },
@@ -358,6 +374,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
           abortController.signal,
           state.goal,
           projectPath,
+          state.continuingTurn,
         );
       } catch (error) {
         outcome = abortController.signal.aborted ? 'cancelled' : 'failed';
@@ -372,6 +389,12 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath 
       flushTokens();
       flushShellSummaries();
       flushToolRunGroup();
+      // A cancelled provider request may never produce a final assistant
+      // message. Save the exact text already shown so resume can replay it.
+      if (outcome === 'cancelled' && responseText &&
+        !state.messages.slice(responseMessageIndex).some(message => message.role === 'assistant')) {
+        state.messages.push({ role: 'assistant', content: responseText });
+      }
       if (getMode() !== 'plan') {
         clearTodos();
         clearPlan();

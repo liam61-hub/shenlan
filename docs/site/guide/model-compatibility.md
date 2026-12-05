@@ -8,7 +8,7 @@ This is a deliberately small verification target for the public preview. Model c
 | --- | --- | --- | --- | --- | --- |
 | DeepSeek | `deepseek-v4-flash` | Probe implemented | Probe implemented | Probe implemented | SKIP — live run not enabled |
 | Qwen | `qwen-plus` | Probe implemented | Probe implemented | Probe implemented | SKIP — live run not enabled |
-| OpenAI | `gpt-5.4-mini` | Probe implemented | Probe implemented | Probe implemented | SKIP — live run not enabled |
+| OpenAI | `gpt-6.2-sol` | Probe implemented | Probe implemented | Probe implemented | SKIP — live run not enabled |
 | Qwen vision | `qwen-vl-max` | Separate image-content probe | Outside this probe | Outside this probe | SKIP — live run not enabled |
 
 The text probe requires an exact marker reply. The streaming probe requires the same marker in both token callbacks and the completed message. The tool probe requests one `compat_echo` call, validates its arguments, supplies an in-memory result with the matching call ID, and requires that result in the final reply. It never executes shell commands or edits files.

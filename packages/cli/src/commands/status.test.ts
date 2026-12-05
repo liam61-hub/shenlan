@@ -8,7 +8,7 @@ function reportInput(overrides: Partial<StatusReportInput> = {}): StatusReportIn
   return {
     model: 'deepseek-v4-flash',
     provider: 'DeepSeek',
-    routing: 'cost-first',
+    routing: 'auto',
     mode: 'default',
     cwd: '/workspace/shenlan',
     sessionId: 'session-123',
@@ -24,7 +24,7 @@ describe('buildStatusReport', () => {
     const lines = buildStatusReport(reportInput());
     expect(lines).toContain('  Model: deepseek-v4-flash');
     expect(lines).toContain('  Provider: DeepSeek');
-    expect(lines).toContain('  Routing: cost-first');
+    expect(lines).toContain('  Routing: auto');
     expect(lines).toContain('  Permission mode: default');
     expect(lines).toContain('  Workspace: /workspace/shenlan');
     expect(lines).toContain('  Session ID: session-123');
@@ -69,7 +69,7 @@ describe('buildStatusReport', () => {
     const lines = buildStatusReport(reportInput(), 'zh-CN');
     expect(lines).toContain('  模型: deepseek-v4-flash');
     expect(lines).toContain('  提供商: DeepSeek');
-    expect(lines).toContain('  路由: cost-first');
+    expect(lines).toContain('  路由: auto');
     expect(lines).toContain('  工作区: /workspace/shenlan');
     expect(lines.some(line => line.includes('Session token usage'))).toBe(false);
   });

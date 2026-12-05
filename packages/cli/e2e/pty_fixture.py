@@ -58,6 +58,84 @@ def record_request(path, body):
             stream.write(json.dumps(json.loads(body), ensure_ascii=False) + "\n")
 
 
+def response_messages(request):
+    """Convert the Responses input used by the CLI into familiar fixture messages."""
+    messages = []
+    for item in request.get("input", []):
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "function_call":
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": item.get("call_id", ""),
+                    "type": "function",
+                    "function": {"name": item.get("name", ""), "arguments": item.get("arguments", "{}")},
+                }],
+                "content": None,
+            })
+        elif kind == "function_call_output":
+            messages.append({
+                "role": "tool",
+                "tool_call_id": item.get("call_id", ""),
+                "content": item.get("output", ""),
+            })
+        elif item.get("role") in ("system", "user", "assistant"):
+            content = item.get("content", "")
+            if isinstance(content, list):
+                content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+            messages.append({"role": item["role"], "content": content})
+    return messages
+
+
+def response_json(content, *, usage=None, model="fixture-model"):
+    """Build a completed Responses API JSON payload for a local mock endpoint."""
+    value = {
+        "id": "resp_fixture",
+        "status": "completed",
+        "model": model,
+        "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": content}]}],
+    }
+    if usage is not None:
+        value["usage"] = usage
+    return value
+
+
+def response_sse(content=None, *, tool=None, usage=None, model="fixture-model"):
+    """Yield semantic Responses SSE records for text or a single function call."""
+    events = []
+    output = []
+    if tool:
+        call_id = tool.get("id", "fixture_call")
+        function = tool.get("function", {})
+        name = function.get("name", "")
+        arguments = function.get("arguments", "{}")
+        item_id = "fc_fixture"
+        item = {"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": ""}
+        events.append(("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": item}))
+        events.append(("response.function_call_arguments.delta", {
+            "type": "response.function_call_arguments.delta", "item_id": item_id, "call_id": call_id, "delta": arguments,
+        }))
+        output = [{"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": arguments}]
+    else:
+        text = content or ""
+        if text:
+            events.append(("response.output_text.delta", {"type": "response.output_text.delta", "delta": text}))
+        output = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}]
+    response = {"id": "resp_fixture", "status": "completed", "model": model, "output": output}
+    if usage is not None:
+        response["usage"] = usage
+    events.append(("response.completed", {"type": "response.completed", "response": response}))
+    return [(event, json.dumps(data, ensure_ascii=False)) for event, data in events]
+
+
+def write_response_sse(stream, content=None, *, tool=None, usage=None, model="fixture-model"):
+    for event, data in response_sse(content, tool=tool, usage=usage, model=model):
+        stream.write(("event: " + event + "\ndata: " + data + "\n\n").encode())
+        stream.flush()
+
+
 def clean_text(output):
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", bytes(output).decode("utf-8", errors="replace"))
 

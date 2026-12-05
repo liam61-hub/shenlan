@@ -1,5 +1,5 @@
 import {
-  MODEL_CATALOG, getPrice, resolveModelProvider,
+  MODEL_CATALOG, resolveActiveModelConnection, resolveModelProvider,
   type Message, type ShenlanConfig,
 } from '@shenlan/core';
 import { requestAuxiliary } from './auxiliary-request.js';
@@ -24,14 +24,14 @@ export async function classifyTaskRelevance(
 ): Promise<TaskRelevance> {
   if (config.context?.taskIsolation?.enabled === false || signal?.aborted) return 'uncertain';
   try {
-    const provider = resolveModelProvider(config, model);
-    const candidates = MODEL_CATALOG.filter(candidate => candidate.tier === 1
+    const activeConnection = resolveActiveModelConnection(config);
+    const provider = activeConnection ? activeConnection.id : resolveModelProvider(config, model);
+    const candidates = activeConnection ? [] : MODEL_CATALOG.filter(candidate => candidate.tier <= 2
       && candidate.modalities.includes('text')
       && resolveModelProvider(config, candidate.model) === provider);
-    candidates.sort((a, b) => a.relativeCost - b.relativeCost);
-    const selected = candidates[0]?.model;
-    // Reject missing effective prices even when general budget enforcement is disabled.
-    if (!selected || !getPrice(selected)) return 'uncertain';
+    candidates.sort((a, b) => a.tier - b.tier || a.relativeCost - b.relativeCost);
+    const selected = activeConnection?.model ?? candidates[0]?.model;
+    if (!selected) return 'uncertain';
     const users = messages.filter(message => message.role === 'user').slice(-2).map(preview);
     const assistant = [...messages].reverse().find(message => message.role === 'assistant' && preview(message).length > 0);
     const prompt: Message[] = [

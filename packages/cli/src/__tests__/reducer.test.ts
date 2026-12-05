@@ -11,8 +11,7 @@ function baseState(overrides: Partial<AppState> = {}): AppState {
     messages: [],
     phase: 'idle',
     streamingTail: '',
-    streamFenceOpen: false,
-    pendingBlock: null,
+    streamPosition: 'start',
     toolStatuses: [],
     bgTasks: [],
     toolOutputs: new Map(),
@@ -137,7 +136,7 @@ describe('reducer THINKING_START（新一轮 LLM 请求的 working 提示）', (
     expect(next.streamingTail).toBe('');
     expect(
       next.history.some(
-        h => h.role === 'assistant-line' && h.content === '我先看看这个项目的当前状态',
+        h => h.role === 'assistant' && h.content === '我先看看这个项目的当前状态',
       ),
     ).toBe(true);
   });
@@ -284,7 +283,7 @@ describe('reducer MODEL_PANEL（/model 面板）', () => {
       type: 'MODEL_PANEL_OPEN',
       models,
     });
-    expect(next.modelPanel).toEqual({ models, selected: 0 });
+    expect(next.modelPanel).toEqual({ models, selected: 0, effortDraft: {} });
     expect(next.skillsPanel).toBeNull();
   });
 
@@ -298,14 +297,22 @@ describe('reducer MODEL_PANEL（/model 面板）', () => {
   });
 
   it('MODEL_PANEL_SELECT 越界钳制', () => {
-    const state = baseState({ modelPanel: { models, selected: 0 } });
+    const state = baseState({ modelPanel: { models, selected: 0, effortDraft: {} } });
     expect(reducer(state, { type: 'MODEL_PANEL_SELECT', index: 99 }).modelPanel?.selected).toBe(2);
     expect(reducer(state, { type: 'MODEL_PANEL_SELECT', index: -5 }).modelPanel?.selected).toBe(0);
   });
 
   it('MODEL_PANEL_CLOSE 关闭面板', () => {
-    const state = baseState({ modelPanel: { models, selected: 1 } });
+    const state = baseState({ modelPanel: { models, selected: 1, effortDraft: {} } });
     expect(reducer(state, { type: 'MODEL_PANEL_CLOSE' }).modelPanel).toBeNull();
+  });
+
+  it('stores effort by model identity and ignores models without declared levels', () => {
+    const adjustable = { ...models[2]!, effortLevels: ['low', 'high'] as const } as ModelOption;
+    const panelModels = [models[0]!, { ...models[1]!, model: 'unsupported' }, adjustable];
+    const state = baseState({ modelPanel: { models: panelModels, selected: 0, effortDraft: { b: 'default' } } });
+    expect(reducer(state, { type: 'MODEL_PANEL_EFFORT', model: 'b', effort: 'high' }).modelPanel?.effortDraft).toEqual({ b: 'high' });
+    expect(reducer(state, { type: 'MODEL_PANEL_EFFORT', model: 'unsupported', effort: 'high' })).toBe(state);
   });
 });
 
@@ -631,7 +638,7 @@ describe('reducer KEYS_PANEL（/keys 密钥面板）', () => {
   ];
 
   it('KEYS_PANEL_OPEN 打开面板并关闭其他面板，默认全局作用域', () => {
-    const next = reducer(baseState({ modelPanel: { models: [], selected: 0 } }), {
+    const next = reducer(baseState({ modelPanel: { models: [], selected: 0, effortDraft: {} } }), {
       type: 'KEYS_PANEL_OPEN',
       providers,
     });
@@ -765,7 +772,7 @@ describe('reducer CONFIG_PANEL（/config 交互面板）', () => {
   ];
 
   it('CONFIG_PANEL_OPEN 打开面板并关闭其他面板，默认项目作用域', () => {
-    const next = reducer(baseState({ modelPanel: { models: [], selected: 0 } }), {
+    const next = reducer(baseState({ modelPanel: { models: [], selected: 0, effortDraft: {} } }), {
       type: 'CONFIG_PANEL_OPEN',
       rows: [...rows],
     });
@@ -921,7 +928,7 @@ describe('reducer ONBOARDING（首次引导：欢迎 → 配 key → 快速上�
   ];
 
   it('ONBOARDING_OPEN 打开欢迎步并关闭其他面板', () => {
-    const next = reducer(baseState({ modelPanel: { models: [], selected: 0 } }), {
+    const next = reducer(baseState({ modelPanel: { models: [], selected: 0, effortDraft: {} } }), {
       type: 'ONBOARDING_OPEN',
       providers,
     });
@@ -1043,25 +1050,13 @@ describe('reducer SET_MODEL（实际生效模型与状态行显示同步）', ()
   });
 });
 
-describe('reducer TOKEN（流式行冻结：跨行行内代码 span）', () => {
-  it('未闭合反引号行先缓冲，闭合后整段冻结为一条 assistant-line', () => {
-    const s1 = reducer(baseState(), {
-      type: 'TOKEN',
-      token: '`core/config/mod.r  ServerConfig.http2 字段 + 校验「启用 http2 须配置 tls」',
-    });
-    expect(s1.history).toEqual([]);
-
-    const s2 = reducer(s1, { type: 'TOKEN', token: '\n    s`\n正文\n' });
-    expect(s2.history).toEqual([
-      {
-        key: 'line-0',
-        role: 'assistant-line',
-        content: '`core/config/mod.r  ServerConfig.http2 字段 + 校验「启用 http2 须配置 tls」\n    s`',
-        code: false,
-      },
-      { key: 'line-1', role: 'assistant-line', content: '正文', code: false },
-    ]);
-  });
+it('commits the final assistant line before tool history', () => {
+  let state = reducer(baseState({ phase: 'streaming' }), { type: 'TOKEN', token: 'Text before the tool' });
+  state = reducer(state, { type: 'TOOL_START', id: 'read-1', name: 'read', detail: 'README.md' });
+  state = reducer(state, { type: 'TOOL_DONE', id: 'read-1', name: 'read', detail: 'README.md' });
+  expect(state.streamingTail).toBe('');
+  expect(state.history.map(item => item.role)).toEqual(['assistant', 'tool-step']);
+  expect(state.history[0]?.content).toBe('Text before the tool');
 });
 
 describe('live grouped tool rows', () => {

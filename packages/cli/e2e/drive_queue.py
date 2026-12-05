@@ -22,9 +22,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from terminal_text import plain_terminal_text
+from pty_fixture import response_json, response_messages, write_response_sse
 
 CLI = pathlib.Path(__file__).resolve().parents[1] / "dist" / "index.js"
-TIMEOUT = 20
+TIMEOUT = 10
 FIRST = "queue first"
 SECOND = "queue second"
 THIRD = "queue third"
@@ -102,11 +103,8 @@ class Model:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def event(self, delta, finish=None):
-        choice = {"delta": delta}
-        if finish:
-            choice["finish_reason"] = finish
-        self.wfile.write(("data: " + json.dumps({"choices": [choice]}) + "\n\n").encode())
+    def event(self, event_type, data):
+        self.wfile.write(("event: " + event_type + "\ndata: " + json.dumps(data) + "\n\n").encode())
         self.wfile.flush()
 
     def wait_for_release(self, stream):
@@ -122,16 +120,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        if b"task relevance classifier" in body or b"task classifier" in body:
-            verdict = "related" if b"task relevance classifier" in body else "general"
-            data = {"choices": [{"message": {"role": "assistant", "content": verdict}}]}
+        request = json.loads(body)
+        messages = response_messages(request)
+        if any("task classifier" in str(message.get("content", "")) for message in messages):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps(data).encode())
+            self.wfile.write(json.dumps(response_json("general")).encode())
             return
 
-        messages = json.loads(body)["messages"]
         user = user_messages(messages)[-1]
         self.server.model.record(user, messages)
         stream = self.server.model.streams.get(user)
@@ -140,18 +137,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
         try:
-            finish = "stop"
             if user == SECOND and messages[-1]["role"] != "tool":
-                self.event({"tool_calls": [{
-                    "index": 0,
+                write_response_sse(self.wfile, tool={
                     "id": TOOL_ID,
-                    "type": "function",
                     "function": {
                         "name": "write",
                         "arguments": json.dumps({"file_path": FILE_NAME, "content": FILE_CONTENT}),
                     },
-                }]})
-                finish = "tool_calls"
+                }, usage={"input_tokens": 20, "output_tokens": 5})
             elif stream:
                 prefix = {
                     FIRST: "First stream opened",
@@ -159,10 +152,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     CANCEL: "Esc stream opened",
                     STOP: "Stop stream opened",
                 }[user]
-                self.event({"content": prefix})
+                response_id = "resp_held"
+                output_id = "msg_held"
+                self.event("response.output_item.added", {"type": "response.output_item.added", "output_index": 0,
+                    "item": {"id": output_id, "type": "message", "role": "assistant", "content": []}})
+                self.event("response.output_text.delta", {"type": "response.output_text.delta", "delta": prefix})
                 if not self.wait_for_release(stream):
                     return
-                self.event({"content": " and finished."})
+                self.event("response.output_text.delta", {"type": "response.output_text.delta", "delta": " and finished."})
+                self.event("response.completed", {"type": "response.completed", "response": {
+                    "id": response_id, "status": "completed", "model": "fixture-model",
+                    "output": [{"id": output_id, "type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": prefix + " and finished."},
+                    ]}],
+                    "usage": {"input_tokens": 20, "output_tokens": 5},
+                }})
             else:
                 reply = {
                     THIRD: "Third finished.",
@@ -170,10 +174,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     AFTER_CANCEL: "Resumed queue finished.",
                     AFTER_RESTART: "Fresh input finished.",
                 }.get(user, "Unexpected request.")
-                self.event({"content": reply})
-            self.event({}, finish)
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
+                write_response_sse(self.wfile, reply, usage={"input_tokens": 20, "output_tokens": 5})
         except (BrokenPipeError, ConnectionResetError):
             if stream:
                 stream.disconnected.set()
@@ -355,7 +356,7 @@ def exercise_queue(terminal, model, work, sessions):
     terminal.wait_for("待发送 1 条", start)
     start = len(terminal.raw)
     terminal.send(b"\x1b")
-    terminal.wait_for("待发送 1 条（已暂停）", start)
+    terminal.wait_for("待发1暂停", start)
     terminal.wait_for(f"待发送 · {AFTER_CANCEL}", start)
     terminal.wait_for("已停止", start)
     stopped = re.search(r"已停止[^\n]*\n.*?❯\s*█", terminal.visible(start), re.S)
@@ -383,7 +384,7 @@ def exercise_queue(terminal, model, work, sessions):
     start = terminal.submit(UNSENT)
     terminal.wait_for("待发送 1 条", start)
     start = terminal.submit("/stop")
-    terminal.wait_for("待发送 1 条（已暂停）", start)
+    terminal.wait_for("待发1暂停", start)
     terminal.until(model.streams[STOP].disconnected.is_set, "/stop did not close the active model connection")
     terminal.exit()
     check("有 1 条消息未发送。" in terminal.visible(), "normal exit reports one unsent message")
@@ -462,6 +463,7 @@ def main():
         "language": "zh-CN",
         "balanceCheck": {"enabled": False},
         "updateCheck": {"enabled": False},
+        "context": {"taskIsolation": {"enabled": False}},
     }
     (config_dir / "config.json").write_text(json.dumps(settings), encoding="utf-8")
 

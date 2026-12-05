@@ -4,20 +4,13 @@
 
 import React from 'react';
 import { Text, Box } from 'ink';
-import { CodeBlock } from './CodeBlock.js';
-import { MathBlock, TableBlock } from './Blocks.js';
-import {
-  displayWidth,
-  isPipeRow,
-  isSeparatorRow,
-  hasUnclosedBacktick,
-  parseInline,
-} from '../markdown-utils.js';
+import { displayWidth } from '../markdown-utils.js';
+import { transcriptText, type TranscriptPosition } from '../transcript-markdown.js';
 import { truncateWidth, TOOL_SUMMARY_MAX_WIDTH } from '../tool-summary.js';
 import type { FileChange } from '../file-change.js';
 import { FILE_CHANGE_PREVIEW_MAX_WIDTH } from '../file-change.js';
 import { isLightBackground } from '../terminal-background.js';
-import { AssistantFrame } from './AssistantFrame.js';
+import { assistantRows, TranscriptRows } from './Transcript.js';
 import { wrapPlainLine } from '../streaming.js';
 import type { SystemMessageKind } from '../context.js';
 
@@ -34,6 +27,7 @@ interface MessageItemProps {
   fileChange?: FileChange;
   /** 静态消息写入时的终端宽度；用户消息按安全宽度预折行 */
   termWidth?: number;
+  assistantPosition?: TranscriptPosition;
 }
 
 export const MessageItem = React.memo(function MessageItem({
@@ -43,6 +37,7 @@ export const MessageItem = React.memo(function MessageItem({
   toolError,
   systemKind,
   fileChange,
+  assistantPosition,
   termWidth = process.stdout.columns || 80,
 }: MessageItemProps) {
   if (!content) return null;
@@ -57,15 +52,15 @@ export const MessageItem = React.memo(function MessageItem({
           <Box flexDirection="column">
             {formatUserBlock(content, termWidth).map((line, i) => (
               <Text key={i}>
-                <Text color={i === 0 ? 'cyan' : undefined}>{line.slice(0, 1)}</Text>
-                <Text bold>{renderImportantText(line.slice(1))}</Text>
+                <Text color={i === 0 ? (isLightBackground() ? 'blue' : 'cyan') : undefined}>{line.slice(0, 1)}</Text>
+                <Text bold>{line.slice(1)}</Text>
               </Text>
             ))}
           </Box>
         </Box>
       )}
       {role === 'assistant' && (
-        <AssistantFrame termWidth={termWidth}>{renderMarkdown(content)}</AssistantFrame>
+        <TranscriptRows rows={assistantRows(content, termWidth, assistantPosition)} />
       )}
       {role === 'tool' && fileChange && (
         <FileChangeCard fileChange={fileChange} termWidth={termWidth} />
@@ -176,23 +171,13 @@ export function formatDivider(ts: number, termWidth: number): string {
   return '─'.repeat(side) + label + '─'.repeat(Math.max(1, w - label.length - side));
 }
 
-/** 用户消息：首行青蓝圆点、续行对齐；逻辑行最多 120 字符，再按显示宽度硬换行。 */
+/** Wrap the full user message and align each continuation under its first row. */
 export function formatUserBlock(content: string, termWidth: number): string[] {
-  const rowWidth = Math.max(1, Math.floor(termWidth) - 1);
-  const bodyWidth = Math.max(1, rowWidth - 2);
-  const rows: string[] = [];
-  let firstVisualLine = true;
-
-  for (const logicalLine of content.split('\n')) {
-    const capped = Array.from(logicalLine).slice(0, 120).join('');
-    const visualLines = wrapPlainLine(capped, bodyWidth);
-    for (const visualLine of visualLines) {
-      const prefix = firstVisualLine ? '● ' : '  ';
-      rows.push(truncateWidth(`${prefix}${visualLine}`, rowWidth));
-      firstVisualLine = false;
-    }
-  }
-  return rows;
+  const prefix = termWidth >= 5 ? '● ' : '●';
+  const bodyWidth = Math.max(2, Math.floor(termWidth) - 1 - displayWidth(prefix));
+  const safe = transcriptText(content.replace(/\r\n?/gu, '\n')).replace(/\t/gu, '    ');
+  return safe.split('\n').flatMap(line => wrapPlainLine(line, bodyWidth))
+    .map((line, index) => (index === 0 ? prefix : ' '.repeat(displayWidth(prefix))) + line);
 }
 
 /**
@@ -204,312 +189,7 @@ function compactToolLine(content: string): string {
   return truncateWidth(firstLine, TOOL_SUMMARY_MAX_WIDTH);
 }
 
-/**
- * Markdown → React node 数组
- * 支持：标题、加粗、斜体、行内代码、代码块、列表、引用、水平线
- * （流式组件复用同一渲染器）
- */
-export function renderMarkdown(md: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const lines = md.split(/\r?\n/u);
-  const numberedHeadings = autoNumberSectionHeadings(lines);
-  let i = 0;
-
-  // 跟踪是否在代码块内
-  let codeBlockLang = '';
-  let codeBlockLines: string[] = [];
-  let inCodeBlock = false;
-  let pendingGap = false;
-
-  function flushCodeBlock() {
-    if (codeBlockLines.length > 0 || codeBlockLang) {
-      nodes.push(
-        <CodeBlock
-          key={`cb-${nodes.length}`}
-          language={codeBlockLang}
-          code={codeBlockLines.join('\n')}
-        />
-      );
-      codeBlockLines = [];
-      codeBlockLang = '';
-    }
-  }
-
-  for (i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (!inCodeBlock) {
-      if (line.trim() === '') {
-        pendingGap = nodes.length > 0;
-        continue;
-      }
-      if (pendingGap) nodes.push(<Box key={`empty-${i}`} height={1} />);
-      pendingGap = false;
-    }
-
-    // 代码块
-    if (line.startsWith('```')) {
-      if (inCodeBlock) {
-        flushCodeBlock();
-        inCodeBlock = false;
-      } else {
-        codeBlockLang = line.slice(3).trim();
-        inCodeBlock = true;
-      }
-      continue;
-    }
-
-    if (inCodeBlock) {
-      codeBlockLines.push(line);
-      continue;
-    }
-
-    // 数学公式块 $$...$$（单行或多行）
-    if (line.trim().startsWith('$$')) {
-      let j = i;
-      let closed = false;
-      const first = line.trim();
-      if (first === '$$') {
-        j = i + 1;
-      } else if (first.endsWith('$$') && first.length > 4) {
-        closed = true;
-        j = i + 1;
-      } else {
-        j = i + 1;
-      }
-      while (!closed && j < lines.length) {
-        const l = lines[j].trim();
-        if (l.endsWith('$$') || l === '$$') closed = true;
-        j++;
-      }
-      nodes.push(<MathBlock key={`math-${i}`} content={lines.slice(i, j).join('\n')} />);
-      i = j - 1;
-      continue;
-    }
-
-    // 表格：管道行 + 下一行分隔行
-    if (isPipeRow(line) && isSeparatorRow(lines[i + 1])) {
-      let j = i + 2;
-      while (j < lines.length && isPipeRow(lines[j])) j++;
-      nodes.push(
-        <TableBlock key={`tbl-${i}`} content={lines.slice(i, j).join('\n')} />
-      );
-      i = j - 1;
-      continue;
-    }
-
-    const taskStatusLine = renderTaskStatusLine(line);
-    if (taskStatusLine) {
-      nodes.push(<React.Fragment key={`task-${i}`}>{taskStatusLine}</React.Fragment>);
-      continue;
-    }
-
-    // Markdown 标题及独立粗体行标题
-    const heading = parseHeading(line);
-    if (heading) {
-      const { level, text } = heading;
-      // 浅色终端下深色主题的白色/青色标题对比度不足（白底白字 1:1），
-      // 按探测背景切换调色板：浅色用黑标题 + 蓝编号（◆ 标记保持品红）
-      const light = isLightBackground();
-      const titleColor = level <= 2 ? (light ? 'black' : 'white') : (light ? 'blue' : 'cyan');
-      const accentColor = light ? 'blue' : 'cyan';
-      nodes.push(
-        <Text key={`h-${i}`} bold color={titleColor}>
-          {numberedHeadings.has(i) ? <Text color={accentColor}>{numberedHeadings.get(i)}. </Text> : null}
-          <Text color={level <= 2 ? 'magenta' : accentColor}>◆ </Text>
-          {renderImportantText(text)}
-        </Text>
-      );
-      continue;
-    }
-
-    // 水平线
-    if (/^(-{3,}|\*{3,})$/.test(line.trim())) {
-      const w = process.stdout.columns || 80;
-      nodes.push(<Text key={`hr-${i}`} dimColor>{'─'.repeat(Math.min(w, 80))}</Text>);
-      continue;
-    }
-
-    // 无序列表
-    const ulMatch = line.match(/^(\s*)[-*]\s+(.+)/);
-    if (ulMatch) {
-      const taskMatch = ulMatch[2].match(/^\[( |x|X)\]\s+(.+)/);
-      if (taskMatch) {
-        const mark = taskMatch[1] === ' ' ? '☐' : '☑';
-        nodes.push(
-          <Text key={`ul-${i}`}>
-            {ulMatch[1]}• {mark} {renderInlineMd(taskMatch[2])}
-          </Text>
-        );
-      } else {
-        nodes.push(
-          <Text key={`ul-${i}`}>
-            {ulMatch[1]}• {renderInlineMd(ulMatch[2])}
-          </Text>
-        );
-      }
-      continue;
-    }
-
-    // 有序列表
-    const orderedListLine = renderOrderedListLine(line);
-    if (orderedListLine) {
-      nodes.push(<React.Fragment key={`ol-${i}`}>{orderedListLine}</React.Fragment>);
-      continue;
-    }
-
-    // 引用（连续 > 行合并）
-    const bqMatch = line.match(/^>\s?(.+)/);
-    if (bqMatch) {
-      const quoteLines = [bqMatch[1]];
-      let j = i + 1;
-      while (j < lines.length && /^>\s?/.test(lines[j])) {
-        quoteLines.push(lines[j].replace(/^>\s?/, ''));
-        j++;
-      }
-      nodes.push(
-        <Box key={`bq-${i}`} flexDirection="column">
-          {quoteLines.map((q, qi) => (
-            <Text key={qi} dimColor>│ {renderImportantText(renderInlineMdPlain(q))}</Text>
-          ))}
-        </Box>
-      );
-      i = j - 1;
-      continue;
-    }
-
-    // 普通文本行（含行内格式）：行内代码 span 跨行时合并到闭合为止
-    // （parseInline 支持跨行 span，但逐行调用永远配不成对 → 原样显示反引号）
-    let text = line;
-    while (hasUnclosedBacktick(text) && i + 1 < lines.length) {
-      text += '\n' + lines[++i];
-    }
-    nodes.push(
-      <Text key={`p-${i}`}>{renderInlineMd(text)}</Text>
-    );
-  }
-
-  // 处理未闭合的代码块
-  if (inCodeBlock) {
-    flushCodeBlock();
-  }
-
-  return nodes;
-}
-
-interface ParsedHeading {
-  level: number;
-  text: string;
-}
-
-function parseHeading(line: string): ParsedHeading | null {
-  const markdown = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
-  if (markdown) return { level: markdown[1].length, text: stripHeadingEmphasis(markdown[2]) };
-  const bold = line.match(/^\s*\*\*(.+?)\*\*\s*$/);
-  return bold ? { level: 2, text: bold[1] } : null;
-}
-
-function stripHeadingEmphasis(text: string): string {
-  const bold = text.match(/^\*\*(.+)\*\*$/);
-  return bold ? bold[1] : text;
-}
-
-/** Number only substantial sibling section groups; leave document titles and short groups alone. */
-function autoNumberSectionHeadings(lines: string[]): Map<number, number> {
-  const groups = new Map<number, Array<{ line: number; text: string }>>();
-  lines.forEach((line, index) => {
-    const heading = parseHeading(line);
-    if (!heading || heading.level === 1) return;
-    const group = groups.get(heading.level) ?? [];
-    group.push({ line: index, text: heading.text });
-    groups.set(heading.level, group);
-  });
-
-  const numbered = new Map<number, number>();
-  for (const group of groups.values()) {
-    if (group.length < 3 || group.some(({ text }) => /^\s*\d+[.)、]\s/.test(text))) continue;
-    group.forEach(({ line }, index) => numbered.set(line, index + 1));
-  }
-  return numbered;
-}
-
-/**
- * 行内 markdown 渲染（返回 React node）
- * 供完成态 MessageItem 与流式 StreamingLine 共用。
- */
-export function renderInlineMd(text: string): React.ReactNode {
-  const parts = parseInline(text);
-  if (parts.length === 1 && parts[0].type === 'text') {
-    return <Text>{renderImportantText(parts[0].text)}</Text>;
-  }
-  return (
-    <Text>
-      {parts.map((part, i) => {
-        switch (part.type) {
-          case 'text': return <Text key={i}>{renderImportantText(part.text)}</Text>;
-          case 'bold': return <Text key={i} bold>{renderImportantText(part.text)}</Text>;
-          case 'italic': return <Text key={i} italic>{renderImportantText(part.text)}</Text>;
-          case 'code': return <Text key={i} color="cyan">{part.text}</Text>;
-          case 'math': return <Text key={i} color="cyan">{part.text}</Text>;
-          case 'link': return <Text key={i} color="blue">{renderImportantText(part.text)}</Text>;
-          case 'strike': return <Text key={i} strikethrough>{renderImportantText(part.text)}</Text>;
-          case 'image': return <Text key={i} dimColor>{part.text}</Text>;
-          default: return <Text key={i}>{part.text}</Text>;
-        }
-      })}
-    </Text>
-  );
-}
-
 const IMPORTANT_KEYWORDS = /\[(?:✓|✔|x|X)\]|\[→\]|\[\s\]|☑|☐|\b[A-Z]-\d+\b|\b(?:main|master)\b|\b(?:error|failure|failed|warning|caution|success|completed|critical|important)\b|全绿|错误|失败|警告|注意|成功|完成|重要|关键|风险|必须|禁止|\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b|\b[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\b|\bHTTP\/\d(?:\.\d)?\b|\bRFC\s+\d+\b/giu;
-
-/** Render a complete checklist row with a status-specific color, including raw `[→]` rows. */
-export function renderTaskStatusLine(text: string): React.ReactNode | null {
-  const match = text.match(/^(\s*(?:[-*]\s+)?)(\[(?:→|✓|✔|x|X| )\])(\s+)(.+)$/);
-  if (!match) return null;
-  const [, prefix, marker, gap, body] = match;
-  const pending = marker === '[ ]';
-  const displayMarker = marker === '[→]' ? marker : pending ? '☐' : '☑';
-  const color = marker === '[→]' ? 'yellow' : pending ? undefined : 'green';
-  return (
-    <Text color={color} dimColor={pending}>
-      <Text bold>{prefix}{displayMarker}</Text>{gap}{renderInlineMd(body)}
-    </Text>
-  );
-}
-
-/** Render numbered list titles in cyan while keeping explanatory sentences in body color. */
-export function renderOrderedListLine(text: string): React.ReactNode | null {
-  const match = text.match(/^(\s*)(\d+)\.\s+(.+)$/);
-  if (!match) return null;
-  const [, indent, number, content] = match;
-  const title = splitOrderedListTitle(content);
-  const titleColor = title && /^\*\*.+\*\*$/.test(title[0].trim()) ? 'yellow' : 'cyan';
-  return (
-    <Text>
-      {indent}<Text color="cyan" bold>{number}.</Text>{' '}
-      {title
-        ? <><Text color={titleColor} bold>{renderInlineMd(title[0])}</Text>{renderInlineMd(title[1])}</>
-        : renderInlineMd(content)}
-    </Text>
-  );
-}
-
-function splitOrderedListTitle(content: string): [string, string] | null {
-  // A colon inside a fully emphasized list title is part of the title, not a split point.
-  if (/^\*\*.+\*\*$/.test(content.trim())) return [content, ''];
-  const colon = content.search(/[:：]/);
-  if (colon >= 3 && displayWidth(content.slice(0, colon)) <= 40) {
-    return [content.slice(0, colon + 1), content.slice(colon + 1)];
-  }
-  if (
-    displayWidth(content) <= 48
-    && !/[。！？!?；;](?:[”’"')\]]*)$/.test(content.trim())
-  ) {
-    return [content, ''];
-  }
-  return null;
-}
 
 function renderImportantText(text: string): React.ReactNode {
   const nodes: React.ReactNode[] = [];
@@ -534,11 +214,4 @@ function renderImportantText(text: string): React.ReactNode {
   }
   if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
   return nodes.length > 0 ? nodes : text;
-}
-
-/**
- * 行内 markdown 渲染（返回纯字符串，用于引用等 dim 行）
- */
-function renderInlineMdPlain(text: string): string {
-  return parseInline(text).map(t => t.text).join('');
 }

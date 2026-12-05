@@ -146,7 +146,7 @@ describe('parseConfigValue — 类型/取值校验', () => {
       ok: false,
       error: {
         code: 'invalid_allowed_value',
-        params: { key: 'routing.policy', value: 'random', allowedValues: ['cost-first', 'quality-first', 'manual'] },
+        params: { key: 'routing.policy', value: 'random', allowedValues: ['auto', 'quality-first', 'manual', 'cost-first'] },
       },
     });
   });

@@ -14,6 +14,7 @@ import { useContext } from 'react';
 import { AppContext } from '../context.js';
 import type { KeysPanelState } from '../context.js';
 import { DISCOVERED_MODEL_LIST_LIMIT } from '../providers.js';
+import { providerDef } from '../keys.js';
 import { capLine } from '../streaming.js';
 import { KEYS_UI, langOf } from '../i18n.js';
 
@@ -35,6 +36,7 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
   const maxWidth = Math.max(8, termWidth - 2);
 
   const selected = panel.providers[panel.selected];
+  const nativePreset = selected ? providerDef(selected.id)?.protocol : undefined;
 
   // 三步录入第 3 步的模型清单展示：该步骤不渲染 provider 列表，可用高度让给清单，
   // 但仍须满足「动态帧 < 终端行数」硬性规则（固定 4 行：标题/输入行/空行/页脚）。
@@ -57,11 +59,12 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
         panel.customStep !== null ? (
           <Box flexDirection="column">
             <Text>
-              {`  ${ui.customStep(panel.customStep + 1,
-                listModels.length > 0
-                  ? ui.chooseModel(listModels.length)
-                  : ui.customPrompts[panel.customStep]
-              )}`}
+              {`  ${nativePreset && selected
+                ? panel.customStep === 1
+                  ? ui.enterPrompt(selected.name)
+                  : `${selected.name} · ${ui.chooseModel(listModels.length)}`
+                : ui.customStep(panel.customStep + 1, listModels.length > 0
+                  ? ui.chooseModel(listModels.length) : ui.customPrompts[panel.customStep])}`}
             </Text>
             {visibleModels.map((m, i) => (
               <Text key={`${m}-${i}`} dimColor>{capLine(`    [${i + 1}] ${m}`, maxWidth)}</Text>
@@ -71,7 +74,7 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
             )}
             <Box>
               <Text dimColor>  {'> '}</Text>
-              <Text>{panel.inputText}</Text>
+              <Text>{panel.customStep === 1 ? '•'.repeat(panel.inputText.length) : panel.inputText}</Text>
               <Text>█</Text>
             </Box>
             <Box height={1} />

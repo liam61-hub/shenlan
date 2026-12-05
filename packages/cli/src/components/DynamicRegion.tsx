@@ -8,7 +8,7 @@
  */
 import { stripVTControlCharacters } from 'node:util';
 import { Box, Text, useAnimation } from 'ink';
-import { useContext } from 'react';
+import { useContext, useMemo } from 'react';
 import { AppContext } from '../context.js';
 import type { ToolStatus, BgTaskStatus } from '../context.js';
 import { visibleTaskItems, taskTreeRows, type TaskTreeRow } from '../task-tree.js';
@@ -21,11 +21,11 @@ import { KeysPanelView } from './KeysPanel.js';
 import { SecurityPanelView } from './SecurityPanel.js';
 import { ConfigPanelView } from './ConfigPanel.js';
 import { OnboardingPanelView } from './OnboardingPanel.js';
+import { AgentsPanel } from './AgentsPanel.js';
 import { Spinner } from './Spinner.js';
 import { capLine } from '../streaming.js';
 import { QUEUE_UI, langOf } from '../i18n.js';
-import { renderStreamingLine } from './StreamingLine.js';
-import { hasPendingParagraphGap } from '../frozen-items.js';
+import { assistantRows, TranscriptRows } from './Transcript.js';
 import {
   maxDynamicRows,
   fitDynamicBudget,
@@ -35,12 +35,14 @@ import {
   SLASH_MAX,
 } from '../dynamic-budget.js';
 
-const TAIL_PREFIX_WIDTH = 4; // 四列左缩进，与 AssistantFrame 正文起始列对齐
 const QUEUE_PREVIEW_MAX = 3;
+// Reserve room for the input while Ink is still painting the previous layout
+// during a resize. Long, open blocks follow their latest rows in this preview.
+const TRANSCRIPT_PREVIEW_MAX = 8;
 /** 计划步骤在动态区最多显示行数 */
 export const PLAN_MAX = 5;
 
-export function DynamicRegion() {
+export function DynamicRegion({ pendingInputs = [] }: { pendingInputs?: readonly string[] }) {
   const { config, state, termHeight, termWidth } = useContext(AppContext);
   // 输入框多行时预算同步收缩：总输出 = 动态区 + 输入区 + 状态行 ≤ rows-1
   const inputLines = Math.max(1, state.inputValue.split('\n').length);
@@ -53,7 +55,8 @@ export function DynamicRegion() {
 
   const runningTools = state.toolStatuses.filter(ts => ts.state === 'running' || ts.grouped);
   const runningBg = state.bgTasks;
-  const tail = state.streamingTail;
+  const preview = useMemo(() => assistantRows(state.streamingTail, termWidth, state.streamPosition),
+    [state.streamingTail, termWidth, state.streamPosition]);
   const showTools = runningTools.length > 0 || runningBg.length > 0;
   // 非 idle 的工作阶段必须始终有反馈：tail / 工具状态都不存在时用 working 兜底，
   // 覆盖流式整行刚冻结、工具刚结束而下一轮尚未开始的短暂空档。
@@ -61,10 +64,7 @@ export function DynamicRegion() {
     state.phase === 'thinking'
     || state.phase === 'streaming'
     || state.phase === 'tools'
-  ) && tail.length === 0 && !showTools;
-  // tail 一旦存在就必须可见；即使 phase 已先切回 thinking，也不能留下空白帧。
-  const showTail = tail.length > 0;
-  const paragraphGap = showTail && !!tail.trim() && hasPendingParagraphGap(state.history);
+  ) && preview.length === 0 && !showTools;
   const showConfirm = state.phase === 'confirming' && !!state.confirmPrompt;
   const errorLines = state.error ? state.error.split('\n', ERROR_MAX) : [];
   const taskItems = visibleTaskItems(state.todos, state.plan, state.taskListSource);
@@ -143,10 +143,15 @@ export function DynamicRegion() {
       </Box>
     );
   }
+  if (state.agentsPanel != null) {
+    return <AgentsPanel tasks={state.agentTasks ?? []} language={langOf(config.language)}
+      width={termWidth} rows={termHeight - 1} offset={state.agentsPanel} />;
+  }
 
   const sections: Array<{ key: string; priority: number; height: number }> = [];
-  if (state.queue.length) {
-    sections.push({ key: 'queue', priority: 4, height: Math.min(QUEUE_PREVIEW_MAX, state.queue.length) });
+  const previewCount = state.queue.length + pendingInputs.length;
+  if (previewCount) {
+    sections.push({ key: 'queue', priority: 4, height: Math.min(QUEUE_PREVIEW_MAX, previewCount) });
   }
   if (showTools) {
     // 工具与后台任务合计 ≤ TOOL_STATUS_MAX 行（§26.5），溢出折叠行计入预算
@@ -159,7 +164,7 @@ export function DynamicRegion() {
     });
   }
   if (showThinking) sections.push({ key: 'thinking', priority: 5, height: 1 });
-  if (showTail) sections.push({ key: 'tail', priority: 3, height: paragraphGap ? 2 : 1 });
+  if (preview.length) sections.push({ key: 'tail', priority: 3, height: Math.min(TRANSCRIPT_PREVIEW_MAX, preview.length) });
   if (errorLines.length) sections.push({ key: 'error', priority: 2, height: errorLines.length });
   // One bounded task tree replaces the independent plan and todo lists.
   if (taskRows.length) sections.push({ key: 'tasks', priority: 5, height: taskRows.length });
@@ -173,6 +178,15 @@ export function DynamicRegion() {
   const errorRows = allocated.get('error') ?? 0;
   const tasksRows = allocated.get('tasks') ?? 0;
   const queueRows = allocated.get('queue') ?? 0;
+  // Keep the latest live follow-up visible alongside the ordinary queue.
+  const reservedPendingRows = queueRows > 0 && pendingInputs.length > 0 ? 1 : 0;
+  const queuedRows = Math.min(state.queue.length, queueRows - reservedPendingRows);
+  const pendingRows = queueRows - queuedRows;
+  const queueUi = QUEUE_UI[langOf(config.language)];
+  const previews = [
+    ...state.queue.slice(state.queue.length - queuedRows).map(input => ({ input, label: queueUi.preview })),
+    ...pendingInputs.slice(pendingInputs.length - pendingRows).map(input => ({ input, label: queueUi.pendingPreview })),
+  ];
 
   return (
     <Box flexDirection="column">
@@ -182,27 +196,25 @@ export function DynamicRegion() {
           <WorkingIndicator />
         </Box>
       )}
-      {paragraphGap && tailRows > 1 && <Box height={1} />}
-      {showTail && tailRows > 0 && renderTail(tail, termWidth, state.streamFenceOpen)}
+      {tailRows > 0 && <TranscriptRows rows={preview.slice(-tailRows)} />}
       {tasksRows > 0 && renderTaskTree(taskTreeRows(taskItems, tasksRows), termWidth)}
-      {queueRows > 0 && renderQueue(state.queue, queueRows, termWidth, QUEUE_UI[langOf(config.language)].preview)}
+      {queueRows > 0 && renderQueue(previews, termWidth)}
       {errorRows > 0 && renderError(errorLines, errorRows, termWidth)}
     </Box>
   );
 }
 
-function renderQueue(queue: string[], rows: number, termWidth: number, label: string) {
-  const start = queue.length - rows;
+function renderQueue(previews: Array<{ input: string; label: string }>, termWidth: number) {
   const width = Math.max(1, termWidth - 1);
   return (
-    <Box flexDirection="column" height={rows} overflow="hidden" flexShrink={0}>
-      {queue.slice(start).map((input, index) => {
+    <Box flexDirection="column" height={previews.length} overflow="hidden" flexShrink={0}>
+      {previews.map(({ input, label }, index) => {
         const lineEnd = input.search(/[\r\n\u2028\u2029]/u);
         const firstLine = lineEnd === -1 ? input : input.slice(0, lineEnd);
         const preview = stripVTControlCharacters(firstLine).replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ');
         const suffix = lineEnd === -1 ? '' : '…';
         return (
-          <Text key={start + index} dimColor wrap="truncate-end">
+          <Text key={index} dimColor wrap="truncate-end">
             {capLine(`  ${label} · ${preview}${suffix}`, width)}
           </Text>
         );
@@ -256,19 +268,6 @@ function BgTaskRow({ task }: { task: BgTaskStatus }) {
     <Box key={task.id} flexDirection="row">
       <Text color="cyan">  ⏳ bg: {capLine(task.goal, 60)}</Text>
       <Text dimColor> ({elapsed}s)</Text>
-    </Box>
-  );
-}
-
-/** 流式未完成 tail：单行，按终端宽度截断；与冻结行同款 markdown 渲染（代码块内原样 dim） */
-function renderTail(tail: string, termWidth: number, inCode: boolean) {
-  const maxWidth = Math.max(8, termWidth - TAIL_PREFIX_WIDTH - 1);
-  return (
-    <Box key="tail" flexDirection="row" height={1} flexShrink={0}>
-      <Text>{'    '}</Text>
-      {inCode
-        ? <Text dimColor>{capLine(tail, maxWidth)}</Text>
-        : renderStreamingLine(capLine(tail, maxWidth))}
     </Box>
   );
 }

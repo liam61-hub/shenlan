@@ -10,6 +10,7 @@ import type { Lang, ShenlanConfig } from '@shenlan/core';
 import { updateConfig, readRawConfig, writeConfigFile, globalConfigPath, projectConfigPath, detectProvider, normalizeBaseUrl, envVarForProvider, providerEnvVars, type ConfigScope } from '@shenlan/core';
 import { PROVIDERS, providerById, DISCOVERED_MODEL_LIST_LIMIT, type ProviderDef } from './providers.js';
 import { KEYS_UI, langOf } from './i18n.js';
+import { verifyModelTools } from './connections.js';
 
 export interface KeyProviderEntry {
   id: string;
@@ -46,7 +47,7 @@ function envKeyFor(id: string): string {
 /** 构建 /keys 面板条目：内置 provider 行 + 配置派生的自定义行 + custom 入口行 */
 export function buildKeyProviders(config: ShenlanConfig): KeyProviderEntry[] {
   const entries: KeyProviderEntry[] = [];
-  // 1. 内置 provider（deepseek/qwen/openai）行
+  // 1. Built-in providers.
   for (const p of PROVIDERS) {
     if (p.custom) continue;
     const configured = Boolean(config.providerKeys?.[p.id]);
@@ -109,6 +110,35 @@ export function saveProviderKey(
   };
   const r = updateConfig(patch as unknown as Partial<ShenlanConfig>, { scope, cwd });
   return { file: r.file };
+}
+
+/** Verify using the same official endpoint and protocol that will serve agent requests. */
+export async function verifyPresetModel(provider: ProviderDef, credential: string, model: string): Promise<boolean> {
+  if (!provider.protocol || !provider.baseUrl || !/^[\w.-]{1,200}$/.test(model)) return false;
+  return verifyModelTools({
+    protocol: provider.protocol,
+    baseUrl: provider.baseUrl,
+    apiKey: credential,
+    model,
+    maxTokens: 8192,
+  });
+}
+
+export function savePresetModel(
+  provider: ProviderDef,
+  credential: string,
+  model: string,
+  models: string[],
+  scope: ConfigScope,
+): void {
+  if (!provider.baseUrl || !provider.protocol) throw new Error('Native provider preset is required');
+  updateConfig({
+    providerKeys: { [provider.id]: credential },
+    providerBaseUrls: { [provider.id]: provider.baseUrl },
+    providerModels: { [provider.id]: [...new Set([model, ...models])] },
+    model: { model } as ShenlanConfig['model'],
+    routing: { policy: 'manual', lockedModel: model },
+  }, { scope });
 }
 
 /**
@@ -182,7 +212,7 @@ export interface ConnectivityResult {
   ok: boolean;
   status?: number;
   error?: string;
-  /** 成功且响应为 OpenAI 兼容 data[].id 时的模型清单 */
+  /** Models available through the provider's discovery endpoint. */
   models?: string[];
 }
 
@@ -192,23 +222,33 @@ export async function testConnectivity(
   apiKey: string,
   baseUrl?: string,
 ): Promise<ConnectivityResult> {
-  const target = baseUrl ? `${normalizeBaseUrl(baseUrl)}/v1/models` : provider.testUrl;
+  const target = baseUrl && !provider.protocol ? `${normalizeBaseUrl(baseUrl)}/v1/models` : provider.testUrl;
   if (!target) return { ok: false, error: 'no endpoint to verify (base URL required for unknown models)' };
+  const headers: Record<string, string> = provider.protocol === 'anthropic'
+    ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+    : provider.protocol === 'gemini'
+      ? { 'x-goog-api-key': apiKey }
+      : { Authorization: `Bearer ${apiKey}` };
   try {
     const resp = await fetch(target, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers,
+      ...(provider.protocol ? { redirect: 'error' } : {}),
       signal: AbortSignal.timeout(10_000),
     });
     if (resp.ok) {
       let models: string[] | undefined;
       try {
-        const body = await resp.json() as { data?: Array<{ id?: unknown }> };
-        if (Array.isArray(body.data)) {
-          models = [...new Set(body.data
-            .map((item) => typeof item?.id === 'string' ? item.id.trim() : '')
-            .filter((id) => id.length > 0 && id.length <= 200))]
-            .slice(0, 1000);
-        }
+        const body = await resp.json() as {
+          data?: Array<{ id?: unknown }>;
+          models?: Array<{ name?: unknown; supportedGenerationMethods?: unknown }>;
+        };
+        const ids = provider.protocol === 'gemini'
+          ? (Array.isArray(body.models) ? body.models : [])
+            .filter(item => Array.isArray(item?.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent'))
+            .map(item => typeof item.name === 'string' && item.name.startsWith('models/') ? item.name.slice(7) : '')
+          : (Array.isArray(body.data) ? body.data : []).map(item => item?.id);
+        models = [...new Set(ids.filter((id): id is string => typeof id === 'string').map(id => id.trim())
+          .filter(id => id.length > 0 && id.length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(id)))].slice(0, 1000);
       } catch { /* 部分兼容端点成功但不返回 JSON：仅视为连通，不阻塞 */ }
       return { ok: true, status: resp.status, models };
     }

@@ -4,7 +4,7 @@
  * 厂商与默认端点由 core 的 PROVIDER_PRESETS 单一事实源派生；
  * 模型目录只为旧配置/默认选择提供增强，不再决定厂商是否可配置。
  */
-import { PROVIDER_PRESETS, catalogModelsByProvider, envVarForProvider } from '@shenlan/core';
+import { PROVIDER_PRESETS, catalogModelsByProvider, envVarForProvider, type ModelProtocol } from '@shenlan/core';
 
 export interface ProviderDef {
   id: string;
@@ -12,6 +12,8 @@ export interface ProviderDef {
   models: Array<{ id: string; label: string }>;
   testUrl: string;
   envVar: string;
+  baseUrl?: string;
+  protocol?: ModelProtocol;
   /** 自定义 OpenAI 兼容网关入口：向导走 baseUrl → key → 模型名三步，面板走三步录入 */
   custom?: boolean;
 }
@@ -25,6 +27,8 @@ const providerDefFromPreset = (preset: (typeof PROVIDER_PRESETS)[number]): Provi
     name: preset.name,
     models: modelsFor(preset.id),
     testUrl: preset.modelsUrl,
+    baseUrl: preset.baseUrl,
+    protocol: preset.protocol,
     envVar: envVarForProvider(preset.id),
 });
 

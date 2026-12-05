@@ -12,7 +12,9 @@ export function langOf(language: unknown): Lang {
 export const QUEUE_UI = {
   en: {
     preview: 'Queued',
+    pendingPreview: 'Pending',
     status: (count: number, paused: boolean) => `${count} queued${paused ? ' (paused)' : ''}`,
+    compactStatus: (count: number, paused: boolean) => `${count}q${paused ? ' paused' : ''}`,
     empty: 'Queue is empty.',
     wait: 'Wait until the current task or panel closes before resuming the queue.',
     cleared: 'Queued messages cleared.',
@@ -20,12 +22,28 @@ export const QUEUE_UI = {
   },
   'zh-CN': {
     preview: '待发送',
+    pendingPreview: '待处理',
     status: (count: number, paused: boolean) => `待发送 ${count} 条${paused ? '（已暂停）' : ''}`,
+    compactStatus: (count: number, paused: boolean) => `待发${count}${paused ? '暂停' : ''}`,
     empty: '队列为空。',
     wait: '请等当前任务结束或关闭面板后再恢复队列。',
     cleared: '已清除待发消息。',
     unsent: (count: number) => `有 ${count} 条消息未发送。`,
   },
+};
+
+export interface StatusLinePhrase {
+  full: string;
+  compact: string;
+}
+
+export interface StatusLineUiStrings {
+  agentsShortcut: StatusLinePhrase;
+}
+
+export const STATUS_LINE_UI: Record<Lang, StatusLineUiStrings> = {
+  en: { agentsShortcut: { full: '← for agents', compact: '← Agents' } },
+  'zh-CN': { agentsShortcut: { full: '← 查看 Agents', compact: '← Agents' } },
 };
 
 export interface ReportUiStrings {
@@ -67,6 +85,7 @@ export interface ReportUiStrings {
     offPeak: string;
     cache: (price: number) => string;
     context: (tokens: number) => string;
+    longContext: (threshold: number, inputMultiplier: number, outputMultiplier: number, cacheReadMultiplier: number) => string;
     unpricedWarning: string;
     estimated: (model: string, input: number, output: number, models: string[]) => string;
     cannotEstimate: (model: string) => string;
@@ -116,6 +135,8 @@ export const REPORT_UI: Record<Lang, ReportUiStrings> = {
       sourceBuiltin: 'built-in', sourceManual: 'manual', sourceAuto: 'automatic',
       peak: 'peak', offPeak: 'off-peak', cache: (price) => `cache ${price}`,
       context: (tokens) => `context ${tokens}`,
+      longContext: (threshold, inputMultiplier, outputMultiplier, cacheReadMultiplier) =>
+        `  OpenAI short-context base rates; more than ${Math.round(threshold / 1000)}K input tokens (cached included): multipliers apply to the whole request (input ×${inputMultiplier}, output ×${outputMultiplier}, cache ×${cacheReadMultiplier})`,
       unpricedWarning: '  ⚠ No built-in price (conservatively estimated at the highest price in the same tier; run /prices check to sync official prices):',
       estimated: (model, input, output, models) => `    ${model} ~${input}/${output} estimate (based on ${models.join(', ')})`,
       cannotEstimate: (model) => `    ${model} cannot be estimated (/cost will omit the amount)`,
@@ -162,6 +183,8 @@ export const REPORT_UI: Record<Lang, ReportUiStrings> = {
       sourceBuiltin: '内置', sourceManual: '手动', sourceAuto: '自动',
       peak: '高峰', offPeak: '空闲', cache: (price) => `缓存 ${price}`,
       context: (tokens) => `上下文 ${tokens}`,
+      longContext: (threshold, inputMultiplier, outputMultiplier, cacheReadMultiplier) =>
+        `  OpenAI 短上下文基础价；超过 ${Math.round(threshold / 1000)}K input tokens（含缓存读取）时，倍数应用于整次请求（输入 ×${inputMultiplier}、输出 ×${outputMultiplier}、缓存 ×${cacheReadMultiplier}）`,
       unpricedWarning: '  ⚠ 无内置价（按同档最高价保守估算计费，可运行 /prices check 同步官方价）：',
       estimated: (model, input, output, models) => `    ${model} ~估 ${input}/${output}（依据 ${models.join('、')}）`,
       cannotEstimate: (model) => `    ${model} 无法估算（/cost 不显示金额）`,
@@ -442,6 +465,8 @@ export interface ModelUiStrings {
   openaiOfficial: string;
   other: string;
   context: (value: string) => string;
+  effortControl: (value: string) => string;
+  effortDefault: string;
   noKey: string;
   noAvailable: string;
   footer: string;
@@ -462,8 +487,7 @@ export interface ModelUiStrings {
     automatic: (routing: string) => string;
     routing: string;
     policy: string;
-    autoCostFirst: string;
-    costFirst: string;
+    auto: string;
     qualityFirst: string;
     switched: string;
     sessionOnly: string;
@@ -473,7 +497,7 @@ export interface ModelUiStrings {
 export const MODEL_UI: Record<Lang, ModelUiStrings> = {
   en: {
     title: 'Select model',
-    subtitle: 'Choose a default model (saved globally); use /model <name> to select another model.',
+    subtitle: '↑/↓ select a model · Default omits the effort parameter',
     defaultModel: 'Default (automatic routing)',
     automaticRouting: 'Automatic routing',
     deepseekOfficial: 'DeepSeek (official API)',
@@ -481,9 +505,11 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     openaiOfficial: 'OpenAI (official API)',
     other: 'Other',
     context: (value) => `${value} context`,
+    effortControl: (value) => `Effort: ${value} · ←/→ to adjust`,
+    effortDefault: 'Default',
     noKey: 'no key',
     noAvailable: 'No model keys are available. Configure providerKeys or an environment variable.',
-    footer: 'Enter set as default · s use for this session · Esc cancel',
+    footer: 'Enter save · s use for this session · Esc cancel',
     hidden: (count) => `… ${count} not shown`,
     tags: {
       auto: (policy, model) => `automatic · ${policy} · baseline ${model}`,
@@ -492,13 +518,13 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     },
     command: {
       model: 'model: ', locked: 'locked', automatic: (routing) => ` (auto · ${routing})`,
-      routing: 'Routing: ', policy: 'Policy: ', autoCostFirst: 'automatic (cost-first)',
-      costFirst: 'cost-first', qualityFirst: 'quality-first', switched: 'switched to: ', sessionOnly: 'this session only',
+      routing: 'Routing: ', policy: 'Policy: ', auto: 'automatic',
+      qualityFirst: 'quality-first', switched: 'switched to: ', sessionOnly: 'this session only',
     },
   },
   'zh-CN': {
     title: '选择模型',
-    subtitle: '选择后成为默认模型（写入全局配置）；其他模型名可用 /model <名称> 指定。',
+    subtitle: '↑/↓ 选择模型 · Default 不发送 effort 参数',
     defaultModel: '默认（自动路由）',
     automaticRouting: '自动路由',
     deepseekOfficial: 'DeepSeek（官方 API）',
@@ -506,9 +532,11 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     openaiOfficial: 'OpenAI（官方 API）',
     other: '其他',
     context: (value) => `${value} 上下文`,
+    effortControl: (value) => `Effort：${value} · ←/→ 调节`,
+    effortDefault: 'Default',
     noKey: '无 key',
     noAvailable: '当前没有可用的模型 key：配置 providerKeys 或环境变量后可用',
-    footer: 'Enter 设为默认 · s 仅本次会话 · Esc 取消',
+    footer: 'Enter 保存 · s 仅本次会话 · Esc 取消',
     hidden: (count) => `… ${count} 个未显示`,
     tags: {
       auto: (policy, model) => `自动路由 · ${policy} · 基线 ${model}`,
@@ -517,8 +545,8 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     },
     command: {
       model: '模型：', locked: '已锁定', automatic: (routing) => `（自动 · ${routing}）`,
-      routing: '路由：', policy: '策略：', autoCostFirst: '自动（cost-first）',
-      costFirst: 'cost-first', qualityFirst: 'quality-first', switched: '已切换到：', sessionOnly: '仅本次会话',
+      routing: '路由：', policy: '策略：', auto: '自动',
+      qualityFirst: 'quality-first', switched: '已切换到：', sessionOnly: '仅本次会话',
     },
   },
 };
@@ -546,6 +574,7 @@ export interface KeysUiStrings {
   deleteFailed: (reason: string) => string;
   connectionOk: string;
   connectionFailed: (reason: string) => string;
+  toolVerificationFailed: string;
   modelNameEmpty: string;
   modelChoiceOutOfRange: (count: number) => string;
 }
@@ -564,7 +593,7 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
       'API Key (empty = cancel)',
       'Model name (for example: gpt-5.4 / llama-3.1-70b)',
     ],
-    chooseModel: (count) => `Choose a model (1-${count}), or enter a model name`,
+    chooseModel: (count) => count ? `Choose a model (1-${count}), or enter a model name` : 'Enter a model name',
     hiddenModels: (count) => `… ${count} more hidden; enter a model name directly`,
     enterPrompt: (provider) => `Enter ${provider} API Key (paste supported)`,
     enterGenericPrompt: 'Enter API Key (paste supported)',
@@ -578,6 +607,7 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     deleteFailed: (reason) => `Delete failed: ${reason}`,
     connectionOk: 'connection ✓',
     connectionFailed: (reason) => `connection ⚠ ${reason}`,
+    toolVerificationFailed: 'Tool calling verification failed. Check the key or choose another model.',
     modelNameEmpty: 'Model name cannot be empty',
     modelChoiceOutOfRange: (count) => `Number out of range (1-${count}); or enter a model name`,
   },
@@ -594,7 +624,7 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
       'API Key（留空 = 取消）',
       '模型名（如 gpt-5.4 / llama-3.1-70b）',
     ],
-    chooseModel: (count) => `选择模型（序号 1-${count}，或直接输入模型名）`,
+    chooseModel: (count) => count ? `选择模型（序号 1-${count}，或直接输入模型名）` : '请输入模型名',
     hiddenModels: (count) => `… 其余 ${count} 个未显示，可直接输入模型名`,
     enterPrompt: (provider) => `输入 ${provider} API Key（支持粘贴）`,
     enterGenericPrompt: '输入 API Key（支持粘贴）',
@@ -608,6 +638,7 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     deleteFailed: (reason) => `删除失败：${reason}`,
     connectionOk: '连通性 ✓',
     connectionFailed: (reason) => `连通性 ⚠ ${reason}`,
+    toolVerificationFailed: '工具调用验证失败。请检查密钥，或更换模型。',
     modelNameEmpty: '模型名不能为空',
     modelChoiceOutOfRange: (count) => `序号超出范围（1-${count}），或直接输入模型名`,
   },
@@ -839,6 +870,7 @@ export interface HelpUiStrings {
   skillInstall: string;
   security: string;
   audit: string;
+  connections: string;
   config: string;
 }
 
@@ -849,7 +881,7 @@ export const HELP_UI: Record<Lang, HelpUiStrings> = {
     resume: 'resume specific session', run: 'single task (headless)', readonly: 'read-only single task',
     mcp: 'manage MCP servers', skills: 'list installed skills',
     skillInstall: 'install a Skill from a GitHub repository', security: 'pre-commit secret scan',
-    audit: 'action audit events (recent 20)', config: 'view/change config (same as /config)',
+    audit: 'action audit events (recent 20)', connections: 'configure API model connections', config: 'view/change config (same as /config)',
   },
   'zh-CN': {
     title: (version) => `深蓝 shenlan v${version}`,
@@ -857,7 +889,7 @@ export const HELP_UI: Record<Lang, HelpUiStrings> = {
     resume: '继续指定会话', run: '单次无界面任务', readonly: '单次只读任务',
     mcp: '管理 MCP servers', skills: '列出已安装 skills',
     skillInstall: '从 GitHub 仓库安装 Skill', security: 'pre-commit 疑似密钥扫描',
-    audit: '查看最近 20 条操作审计', config: '查看或修改配置（同 /config）',
+    audit: '查看最近 20 条操作审计', connections: '配置模型 API 连接', config: '查看或修改配置（同 /config）',
   },
 };
 
@@ -872,13 +904,13 @@ export const SLASH_UI: Record<Lang, SlashUiStrings> = {
       '/help': 'Show command help', '/h': 'Show command help', '/model': 'Switch model',
       '/keys': 'Manage API keys (masked; global/project)', '/security': 'Pre-commit security checks',
       '/goal': 'Long-running task goal (/goal <goal>, pause|resume|clear)', '/mcp': 'Manage MCP servers',
-      '/a': 'Break work into sub-agent tasks',
+      '/a': 'View agents or run subtasks in parallel',
       '/skills': 'List installed skills', '/memory': 'Browse local memory (edit, delete, or open)',
       '/config': 'View or change settings (get|set|unset; Tab completes keys)',
       '/permissions': 'View permissions and project grants; revoke <id>', '/sessions': 'List sessions',
       '/status': 'Show current session status', '/plan': 'Plan mode and save plans',
-      '/agents': 'Break work into sub-agent tasks', '/cost': 'Show this session cost',
-      '/prices': 'Show prices (/prices check syncs official prices)', '/update': 'Check for a Shenlan CLI update',
+      '/agents': 'View agents or run subtasks in parallel', '/cost': 'Show this session token usage and API calls',
+      '/update': 'Check for a Shenlan CLI update',
       '/context': 'Context breakdown and compaction threshold', '/compact': 'Compact context manually',
       '/undo': 'Restore the previous snapshot', '/pitfall': 'View, add, or import pitfalls',
       '/trash': 'Manage the snapshot trash', '/temp': 'Show snapshot count', '/audit': 'Session and model audit',
@@ -896,8 +928,8 @@ export const SLASH_UI: Record<Lang, SlashUiStrings> = {
       '/config': '查看或修改配置（get|set|unset，Tab 补全键路径）',
       '/permissions': '查看权限模式和项目授权，revoke <id> 可撤销', '/sessions': '列出会话',
       '/status': '查看当前会话状态', '/plan': '计划模式与计划落盘',
-      '/agents': '子代理分解执行任务', '/a': '子代理分解执行任务', '/cost': '查看本会话成本',
-      '/prices': '查看价格表（/prices check 手动同步）', '/update': '立即检查 shenlan CLI 新版本',
+      '/agents': '查看 Agents 面板或并行运行子任务', '/a': '查看 Agents 面板或并行运行子任务', '/cost': '查看本会话 Token 用量和 API 调用数',
+      '/update': '立即检查 shenlan CLI 新版本',
       '/context': '上下文构成与压缩阈值', '/compact': '手动压缩上下文',
       '/undo': '撤销快照恢复', '/pitfall': '查看、添加或导入坑记录',
       '/trash': '回收站管理', '/temp': '查看快照数量', '/audit': '会话与模型审计',
@@ -995,11 +1027,7 @@ export interface ReplUiStrings {
   sessionsNone: string;
   cost: {
     session: (input: string, output: string, total: string, calls: number) => string;
-    model: (model: string, input: string, output: string, calls: number, amount: string) => string;
-    unknown: string;
-    estimate: string;
-    estimateFallback: string;
-    disclaimer: string;
+    model: (model: string, input: string, output: string, calls: number) => string;
     noUsage: string;
   };
   undo: { none: string; restored: (file: string) => string; failed: string };
@@ -1011,7 +1039,7 @@ export interface ReplUiStrings {
   };
   trash: { emptied: (count: number) => string; items: (count: number) => string; empty: string };
   cleanup: (count: number) => string;
-  agents: { usage: string; starting: string; error: (reason: string) => string };
+  agents: { starting: string; error: (reason: string) => string };
   stopped: string;
   checkingPrices: string;
   priceSyncFailed: (reason: string) => string;
@@ -1024,7 +1052,7 @@ export interface ReplUiStrings {
 
 export const REPL_UI: Record<Lang, ReplUiStrings> = {
   en: {
-    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
     queueUsage: '  Usage: /queue [resume|clear]',
     checkingUpdates: '  Checking for updates...',
     updateFailed: (reason) => `  Update check failed: ${reason}`,
@@ -1095,9 +1123,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     sessionsNone: '  None',
     cost: {
       session: (input, output, total, calls) => `  Session: ${input} input + ${output} output = ${total} tokens · ${calls} calls`,
-      model: (model, input, output, calls, amount) => `  ${model}: ${input} input + ${output} output · ${calls} calls · ${amount}`,
-      unknown: 'amount unavailable', estimate: 'local estimate', estimateFallback: 'local estimate (fallback price)',
-      disclaimer: '  Amounts are local price estimates and may differ from the provider bill.',
+      model: (model, input, output, calls) => `  ${model}: ${input} input + ${output} output · ${calls} calls`,
       noUsage: '  No token usage has been reported by an API in this session.',
     },
     undo: { none: '  None', restored: (file) => `  Restored: ${file}`, failed: '  Failed' },
@@ -1107,7 +1133,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     },
     trash: { emptied: (count) => `  Emptied ${count} files`, items: (count) => `  ${count} items`, empty: '  Empty' },
     cleanup: (count) => `  Cleaned ${count}`,
-    agents: { usage: '  Usage: /agents <task with numbered sub-tasks>', starting: '  ⬡ Decomposing and running sub-agents...', error: (reason) => `  Agent error: ${reason}` },
+    agents: { starting: '  ⬡ Decomposing and running sub-agents...', error: (reason) => `  Agent error: ${reason}` },
     stopped: '  Stopped', checkingPrices: '  ⬡ Checking official prices...',
     priceSyncFailed: (reason) => `  Price sync failed: ${reason}`,
     audit: (sessions, model) => `  Sessions: ${sessions}  Model: ${model}`,
@@ -1117,7 +1143,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     config: { mcpError: (reason) => `  MCP error: ${reason}` },
   },
   'zh-CN': {
-    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /prices  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
     queueUsage: '  用法：/queue [resume|clear]',
     checkingUpdates: '  正在检查更新...',
     updateFailed: (reason) => `  更新检查失败：${reason}`,
@@ -1187,9 +1213,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     sessionsNone: '  暂无会话',
     cost: {
       session: (input, output, total, calls) => `  本会话：${input} 输入 + ${output} 输出 = ${total} tokens · ${calls} 次调用`,
-      model: (model, input, output, calls, amount) => `  ${model}：${input} 输入 + ${output} 输出 · ${calls} 次 · ${amount}`,
-      unknown: '费用未知', estimate: '本地估算', estimateFallback: '本地估算（回退价）',
-      disclaimer: '  金额为本地价格估算，不代表供应商实际账单。',
+      model: (model, input, output, calls) => `  ${model}：${input} 输入 + ${output} 输出 · ${calls} 次调用`,
       noUsage: '  本会话尚无 API 返回的 token usage。',
     },
     undo: { none: '  无', restored: (file) => `  已恢复：${file}`, failed: '  失败' },
@@ -1199,7 +1223,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     },
     trash: { emptied: (count) => `  已清空 ${count} 个文件`, items: (count) => `  ${count} 项`, empty: '  回收站为空' },
     cleanup: (count) => `  已清理 ${count} 个快照`,
-    agents: { usage: '  用法：/agents <带编号子任务的任务>', starting: '  ⬡ 正在拆解并运行子代理...', error: (reason) => `  子代理错误：${reason}` },
+    agents: { starting: '  ⬡ 正在拆解并运行子代理...', error: (reason) => `  子代理错误：${reason}` },
     stopped: '  已停止', checkingPrices: '  ⬡ 正在检查官方价格...',
     priceSyncFailed: (reason) => `  价格同步失败：${reason}`,
     audit: (sessions, model) => `  会话：${sessions}  模型：${model}`,
@@ -1379,7 +1403,7 @@ export const WIZARD_UI: Record<Lang, WizardUiStrings> = {
 
 /** All locale maps are enumerated for the catalog-shape regression check. */
 export const LANGUAGE_CATALOGS: readonly Record<Lang, unknown>[] = [
-  QUEUE_UI, REPORT_UI, UI, SKILLS_UI, MCP_UI, MODEL_UI, KEYS_UI,
+  QUEUE_UI, STATUS_LINE_UI, REPORT_UI, UI, SKILLS_UI, MCP_UI, MODEL_UI, KEYS_UI,
   SECURITY_UI, SECURITY_COMMAND_UI, ONBOARDING_UI, HELP_UI, SLASH_UI,
   REPL_UI, CLI_UI, WIZARD_UI,
 ];

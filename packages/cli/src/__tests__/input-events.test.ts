@@ -298,14 +298,18 @@ describe('displayCol（码元列 → 显示列）', () => {
     expect(displayCol('a😀b', 2)).toBe(1); // 落对中间 → 收敛
   });
 
-  it('ZWJ 表情序列与组合字符不占列', () => {
-    // 👨(2)+ZWJ(0)+👩(2)+ZWJ(0)+👧(2) = 6
-    expect(displayCol('👨‍👩‍👧x', 8)).toBe(6);
+  it('counts a whole emoji cluster and snaps an internal cursor to its start', () => {
+    expect(displayCol('👨‍👩‍👧x', 8)).toBe(2);
+    expect(displayCol('👨‍👩‍👧x', 6)).toBe(0);
     expect(displayCol('éa', 2)).toBe(1); // e+组合符 = 1 列
   });
 });
 
 describe('sliceToDisplayWidth（按显示列切子串）', () => {
+  it('keeps a joined emoji whole at the window edge', () => {
+    expect(sliceToDisplayWidth('a👩🏽‍💻z', 1, 2).text).toBe('👩🏽‍💻');
+    expect(sliceToDisplayWidth('a👩🏽‍💻z', 2, 2).text).toBe('z');
+  });
   it('ASCII 区间切片返回子串与码元区间', () => {
     expect(sliceToDisplayWidth('abcdef', 1, 3)).toEqual({ text: 'bcd', start: 1, end: 4 });
   });

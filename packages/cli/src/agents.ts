@@ -4,7 +4,7 @@
  * 拆解任务 → 并发执行子任务 → 合并结果
  */
 import type { ShenlanConfig } from '@shenlan/core';
-import { runSubTask } from '@shenlan/core';
+import { runSubTask, trackAgentTask } from '@shenlan/core';
 import type { SubTaskProgress } from '@shenlan/core';
 import { getEffectiveModel } from './router.js';
 
@@ -12,14 +12,6 @@ interface SubTask {
   id: number;
   goal: string;
   input: string;
-}
-
-interface SubTaskResult {
-  id: number;
-  goal: string;
-  summary: string;
-  success: boolean;
-  cost: { promptTokens: number; completionTokens: number };
 }
 
 /** 确定性拆解器：按段落或编号拆分子任务 */
@@ -65,17 +57,17 @@ export async function runAgents(
 
   // 并发执行
   onProgress?.(`Split into ${subtasks.length} sub-tasks; starting them in parallel.`);
-  const results = await Promise.all(subtasks.map((s) => runSubTask(
+  const results = await Promise.all(subtasks.map((s) => trackAgentTask(s.goal, s.input, signal => runSubTask(
     s.input,
     s.goal,
     config,
     model,
     20,
-    undefined,
+    signal,
     (progress: SubTaskProgress) => {
-      onProgress?.(`Task ${s.id}/${subtasks.length} · ${s.goal}: ${progressText(progress)}`);
+      if (!signal.aborted) onProgress?.(`Task ${s.id}/${subtasks.length} · ${s.goal}: ${progressText(progress)}`);
     },
-  )));
+  ))));
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
   const successCount = results.filter(r => r.success).length;

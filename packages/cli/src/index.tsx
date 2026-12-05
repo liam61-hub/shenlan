@@ -3,9 +3,8 @@
  * shenlan CLI — Ink-based full-screen TUI
  */
 import { render } from 'ink';
-import { loadConfig, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, isPriceTableExpired, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, loadUserPrices, syncPrices, resolveApiKey, resolveModelProvider } from '@shenlan/core';
+import { loadConfig, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
-import { formatSyncResult } from './commands/prices.js';
 import { runWizard } from './wizard.js';
 import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
 import { App } from './app.js';
@@ -167,14 +166,6 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   // 首次引导判定：无任何 provider key 且引导未完成（fresh user）
   const firstRun = !hasAnyProviderKey(config) && !config.onboarding?.done;
 
-  // 加载本地价格表：无效条目/解析失败在启动时打印警告（不阻塞）。
-  // 首次引导时抑制这些噪音输出，让欢迎页保持干净（对齐 Codex 首次运行）。
-  const loadedPrices = loadUserPrices();
-  if (!firstRun) {
-    for (const w of loadedPrices.warnings) console.log(`  ⚠ ${w}`);
-    if (loadedPrices.parseError) console.log(`  ⚠ ${loadedPrices.parseError}`);
-  }
-
   // Connect MCP servers
   if (config.mcpServers?.length) {
     try { await connectMcpServers(config.mcpServers); } catch { /* MCP failure non-blocking */ }
@@ -214,6 +205,13 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
     }
   }
 
+  const systemIndex = messages.findIndex((message) => message.role === 'system');
+  const restoredSystem = messages[systemIndex];
+  if (typeof restoredSystem?.content === 'string') {
+    const content = upgradeLegacySystemPrompt(restoredSystem.content);
+    if (content !== restoredSystem.content) messages[systemIndex] = { ...restoredSystem, content };
+  }
+
   const session = createSession(undefined, projectPath);
   writeSessionMeta(session);
   (globalThis as any).__shenlanSession = session;
@@ -225,10 +223,6 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   // 引导已完成但无 key：给一行轻提示（/keys 随时可配），不打断使用
   if (!onboarding && !hasAnyProviderKey(config)) {
     console.log(CLI_UI[language].noApiKey);
-  }
-
-  if (!firstRun && isPriceTableExpired()) {
-    console.log(CLI_UI[language].outdatedPrices);
   }
 
   // Save terminal dimensions before Ink patches stdout
@@ -288,7 +282,7 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
       session={session}
       onboarding={onboarding}
     />,
-    // 主屏渲染：历史/流式整行经 <Static> 写入终端原生回滚区，
+    // 主屏渲染：历史和已经确定的 Markdown 块经 <Static> 写入终端原生回滚区，
     // 动态帧有界（见 dynamic-budget.ts）避免 Ink 整屏清空模式
     { patchConsole: true, exitOnCtrlC: false },
   );
@@ -310,16 +304,6 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
       dispatch({ type: 'ADD_SYSTEM_MSG', content });
     }).catch(() => { /* 更新检查失败不影响启动 */ });
   }
-
-  // 启动异步联网核对一次官方价格（3-8 秒超时、不阻塞输入、失败不打扰）：
-  // 发现差异全自动写入 ~/.shenlan/prices.json（manual 条目跳过），完成后经
-  // __shenlanDispatch 发系统消息提示；App 已挂载，dispatch 可用。
-  syncPrices(['qwen', 'deepseek'], { config }).then((result) => {
-    const dispatch = (globalThis as any).__shenlanDispatch;
-    if (dispatch && result.updated.length > 0) {
-      dispatch({ type: 'ADD_SYSTEM_MSG', content: formatSyncResult(result, language), systemKind: 'success' });
-    }
-  }).catch(() => { /* 启动同步失败不打扰用户 */ });
 
   // Don't rely on Ink's waitUntilExit (it exits prematurely on Windows)
   // Instead, keep process alive ourselves, with clean exit via global handler
@@ -360,6 +344,12 @@ if (a[0] === 'mcp') {
     const code = await runAuditCommand(a.slice(1));
     process.exit(code);
   }).catch(e => { console.error(`audit: ${(e as Error).message}`); process.exit(2); });
+} else if (a[0] === 'connections') {
+  import('./connections.js').then(async ({ runConnectionsCommand }) => {
+    const result = await runConnectionsCommand(a.slice(1));
+    console.log(result.message);
+    process.exit(result.exitCode);
+  }).catch(e => { console.error(`connections: ${(e as Error).message}`); process.exit(2); });
 } else if (a[0] === 'config') {
   import('./commands/config.js').then(({ configCommand }) => {
     console.log(configCommand(a.slice(1).join(' ')));
@@ -379,8 +369,6 @@ else if (a[0] === 'run') {
     ensureProjectConfigFiles(process.cwd());
     loadDotEnvFiles(process.cwd());
     const config = loadConfig();
-    // headless 不联网：只加载本地价格（manual/auto 覆盖生效，供本地估算与路由使用）
-    loadUserPrices();
     // headless 同样恢复持久化路由状态（manual 锁定对 shenlan run 生效）
     initRoutingFromConfig(config);
     await registerAllTools();
@@ -406,8 +394,7 @@ else if (a[0] === 'run') {
     console.log(JSON.stringify({
       status: result.status,
       steps: result.steps,
-      cost: result.cost,
-      localEstimateCny: result.localEstimateCny,
+      usage: result.usage,
       summary: result.summary,
       ...(result.error ? { error: result.error } : {}),
     }, null, 2));

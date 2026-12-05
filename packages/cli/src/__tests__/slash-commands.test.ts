@@ -51,7 +51,7 @@ describe('isSlashCommand（斜杠命令路由判定）', () => {
     expect(Array.isArray(SLASH_COMMANDS)).toBe(true);
     expect(SLASH_COMMANDS).toContain('/exit');
     expect(SLASH_COMMANDS).toContain('/clear');
-    expect(SLASH_COMMANDS).toContain('/prices');
+    expect(SLASH_COMMANDS).not.toContain('/prices');
     expect(SLASH_COMMANDS).toContain('/update');
     expect(SLASH_COMMANDS).toContain('/mcp');
     expect(SLASH_COMMANDS).toContain('/skills');

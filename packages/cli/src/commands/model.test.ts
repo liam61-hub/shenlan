@@ -6,7 +6,7 @@ import chalk from 'chalk';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readRawConfig, globalConfigPath, loadConfig, resetPrices } from '@shenlan/core';
+import { readRawConfig, globalConfigPath, loadConfig } from '@shenlan/core';
 import type { ShenlanConfig } from '@shenlan/core';
 import { modelCommand, getModel, buildModelOptions, initialModelSelection } from './model.js';
 import {
@@ -27,7 +27,7 @@ chalk.level = 0;
 describe('getEffectiveModel — 实际生效模型（会话粘性优先，与 repl 调用一致）', () => {
   beforeEach(() => {
     enableAuto();
-    setPolicy('cost-first');
+    setPolicy('auto');
     resetSessionSticky();
   });
 
@@ -49,12 +49,12 @@ describe('getEffectiveModel — 实际生效模型（会话粘性优先，与 re
 describe('modelCommand 无参输出', () => {
   beforeEach(() => {
     enableAuto();
-    setPolicy('cost-first');
+    setPolicy('auto');
     resetSessionSticky();
   });
 
   it('auto 态：model: <生效模型> (auto · 策略)', () => {
-    expect(modelCommand('')).toBe('model: deepseek-v4-flash (auto · cost-first)');
+    expect(modelCommand('')).toBe('model: deepseek-v4-flash (auto · auto)');
   });
 
   it('quality-first 策略展示对应策略', () => {
@@ -69,7 +69,7 @@ describe('modelCommand 无参输出', () => {
 
   it('带参会话粘性时展示实际路由模型', async () => {
     await routeModelSticky('帮我分析一下这个项目的架构');
-    expect(modelCommand('')).toBe('model: deepseek-v4-pro (auto · cost-first)');
+    expect(modelCommand('')).toBe('model: deepseek-v4-pro (auto · auto)');
   });
 });
 
@@ -81,7 +81,7 @@ describe('/model 持久化与启动恢复', () => {
     tmp = mkdtempSync(join(tmpdir(), 'shenlan-model-'));
     process.env.SHENLAN_CONFIG_DIR = tmp;
     enableAuto();
-    setPolicy('cost-first');
+    setPolicy('auto');
     resetSessionSticky();
   });
 
@@ -99,16 +99,16 @@ describe('/model 持久化与启动恢复', () => {
     });
   });
 
-  it('/model auto 写回 cost-first 并清空锁定（lockedModel: null）', () => {
+  it('/model auto 写回自动策略并清空锁定（lockedModel: null）', () => {
     modelCommand('qwen-plus');
     modelCommand('auto');
     expect(readRawConfig(globalConfigPath())?.routing).toEqual({
-      policy: 'cost-first',
+      policy: 'auto',
       lockedModel: null,
     });
   });
 
-  it('/model cost-first|quality-first 落盘对应策略', () => {
+  it('/model cost-first 兼容别名映射为 auto，quality-first 保持对应策略', () => {
     modelCommand('quality-first');
     expect(readRawConfig(globalConfigPath())?.routing).toEqual({
       policy: 'quality-first',
@@ -116,7 +116,7 @@ describe('/model 持久化与启动恢复', () => {
     });
     modelCommand('cost-first');
     expect(readRawConfig(globalConfigPath())?.routing).toEqual({
-      policy: 'cost-first',
+      policy: 'auto',
       lockedModel: null,
     });
   });
@@ -125,7 +125,7 @@ describe('/model 持久化与启动恢复', () => {
     modelCommand('qwen-plus');
     // 模拟重启：内存态全部重置后从配置恢复
     enableAuto();
-    setPolicy('cost-first');
+    setPolicy('auto');
     resetSessionSticky();
     // 用临时 cwd 隔离：避免仓库 .shenlan/config.json 的 project 配置干扰
     const config = loadConfig(join(tmp, 'proj'));
@@ -144,7 +144,7 @@ describe('/model 持久化与启动恢复', () => {
     }));
     const config = loadConfig(join(tmp, 'proj'));
     initRoutingFromConfig(config);
-    expect(getPolicy()).toBe('cost-first');
+    expect(getPolicy()).toBe('auto');
     expect(getLockedModel()).toBeNull();
     expect(getModel()).toBe('deepseek-v4-pro');
   });
@@ -157,16 +157,21 @@ describe('buildModelOptions — /model 面板选项构建', () => {
   // 判定——用例内一律隔离
   const realDeepseekKey = process.env.DEEPSEEK_API_KEY;
   const realQwenKey = process.env.QWEN_API_KEY;
+  const realBailianKey = process.env.BAILIAN_API_KEY;
+  const realOpenaiKey = process.env.OPENAI_API_KEY;
+  const realGptKey = process.env.GPT_API_KEY;
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), 'shenlan-model-panel-'));
     process.env.SHENLAN_CONFIG_DIR = tmp;
     delete process.env.DEEPSEEK_API_KEY;
     delete process.env.QWEN_API_KEY;
+    delete process.env.BAILIAN_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GPT_API_KEY;
     enableAuto();
-    setPolicy('cost-first');
+    setPolicy('auto');
     resetSessionSticky();
-    resetPrices();
   });
 
   afterEach(() => {
@@ -176,7 +181,12 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     else process.env.DEEPSEEK_API_KEY = realDeepseekKey;
     if (realQwenKey === undefined) delete process.env.QWEN_API_KEY;
     else process.env.QWEN_API_KEY = realQwenKey;
-    resetPrices();
+    if (realBailianKey === undefined) delete process.env.BAILIAN_API_KEY;
+    else process.env.BAILIAN_API_KEY = realBailianKey;
+    if (realOpenaiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = realOpenaiKey;
+    if (realGptKey === undefined) delete process.env.GPT_API_KEY;
+    else process.env.GPT_API_KEY = realGptKey;
     try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
@@ -199,14 +209,40 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     expect(opts[0].tag).toContain('automatic');
   });
 
-  it('按目录顺序列出模型：deepseek 在前，qwen-only key 时 deepseek 置灰、qwen 可用', () => {
+  it('只列出已配置 key 的 provider 模型，仍按目录顺序排列', () => {
     const opts = buildModelOptions(qwenConfig);
     const models = opts.filter(o => o.kind === 'model');
-    expect(models[0]!.model).toBe('deepseek-v4-flash');
-    expect(models[0]!.available).toBe(false);
+    expect(models[0]!.model).toBe('qwen-turbo');
+    expect(models.every(model => model.provider === 'qwen' && model.available)).toBe(true);
     const qwen = models.find(m => m.model === 'qwen3.8-max')!;
     expect(qwen.available).toBe(true);
     expect(qwen.provider).toBe('qwen');
+  });
+
+  it('没有任何 provider key 时只保留 Default', () => {
+    const opts = buildModelOptions({ ...qwenConfig, providerKeys: {} });
+    expect(opts).toHaveLength(1);
+    expect(opts[0]).toMatchObject({ kind: 'auto', model: 'Default', available: true });
+  });
+
+  it('OpenAI key 显示七款内置模型，缺 key 时隐藏 OpenAI 目录与缓存发现项', () => {
+    const openaiIds = [
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol',
+      'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
+    ];
+    const withoutKey = buildModelOptions({
+      ...qwenConfig,
+      providerModels: { openai: ['gpt-6.2-sol', 'custom-openai', 'custom-openai'] },
+    });
+    expect(withoutKey.filter(model => model.provider === 'openai')).toHaveLength(0);
+
+    const withKey = buildModelOptions({
+      ...qwenConfig,
+      providerKeys: { qwen: 'sk-qwen', openai: 'sk-openai' },
+      providerModels: { openai: ['gpt-6.2-sol', 'custom-openai', 'custom-openai'] },
+    });
+    expect(withKey.filter(model => model.provider === 'openai').map(model => model.model))
+      .toEqual([...openaiIds, 'custom-openai']);
   });
 
   it('手动锁定后 ✔ 只在锁定行，Default 项不再 current', () => {
@@ -218,19 +254,26 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     expect(qwen.current).toBe(true);
   });
 
-  it('tag 与 priceText：内置价模型有价格段，无价格数据模型省略', () => {
+  it('model 面板不展示价格数据', () => {
     const opts = buildModelOptions({ ...qwenConfig, providerKeys: { deepseek: 'sk-ds', qwen: 'sk-qwen' } });
     const flash = opts.find(m => m.model === 'deepseek-v4-flash')!;
-    expect(flash.priceText).toContain('¥');
+    expect(flash.priceText).toBe('');
     const qwenMax = opts.find(m => m.model === 'qwen3.8-max')!;
     expect(qwenMax.priceText).toBe('');
     expect(flash.tag.length).toBeGreaterThan(0);
   });
 
-  it('锁定模型不在目录时追加为可用当前项', () => {
+  it('无 provider key 的手动锁定模型不进入面板', () => {
     lockModel('custom-model');
     resetSessionSticky();
     const opts = buildModelOptions(qwenConfig);
+    expect(opts.some(m => m.model === 'custom-model')).toBe(false);
+  });
+
+  it('手动锁定目录外模型时，只有 provider key 存在才显示当前项', () => {
+    lockModel('custom-model');
+    resetSessionSticky();
+    const opts = buildModelOptions({ ...qwenConfig, providerKeys: { qwen: 'sk-qwen', custom: 'sk-custom' } });
     const custom = opts.find(m => m.model === 'custom-model')!;
     expect(custom).toMatchObject({
       kind: 'model',
@@ -257,7 +300,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
   it('分组标签：按来源端点分组——官方 deepseek / 百炼 / OpenAI 官方 三组（+ 自动路由）', () => {
     const opts = buildModelOptions({
       ...qwenConfig,
-      providerKeys: { deepseek: 'sk-ds', bailian: 'sk-bailian', qwen: 'sk-qwen' },
+      providerKeys: { deepseek: 'sk-ds', bailian: 'sk-bailian', qwen: 'sk-qwen', openai: 'sk-openai' },
     });
     expect(opts[0]!.group).toBe('Automatic routing');
     const ds = opts.find(m => m.model === 'deepseek-v4-pro')!;
@@ -266,7 +309,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     expect(bailian.group).toBe('Bailian DashScope');
     const qwen = opts.find(m => m.model === 'qwen3.8-max')!;
     expect(qwen.group).toBe('Bailian DashScope');
-    const openai = opts.find(m => m.model === 'gpt-5.4')!;
+    const openai = opts.find(m => m.model === 'gpt-6.2-astra')!;
     expect(openai.group).toBe('OpenAI (official API)');
     // 同组连续：相邻两项 group 变化次数 = 组数 - 1（auto / DeepSeek official / Bailian / OpenAI）
     const groupChanges = opts.slice(1).filter((o, i) => o.group !== opts[i]!.group).length;
@@ -279,7 +322,11 @@ describe('buildModelOptions — /model 面板选项构建', () => {
   });
 
   it('configured zh-CN localizes generated labels while preserving model IDs', () => {
-    const opts = buildModelOptions({ ...qwenConfig, language: 'zh-CN' });
+    const opts = buildModelOptions({
+      ...qwenConfig,
+      providerKeys: { deepseek: 'sk-ds', qwen: 'sk-qwen' },
+      language: 'zh-CN',
+    });
     expect(opts[0]!.group).toBe('自动路由');
     expect(opts[0]!.tag).toContain('自动路由');
     expect(opts.find((option) => option.model === 'deepseek-v4-flash')!.model).toBe('deepseek-v4-flash');
@@ -288,7 +335,10 @@ describe('buildModelOptions — /model 面板选项构建', () => {
   it('锁定自定义模型归入 provider 首字母大写组', () => {
     lockModel('custom-model');
     resetSessionSticky();
-    const opts = buildModelOptions(qwenConfig);
+    const opts = buildModelOptions({
+      ...qwenConfig,
+      providerKeys: { qwen: 'sk-qwen', custom: 'sk-custom' },
+    });
     const custom = opts.find(m => m.model === 'custom-model')!;
     expect(custom.group).toBe('Custom');
   });
@@ -307,5 +357,15 @@ describe('buildModelOptions — /model 面板选项构建', () => {
       contextWindow: 0,
       tag: 'discovered · manual only',
     });
+  });
+
+  it('缓存发现模型按 provider key 过滤，并去掉目录模型和重复 ID', () => {
+    const opts = buildModelOptions({
+      ...qwenConfig,
+      providerKeys: { qwen: 'sk-qwen', zhipu: 'sk-zhipu' },
+      providerModels: { zhipu: ['glm-new-runtime', 'glm-new-runtime', 'glm-second'] },
+    });
+    expect(opts.filter(option => option.provider === 'zhipu').map(option => option.model))
+      .toEqual(['glm-new-runtime', 'glm-second']);
   });
 });

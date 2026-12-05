@@ -6,13 +6,10 @@ import { AppContext, type AppContextType } from '../context.js';
 import type { ShenlanConfig } from '@shenlan/core';
 import { clearBackgroundTasks, consumePendingInjections, countRunningBackgroundTasks, startBackgroundTask } from '@shenlan/core';
 import { App } from '../app.js';
+import { useAgentLoop } from '../hooks/useAgentLoop.js';
 
-const mocks = vi.hoisted(() => ({ classify: vi.fn(), persist: vi.fn() }));
+const mocks = vi.hoisted(() => ({ classify: vi.fn(), pendingInputs: [] as string[] }));
 vi.mock('../task-relevance.js', () => ({ classifyTaskRelevance: mocks.classify }));
-vi.mock('../task-isolation.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../task-isolation.js')>(),
-  persistIsolatedSession: mocks.persist,
-}));
 vi.mock('@shenlan/core', async importOriginal => ({
   ...await importOriginal<typeof import('@shenlan/core')>(),
   appendToJsonl: vi.fn(),
@@ -23,7 +20,12 @@ vi.mock('../hooks/useAgentLoop.js', () => ({
 }));
 vi.mock('../repl.js', () => ({ clearSessionApprovals: vi.fn(), resetCompressionState: vi.fn(), resetStop: vi.fn() }));
 vi.mock('../frozen-items.js', () => ({ buildFrozenItems: () => [] }));
-vi.mock('../components/DynamicRegion.js', () => ({ DynamicRegion: () => null }));
+vi.mock('../components/DynamicRegion.js', () => ({
+  DynamicRegion: ({ pendingInputs = [] }: { pendingInputs?: readonly string[] }) => {
+    mocks.pendingInputs = [...pendingInputs];
+    return null;
+  },
+}));
 vi.mock('../components/InputBox.js', () => ({
   InputBox: () => { context = useContext(AppContext); return null; },
 }));
@@ -53,7 +55,7 @@ async function mount(): Promise<void> {
 
 beforeEach(() => {
   mocks.classify.mockReset();
-  mocks.persist.mockReset().mockReturnValue({ id: 'fresh-session', createdAt: new Date(1), messages: [], projectPath: '/project' });
+  mocks.pendingInputs = [];
   clearBackgroundTasks();
 });
 afterEach(() => {
@@ -63,6 +65,74 @@ afterEach(() => {
 });
 
 describe('mounted task isolation lifecycle', () => {
+  it('submits immediately while idle without relevance classification', async () => {
+    await mount();
+    context.dispatch({ type: 'SET_INPUT', value: 'new request' });
+    const accepted = vi.fn(() => context.dispatch({ type: 'SET_INPUT', value: '' }));
+
+    context.submitUserInput!('new request', accepted);
+    await tick();
+
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(mocks.classify).not.toHaveBeenCalled();
+    expect(context.state.taskIsolationChecking).toBe(false);
+    expect(context.state.submitSeq).toBe(1);
+    expect(context.state.messages.at(-1)?.content).toBe('new request');
+    expect(context.state.inputValue).toBe('');
+  });
+
+  it('continues in the same session when a live classification finishes after the turn', async () => {
+    await mount();
+    const accepted = vi.fn();
+    context.submitUserInput!('start a turn', accepted);
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+    expect(mocks.classify).not.toHaveBeenCalled();
+    expect(accepted).toHaveBeenCalledOnce();
+
+    let finish!: (verdict: string) => void;
+    mocks.classify.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    context.submitUserInput!('late follow-up');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    context.dispatch({ type: 'TURN_FINISHED', turnId: 1, outcome: 'completed' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBeNull());
+
+    finish('uncertain');
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(2));
+    expect(context.state.sessionId).toBe('old-session');
+    expect(context.state.continuingTurn).toBe(true);
+    expect(context.state.messages.at(-1)?.content).toBe('start a turn');
+    const liveInput = vi.mocked(useAgentLoop).mock.lastCall?.[0].liveInput;
+    expect(liveInput?.drain()).toEqual(['late follow-up']);
+    expect(liveInput?.drain()).toEqual([]);
+  });
+
+  it('continues an idle turn when a background task fails', async () => {
+    await mount();
+    startBackgroundTask('lookup', 'find the original data', async () => ({
+      goal: 'lookup', success: false, summary: 'upstream unavailable',
+    }), { maxBackground: 2, origin: 'auto' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+    expect(context.state.continuingTurn).toBe(true);
+    expect(consumePendingInjections()).toEqual([expect.objectContaining({
+      task: 'find the original data', summary: 'upstream unavailable', success: false,
+    })]);
+  });
+
+  it('pauses if an automatic continuation fails before its first request', async () => {
+    await mount();
+    startBackgroundTask('lookup', 'lookup', async () => ({
+      goal: 'lookup', success: true, summary: 'findings',
+    }), { maxBackground: 2 });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+    context.dispatch({ type: 'TURN_FINISHED', turnId: 1, outcome: 'failed' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBeNull());
+    expect(context.state.continuationPaused).toBe(true);
+
+    context.dispatch({ type: 'QUEUE_RESUME', language: 'en' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(2));
+    expect(consumePendingInjections()).toHaveLength(1);
+  });
+
   it.each(['related', 'uncertain'])('accepts another submission after a %s verdict', async verdict => {
     mocks.classify.mockResolvedValue(verdict);
     await mount();
@@ -79,64 +149,4 @@ describe('mounted task isolation lifecycle', () => {
     expect(context.state.submitSeq).toBe(2);
   });
 
-  it('clears queued and running background work before handing off the isolated task', async () => {
-    mocks.classify.mockResolvedValue('unrelated');
-    await mount();
-    startBackgroundTask('old completed goal', 'old data', async () => ({ goal: 'old completed goal', summary: 'old summary', success: true }), { maxBackground: 2 });
-    await tick();
-    let finish: ((result: { goal: string; summary: string; success: boolean }) => void) | undefined;
-    let backgroundSignal: AbortSignal | undefined;
-    startBackgroundTask('old running goal', 'old data', (_goal, _task, signal) => {
-      backgroundSignal = signal;
-      return new Promise(resolve => { finish = resolve; });
-    }, { maxBackground: 2 });
-    context.submitUserInput!('new task');
-    await tick();
-    expect(context.state.confirmPrompt?.taskIsolation).toBe(true);
-    context.resolveTaskIsolation!('isolate');
-    await tick();
-    expect(context.state.sessionId).toBe('fresh-session');
-    expect(backgroundSignal?.aborted).toBe(true);
-    expect(countRunningBackgroundTasks()).toBe(0);
-    expect(consumePendingInjections()).toEqual([]);
-    finish!({ goal: 'old running goal', summary: 'late old result', success: true });
-    await tick();
-    expect(consumePendingInjections()).toEqual([]);
-  });
-
-  it.each(['CLEAR_CONTEXT', 'CLEAR_SESSION'] as const)('immediately aborts preflight on %s', async type => {
-    let signal: AbortSignal | undefined;
-    let finish: ((verdict: string) => void) | undefined;
-    mocks.classify.mockImplementation((_config, _model, _messages, _input, currentSignal) => {
-      signal = currentSignal;
-      return new Promise(resolve => { finish = resolve; });
-    });
-    await mount();
-    const accepted = vi.fn();
-    context.submitUserInput!('stale draft', accepted);
-    await tick();
-    context.dispatch({ type });
-    expect(signal?.aborted).toBe(true);
-    finish!('related');
-    await tick();
-    expect(context.state.messages).toEqual([]);
-    expect(context.state.confirmPrompt).toBeNull();
-    expect(context.state.taskIsolationChecking).toBe(false);
-    expect(accepted).not.toHaveBeenCalled();
-  });
-
-  it.each(['CLEAR_CONTEXT', 'CLEAR_SESSION'] as const)('rejects stale keep immediately after %s', async type => {
-    mocks.classify.mockResolvedValue('unrelated');
-    await mount();
-    const accepted = vi.fn();
-    context.submitUserInput!('stale draft', accepted);
-    await tick();
-    const resolve = context.resolveTaskIsolation!;
-    context.dispatch({ type });
-    resolve('keep');
-    await tick();
-    expect(context.state.messages).toEqual([]);
-    expect(context.state.confirmPrompt).toBeNull();
-    expect(accepted).not.toHaveBeenCalled();
-  });
 });

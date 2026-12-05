@@ -71,4 +71,24 @@ describe('formatPricesReport — 无内置价段', () => {
     expect(chinese).toContain('高峰');
     expect(chinese).toContain('qwen3.7-max');
   });
+
+  it('explains OpenAI long-context pricing in English and Chinese', () => {
+    const english = formatPricesReport(config, 'en');
+    expect(english).toContain('short-context base rates');
+    expect(english).toContain('more than 272K input tokens');
+    expect(english).toContain('cached included');
+    expect(english).toContain('whole request');
+    expect(english).toContain('input ×2');
+    expect(english).toContain('output ×1.5');
+    expect(english).toContain('cache ×2');
+
+    const chinese = formatPricesReport(config, 'zh-CN');
+    expect(chinese).toContain('短上下文基础价');
+    expect(chinese).toContain('超过 272K input tokens');
+    expect(chinese).toContain('含缓存读取');
+    expect(chinese).toContain('整次请求');
+    expect(chinese).toContain('输入 ×2');
+    expect(chinese).toContain('输出 ×1.5');
+    expect(chinese).toContain('缓存 ×2');
+  });
 });

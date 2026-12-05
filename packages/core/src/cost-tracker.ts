@@ -1,23 +1,16 @@
-/** Session token usage and optional local price estimates for /cost. */
-import { estimateCostDetailed } from './pricing.js';
+/** API-reported session token and call counts for /cost. */
 
 export interface ModelUsage {
   model: string;
   promptTokens: number;
   completionTokens: number;
   calls: number;
-  /** Local estimate from the configured price table; null means unknown. */
-  estimatedCostCny: number | null;
-  hasFallbackEstimate: boolean;
 }
 
 export interface SessionCost {
   promptTokens: number;
   completionTokens: number;
   calls: number;
-  /** Sum of available local estimates; null if any model price is unknown. */
-  estimatedCostCny: number | null;
-  unpricedModels: string[];
   byModel: ModelUsage[];
 }
 
@@ -25,43 +18,29 @@ const emptySession = (): SessionCost => ({
   promptTokens: 0,
   completionTokens: 0,
   calls: 0,
-  estimatedCostCny: 0,
-  unpricedModels: [],
   byModel: [],
 });
 
 let sessionUsage = emptySession();
 
-/** Record API-reported usage. Estimated amounts are display-only and never persisted. */
-export function recordUsage(model: string, promptTokens: number, completionTokens: number): void {
-  const estimate = estimateCostDetailed(model, promptTokens, completionTokens);
+/** Record one completed API request and its token usage when the provider reports it. */
+export function recordUsage(model: string, promptTokens = 0, completionTokens = 0): void {
   let item = sessionUsage.byModel.find((usage) => usage.model === model);
   if (!item) {
-    item = { model, promptTokens: 0, completionTokens: 0, calls: 0, estimatedCostCny: 0, hasFallbackEstimate: false };
+    item = { model, promptTokens: 0, completionTokens: 0, calls: 0 };
     sessionUsage.byModel.push(item);
   }
   item.promptTokens += promptTokens;
   item.completionTokens += completionTokens;
   item.calls += 1;
-  if (estimate.cny === null) {
-    item.estimatedCostCny = null;
-    if (!sessionUsage.unpricedModels.includes(model)) sessionUsage.unpricedModels.push(model);
-  } else if (item.estimatedCostCny !== null) {
-    item.estimatedCostCny += estimate.cny;
-  }
-  item.hasFallbackEstimate ||= estimate.source !== 'price';
-
   sessionUsage.promptTokens += promptTokens;
   sessionUsage.completionTokens += completionTokens;
   sessionUsage.calls += 1;
-  if (estimate.cny === null) sessionUsage.estimatedCostCny = null;
-  else if (sessionUsage.estimatedCostCny !== null) sessionUsage.estimatedCostCny += estimate.cny;
 }
 
 export function getSessionCost(): SessionCost {
   return {
     ...sessionUsage,
-    unpricedModels: [...sessionUsage.unpricedModels],
     byModel: sessionUsage.byModel.map((item) => ({ ...item })),
   };
 }

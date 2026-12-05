@@ -1,20 +1,20 @@
 /**
  * 模型路由 — 按任务自动选模型
  *
- * 策略: cost-first (默认) / quality-first / manual
+ * 策略: auto (默认) / quality-first / manual
  * 按输入模态、任务类型、上下文大小自动匹配
  */
 import type { ShenlanConfig, Message } from '@shenlan/core';
-import { hasProviderKey, getPrice, fallbackPriceFor, setActiveModel, resolveApiKey, resolveBaseUrl, resolveModelProvider, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
+import { hasProviderKey, setActiveModel, resolveApiKey, resolveBaseUrl, resolveModelProvider, resolveModelConfig, resolveActiveModelConnection, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
 import { requestAuxiliary } from './auxiliary-request.js';
 import { getModel, setModel, DEFAULT_MODEL } from './commands/model.js';
 import { imageReferences } from './image-input.js';
 
-type RoutingPolicy = 'cost-first' | 'quality-first' | 'manual';
+type RoutingPolicy = 'auto' | 'quality-first' | 'manual';
 
 
 
-let policy: RoutingPolicy = 'cost-first';
+let policy: RoutingPolicy = 'auto';
 let lockedModel: string | null = null;
 /**
  * 配置里显式设定的默认模型（initRoutingFromConfig 记录；/model auto 等重置基线时使用）。
@@ -39,13 +39,21 @@ export function getEffectiveModel(): string {
 /**
  * 启动时从配置恢复路由状态（index.tsx 在 loadConfig 后调用）：
  *  - routing.policy=manual + lockedModel → 恢复手动锁定
- *  - routing.policy=cost-first|quality-first → 恢复策略
+ *  - routing.policy=auto|quality-first → 恢复策略；旧 cost-first 配置映射为 auto
  *  - 顺带修复：未锁定时让配置里的 model.model 真正生效
  * 同时把生效模型同步到 core 的 web_search 路由（setActiveModel）。
  */
 export function initRoutingFromConfig(config: ShenlanConfig): void {
   const routing = config.routing;
-  configuredDefaultModel = config.model.model || DEFAULT_MODEL;
+  configuredDefaultModel = resolveModelConfig(config).model || DEFAULT_MODEL;
+  if (resolveActiveModelConnection(config)) {
+    policy = 'auto';
+    lockedModel = null;
+    setModel(configuredDefaultModel);
+    sessionStickyModel = null;
+    setActiveModel(configuredDefaultModel);
+    return;
+  }
   if (routing?.policy === 'manual' && routing.lockedModel) {
     policy = 'manual';
     lockedModel = routing.lockedModel;
@@ -53,13 +61,9 @@ export function initRoutingFromConfig(config: ShenlanConfig): void {
     setActiveModel(routing.lockedModel);
     return;
   }
-  if (routing?.policy === 'cost-first' || routing?.policy === 'quality-first') {
-    policy = routing.policy;
-  } else {
-    policy = 'cost-first';
-  }
+  policy = routing?.policy === 'quality-first' ? 'quality-first' : 'auto';
   lockedModel = null;
-  setModel(config.model.model || DEFAULT_MODEL);
+  setModel(configuredDefaultModel);
   sessionStickyModel = null;
   setActiveModel(getEffectiveModel());
 }
@@ -102,39 +106,18 @@ function availableModels(config?: ShenlanConfig): CatalogModel[] {
 }
 
 /**
- * 动态成本：按生效价格（manual > auto > 内置）的 inputPrice + outputPrice（高峰口径，CNY/1M）
- * 计算。无生效价的模型走 core 的同档回退估算（fallbackPriceFor），**与有价模型同量纲**。
- *
- * 为什么不直接回退 relativeCost（1–4）：那与价格和（如 deepseek-v4-flash = 3+9 = 12）
- * 量纲不同，无价模型恒得低分，cost-first 会系统性优先选中价格未知的模型。回退估算
- * 仍无解（目录外模型）时才退回 relativeCost。这里的价格仅用于模型选择，不代表实际账单。
- */
-function effectiveCost(c: CatalogModel): number {
-  const p = getPrice(c.model);
-  if (p) return p.inputPrice + p.outputPrice;
-  const fb = fallbackPriceFor(c.model);
-  if (fb) return fb.inputPrice + fb.outputPrice;
-  return c.relativeCost;
-}
-
-/**
- * 择优：tier 优先（同档取 cost 低）或 cost 优先（同价取目录序，deepseek 在前）
- *
- * tier 优先模式下多一道次级键：**同档位内文本专用模型优于视觉模型**。
- * 原因：视觉模型（qwen-vl-max）的 tier 反映的是它的看图能力，其文本档位被高估，
- * 且内置价目前是占位值 —— 修掉 effectiveCost 量纲错误后它会成为 tier4 里"最便宜"的，
- * 于是纯文本编码任务会被路由给一个视觉模型。图片输入走 pickVisionModel 独立择优，
- * 不受本规则影响；跨 tier 仍以 tier 为主键（openai 的 gpt-5.4 依旧胜过 gpt-5.4-mini）。
+ * Ordinary automatic tasks keep catalog order; demanding tasks choose the highest
+ * capability tier, preferring text-only models within a tier. No price data is read.
  */
 function pickBest(candidates: CatalogModel[], preferTier: boolean): CatalogModel {
   const sorted = [...candidates].sort((a, b) => {
+    if (preferTier && b.tier !== a.tier) return b.tier - a.tier;
     if (preferTier) {
-      if (b.tier !== a.tier) return b.tier - a.tier;
       const av = a.modalities.includes('image') ? 1 : 0;
       const bv = b.modalities.includes('image') ? 1 : 0;
       if (av !== bv) return av - bv;
     }
-    return effectiveCost(a) - effectiveCost(b);
+    return 0;
   });
   return sorted[0];
 }
@@ -146,7 +129,7 @@ function routeWithTaskType(taskType: TaskType, available: CatalogModel[], config
   if (policy === 'quality-first') {
     return pickBest(available, true).model;
   }
-  // cost-first: 默认选最便宜，编码/推理/长上下文自动切最强
+  // Auto: ordinary tasks use catalog order; demanding tasks use the highest capability tier.
   if (taskType === 'coding' || taskType === 'deep_reasoning' || taskType === 'long_context') {
     return pickBest(available, true).model;
   }
@@ -170,7 +153,7 @@ function fallbackRoute(taskType: TaskType, config?: ShenlanConfig): string {
 /**
  * 目录外模型 + 其 provider 有可用 key → 直接采用配置模型。
  * 用户显式指定专属端点模型（如 gpt-5.4）时不走自动路由，防止 providerKeys 里
- * 残留的 deepseek/qwen key 掩盖新配置；目录内模型保持 cost-first 自动路由不变。
+ * 残留的其他 provider key 掩盖新配置；目录内模型继续按能力路由。
  */
 function configuredOutOfCatalog(config?: ShenlanConfig): string | null {
   if (!config) return null;
@@ -185,7 +168,9 @@ function configuredOutOfCatalog(config?: ShenlanConfig): string | null {
  * 目录外模型（有 key）→ 直接采用配置模型（见 configuredOutOfCatalog）。
  */
 export function routeModel(input: string, config?: ShenlanConfig): string {
-  // manual 模式
+  // Named connections pin routing to the model selected for that endpoint.
+  if (config && resolveActiveModelConnection(config)) return resolveModelConfig(config).model;
+  // manual mode
   if (policy === 'manual') return lockedModel || getModel();
 
   // 目录外模型 + 可用 key → 直接采用配置模型
@@ -207,11 +192,11 @@ const CLASSIFY_SYSTEM_PROMPT =
 
 const CLASSIFY_TIMEOUT_MS = 8000;
 
-/** 分类器模型：可用目录里 cost 最低的 flash 档（无 key 时返回 null） */
+/** Classifier model: use the lowest available capability tier. */
 function classifierModel(config?: ShenlanConfig): CatalogModel | null {
   const available = availableModels(config);
   if (available.length === 0) return null;
-  return pickBest(available, false);
+  return [...available].sort((a, b) => a.tier - b.tier)[0]!;
 }
 
 /**
@@ -245,8 +230,9 @@ async function classifyTaskAsync(input: string, config?: ShenlanConfig, signal?:
 
 /** 异步路由：LLM 一次性分类（失败回退启发式）替代同步关键词路径（生产路径） */
 export async function routeModelAsync(input: string, config?: ShenlanConfig, signal?: AbortSignal): Promise<string | null> {
-  if (detectModality(input) === 'image') return pickVisionModel(config);
+  if (config && resolveActiveModelConnection(config)) return resolveModelConfig(config).model;
   if (policy === 'manual') return lockedModel || getModel();
+  if (detectModality(input) === 'image') return pickVisionModel(config);
 
   // 目录外模型 + 可用 key → 直接采用配置模型（与 routeModel 同步语义一致）
   const outOfCatalog = configuredOutOfCatalog(config);
@@ -317,9 +303,10 @@ function availableVisionModels(config: ShenlanConfig): CatalogModel[] {
   });
 }
 
-/** Prefer a compatible selected model, then rank confirmed candidates by tier and cost. */
+/** Prefer a compatible selected model, then rank confirmed candidates by capability tier. */
 export function pickVisionModel(config?: ShenlanConfig, preferred?: string): string | null {
   if (!config) return null;
+  if (resolveActiveModelConnection(config)) return resolveModelConfig(config).model;
   const models = availableVisionModels(config);
   if (models.length === 0) return null;
   const current = preferred ?? (policy === 'manual' ? lockedModel || getModel() : config.model.model);
@@ -387,7 +374,7 @@ export function lockModel(model: string): void {
 
 /** 恢复自动路由 */
 export function enableAuto(): void {
-  policy = 'cost-first';
+  policy = 'auto';
   lockedModel = null;
   // 回到配置里显式设定的默认模型，而不是硬编码 deepseek
   const base = configuredDefaultModel ?? DEFAULT_MODEL;

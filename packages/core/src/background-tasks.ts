@@ -1,92 +1,139 @@
-/**
- * 后台任务注册表（session 级，与 todo / plan 同级，随会话存在）
- *
- * background_agent 工具派发的异步子任务：工具立即返回，任务完成结果进入
- * 待注入队列，由 CLI 主循环在每次 LLM 调用前消费一次（只注入一次）。
- * 运行中任务不持久化（v1 语义：进程退出即放弃，§26.7）。
- */
 import { randomBytes } from 'node:crypto';
+import type { SubTaskResult, SubTaskStatus } from './tools/agent.js';
 
-/** 后台任务执行器（可注入，测试用；生产由 background-agent.ts 注册 runSubTask 包装） */
+type BackgroundResult = Pick<SubTaskResult, 'goal' | 'summary' | 'success'> & { status?: SubTaskStatus };
+
 export type BackgroundRunner = (
   goal: string,
   task: string,
   signal: AbortSignal,
-) => Promise<{ goal: string; summary: string; success: boolean }>;
+) => Promise<BackgroundResult>;
 
-interface BackgroundTaskRecord {
+export type AgentTaskOrigin = 'auto' | 'background_agent' | 'agents';
+
+export interface AgentTaskSnapshot {
   taskId: string;
   goal: string;
+  task: string;
+  origin: AgentTaskOrigin;
   status: 'running' | 'done' | 'failed';
+  summary?: string;
   startTime: number;
-  endTime: number | null;
+  endTime?: number;
+}
+
+interface AgentTaskRecord {
+  snapshot: AgentTaskSnapshot;
   controller: AbortController;
 }
 
 export interface BackgroundInjection {
   taskId: string;
   goal: string;
+  task: string;
   summary: string;
   success: boolean;
 }
 
-/** 注册表事件（CLI UI 监听驱动动态区行与瞬态通知；与待注入队列独立，纯观测） */
 export interface BackgroundEvent {
   type: 'start' | 'done' | 'failed';
   taskId: string;
   goal: string;
   summary?: string;
-  /** done/failed 事件携带；start 事件缺省 */
   success?: boolean;
 }
 
-type BackgroundListener = (ev: BackgroundEvent) => void;
+export type AgentTaskEvent =
+  | { type: 'clear' }
+  | { type: 'start'; taskId: string; goal: string; origin: AgentTaskOrigin }
+  | { type: 'done' | 'failed'; taskId: string; goal: string; origin: AgentTaskOrigin; summary: string; success: boolean };
 
-const tasks = new Map<string, BackgroundTaskRecord>();
+type BackgroundListener = (ev: BackgroundEvent) => void;
+type AgentTaskListener = (ev: AgentTaskEvent) => void;
+
+const MAX_FINISHED_TASKS = 50;
+const tasks = new Map<string, AgentTaskRecord>();
+const finishedIds: string[] = [];
+let taskEpoch = 0;
 let pendingInjections: BackgroundInjection[] = [];
 let runner: BackgroundRunner | null = null;
-let listener: BackgroundListener | null = null;
+let backgroundListener: BackgroundListener | null = null;
+let agentTaskListener: AgentTaskListener | null = null;
 
-/** 注册默认执行器（生产由 background-agent 工具模块在加载时调用） */
 export function setBackgroundRunner(r: BackgroundRunner): void {
   runner = r;
 }
 
-/** 设置事件监听（传 null 取消）；任务 start/done/failed 时触发 */
 export function setBackgroundListener(l: BackgroundListener | null): void {
-  listener = l;
+  backgroundListener = l;
 }
 
-function emit(ev: BackgroundEvent): void {
+export function setAgentTaskListener(l: AgentTaskListener | null): void {
+  agentTaskListener = l;
+}
+
+function emit(ev: AgentTaskEvent): void {
+  if (ev.type !== 'clear' && ev.origin !== 'agents' && backgroundListener) {
+    const { origin: _origin, ...backgroundEvent } = ev;
+    const record = tasks.get(ev.taskId);
+    try {
+      backgroundListener(backgroundEvent);
+    } catch { /* Observers cannot interrupt task state changes. */ }
+    if (tasks.get(ev.taskId) !== record) return;
+  }
   try {
-    listener?.(ev);
-  } catch { /* 监听器异常不影响任务流转 */ }
+    agentTaskListener?.(ev);
+  } catch { /* Observers cannot interrupt task state changes. */ }
 }
 
-/** 当前运行中任务（按启动时间排序） */
+export function listAgentTasks(): AgentTaskSnapshot[] {
+  return [...tasks.values()]
+    .reverse()
+    .map(({ snapshot }) => ({ ...snapshot }))
+    .sort((a, b) => b.startTime - a.startTime);
+}
+
+function isRunningBackgroundTask({ snapshot }: AgentTaskRecord): boolean {
+  return snapshot.origin !== 'agents' && snapshot.status === 'running';
+}
+
 export function listRunningBackgroundTasks(): Array<{ taskId: string; goal: string; startTime: number }> {
   return [...tasks.values()]
-    .filter((t) => t.status === 'running')
-    .sort((a, b) => a.startTime - b.startTime)
-    .map((t) => ({ taskId: t.taskId, goal: t.goal, startTime: t.startTime }));
+    .filter(isRunningBackgroundTask)
+    .map(({ snapshot: { taskId, goal, startTime } }) => ({ taskId, goal, startTime }))
+    .sort((a, b) => a.startTime - b.startTime);
 }
 
-/** 当前运行中任务数（并发上限检查用） */
 export function countRunningBackgroundTasks(): number {
-  let n = 0;
-  for (const t of tasks.values()) if (t.status === 'running') n++;
-  return n;
+  let count = 0;
+  for (const task of tasks.values()) if (isRunningBackgroundTask(task)) count++;
+  return count;
 }
 
-/**
- * 启动后台任务（立即返回，不 await）。
- * 超过 maxBackground 抛错（含当前运行数，不排队）；完成/失败结果入待注入队列。
- */
+function createTask(goal: string, task: string, origin: AgentTaskOrigin): AgentTaskRecord {
+  const prefix = origin === 'agents' ? 'agent' : 'bg';
+  let taskId: string;
+  do {
+    taskId = `${prefix}-${randomBytes(4).toString('hex')}`;
+  } while (tasks.has(taskId));
+  const record: AgentTaskRecord = {
+    snapshot: { taskId, goal, task, origin, status: 'running', startTime: Date.now() },
+    controller: new AbortController(),
+  };
+  tasks.set(taskId, record);
+  return record;
+}
+
+function emitStart({ snapshot: { taskId, goal, origin } }: AgentTaskRecord): void {
+  emit({ type: 'start', taskId, goal, origin });
+}
+
+/** Starts background work immediately and queues its result on completion. */
 export function startBackgroundTask(
   goal: string,
   task: string,
   r: BackgroundRunner | undefined,
-  opts: { maxBackground: number },
+  opts: { maxBackground: number; origin?: Exclude<AgentTaskOrigin, 'agents'> },
 ): { taskId: string } {
   const running = countRunningBackgroundTasks();
   if (running >= opts.maxBackground) {
@@ -94,45 +141,94 @@ export function startBackgroundTask(
       `background task limit reached: ${running} running (max ${opts.maxBackground}), retry later or use agent tool instead`,
     );
   }
-  const taskId = `bg-${randomBytes(4).toString('hex')}`;
-  const controller = new AbortController();
-  tasks.set(taskId, {
-    taskId, goal, status: 'running', startTime: Date.now(), endTime: null, controller,
-  });
   const run = r ?? runner ?? (() => Promise.resolve({ goal, summary: 'background runner not set', success: false }));
-  emit({ type: 'start', taskId, goal });
-  void run(goal, task, controller.signal)
-    .then((result) => finish(taskId, result.success, result.summary))
-    .catch(() => finish(taskId, false, 'background task error'));
+  const record = createTask(goal, task, opts.origin ?? 'background_agent');
+  const { taskId } = record.snapshot;
+  let result: Promise<BackgroundResult>;
+  try {
+    result = run(goal, task, record.controller.signal);
+  } catch (error) {
+    if (tasks.get(taskId) === record) tasks.delete(taskId);
+    throw error;
+  }
+  if (tasks.get(taskId) === record) emitStart(record);
+  void result.then(
+    (value) => finish(record, value),
+    () => finish(record, { goal, success: false, summary: 'background task error' }),
+  );
   return { taskId };
 }
 
-function finish(taskId: string, success: boolean, summary: string): void {
-  const rec = tasks.get(taskId);
-  if (!rec) return;
-  rec.status = success ? 'done' : 'failed';
-  rec.endTime = Date.now();
-  emit({ type: rec.status, taskId, goal: rec.goal, summary, success });
-  pendingInjections.push({ taskId, goal: rec.goal, summary, success });
+/** Observes a foreground /agents task while preserving the caller's result. */
+export async function trackAgentTask(
+  goal: string,
+  task: string,
+  run: (signal: AbortSignal) => Promise<SubTaskResult>,
+): Promise<SubTaskResult> {
+  const record = createTask(goal, task, 'agents');
+  emitStart(record);
+  try {
+    const result = await run(record.controller.signal);
+    finish(record, result);
+    return result;
+  } catch (error) {
+    finish(record, { goal, success: false, summary: 'agent task error' });
+    throw error;
+  }
 }
 
-/** 消费待注入队列（出队即删，同一结果绝不重复注入） */
+function finish(record: AgentTaskRecord, result: BackgroundResult): void {
+  const { snapshot, controller } = record;
+  const { taskId, goal, task, origin } = snapshot;
+  if (tasks.get(taskId) !== record || snapshot.status !== 'running') return;
+  const cancelled = controller.signal.aborted || result.status === 'cancelled';
+  const success = result.success && !cancelled;
+  const summary = controller.signal.aborted && result.status !== 'cancelled' ? 'Aborted' : result.summary;
+  const status = success ? 'done' : 'failed';
+  snapshot.status = status;
+  snapshot.summary = summary;
+  snapshot.endTime = Date.now();
+
+  finishedIds.push(taskId);
+  const oldest = finishedIds.length > MAX_FINISHED_TASKS ? finishedIds.shift() : undefined;
+  if (oldest !== undefined) tasks.delete(oldest);
+
+  if (origin !== 'agents') {
+    pendingInjections.push({ taskId, goal, task, summary, success });
+  }
+  emit({ type: status, taskId, goal, origin, summary, success });
+}
+
+export function hasPendingInjections(): boolean {
+  return pendingInjections.length > 0;
+}
+
+/** Callers can discard delayed display updates from a previous context. */
+export function getAgentTaskEpoch(): number {
+  return taskEpoch;
+}
+
+/** Drains the result queue so every queued result is delivered once. */
 export function consumePendingInjections(): BackgroundInjection[] {
   const out = pendingInjections;
   pendingInjections = [];
   return out;
 }
 
-/** 终止全部运行中后台任务（/stop、ESC；/clear 额外清队列见 clearBackgroundTasks） */
 export function abortAllBackgroundTasks(): void {
-  for (const t of tasks.values()) {
-    if (t.status === 'running') t.controller.abort();
+  for (const record of [...tasks.values()]) {
+    if (isRunningBackgroundTask(record)) record.controller.abort();
   }
 }
 
-/** 清空注册表与待注入队列（/clear） */
 export function clearBackgroundTasks(): void {
-  abortAllBackgroundTasks();
+  taskEpoch++;
+  const records = [...tasks.values()];
   tasks.clear();
+  finishedIds.length = 0;
   pendingInjections = [];
+  for (const { snapshot, controller } of records) {
+    if (snapshot.status === 'running') controller.abort();
+  }
+  emit({ type: 'clear' });
 }
