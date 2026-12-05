@@ -55,10 +55,10 @@ export function normalizePastedText(text: string): string {
     .replace(/\n+$/, '');
 }
 
-// ===== 大段粘贴折叠（对齐 Claude Code CLI）=====
+// ===== 大段粘贴折叠 =====
 
-/** 折叠阈值：粘贴行数 ≥ 20 折叠为占位符（与 CC 默认一致；v1 不加 config 项） */
-export const PASTE_COLLAPSE_THRESHOLD = 20;
+/** 折叠阈值：粘贴行数 ≥ 10 折叠为占位符 */
+export const PASTE_COLLAPSE_THRESHOLD = 10;
 
 /** 占位符匹配：`[Pasted text #N]` 或 `[Pasted text #N +M lines]`（未知/破损 token 不匹配则原样保留） */
 const PASTE_PLACEHOLDER_RE = /\[Pasted text #(\d+)(?: \+(\d+) lines)?\]/g;

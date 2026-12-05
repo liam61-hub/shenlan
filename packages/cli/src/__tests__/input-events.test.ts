@@ -109,18 +109,18 @@ describe('paste 占位符折叠（大段粘贴）', () => {
     expect(formatPastePlaceholder(3, 20)).toBe('[Pasted text #3 +20 lines]');
   });
 
-  it('行数阈值：19 行内联 / 20 行折叠', () => {
-    expect(PASTE_COLLAPSE_THRESHOLD).toBe(20);
-    const nineteen = Array.from({ length: 19 }, (_, i) => `l${i}`).join('\n');
-    const twenty = nineteen + '\nl19';
-    expect(shouldCollapsePaste(nineteen)).toBe(false);
-    expect(shouldCollapsePaste(twenty)).toBe(true);
+  it('行数阈值：9 行内联 / 10 行折叠', () => {
+    expect(PASTE_COLLAPSE_THRESHOLD).toBe(10);
+    const nine = Array.from({ length: 9 }, (_, i) => `l${i}`).join('\n');
+    const ten = nine + '\nl9';
+    expect(shouldCollapsePaste(nine)).toBe(false);
+    expect(shouldCollapsePaste(ten)).toBe(true);
   });
 
   it('CRLF 与末尾换行归一化后不影响行数判定', () => {
-    const twenty = Array.from({ length: 20 }, (_, i) => `l${i}`).join('\r\n');
-    expect(shouldCollapsePaste(twenty)).toBe(true);
-    expect(shouldCollapsePaste(twenty + '\r\n\r\n')).toBe(true);
+    const ten = Array.from({ length: 10 }, (_, i) => `l${i}`).join('\r\n');
+    expect(shouldCollapsePaste(ten)).toBe(true);
+    expect(shouldCollapsePaste(ten + '\r\n\r\n')).toBe(true);
   });
 
   it('存储往返：storePasteContent 返回占位符，expandPasteTokens 还原完整内容', () => {
