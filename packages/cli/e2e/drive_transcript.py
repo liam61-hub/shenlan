@@ -154,17 +154,19 @@ class Terminal:
         ))
 
     def frames(self):
-        return [frame for frame in self.split_output()[1] if "❯" in frame["text"]]
+        return [frame for frame in self.synchronized_frames() if "❯" in frame["text"]]
 
     def preview(self):
         frames = self.frames()
         return plain(frames[-1]["text"]) if frames else ""
 
     def static(self):
-        return self.split_output()[0]
+        return "".join(
+            record["text"] for record in self.records()
+            if "❯" not in record["text"] or "━━ #" in record["text"]
+        )
 
-    def split_output(self):
-        static = []
+    def synchronized_frames(self):
         frames = []
         current = None
         for record in self.records():
@@ -173,9 +175,7 @@ class Terminal:
                 if current is None:
                     start = text.find(SYNC_FRAME)
                     if start < 0:
-                        static.append(text)
                         break
-                    static.append(text[:start])
                     text = text[start + len(SYNC_FRAME):]
                     current = {"columns": record["columns"], "rows": record["rows"], "text": ""}
 
@@ -187,7 +187,7 @@ class Terminal:
                 frames.append(current)
                 current = None
                 text = text[end + len(SYNC_FRAME_END):]
-        return "".join(static), frames
+        return frames
 
     def exit(self):
         self.submit("/exit")

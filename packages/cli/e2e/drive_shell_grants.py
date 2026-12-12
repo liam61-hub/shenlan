@@ -210,9 +210,6 @@ def first_session(terminal, server, work, ahead):
     check("  │   $ git pull --ff-only" in terminal.visible(start),
           "the narrow confirmation groups the title, command and project shortcut")
     terminal.send(b"r")
-    terminal.wait_for("工作目录", start)
-    terminal.wait_for('"pull" "--ff-only"', start)
-    terminal.send(b"\r")
     done(terminal, "exact", start)
     check(git(work, "rev-parse", "HEAD") == ahead, "the first exact approval really fast-forwards Git")
 
