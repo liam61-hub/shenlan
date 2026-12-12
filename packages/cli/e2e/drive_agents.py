@@ -216,19 +216,19 @@ def main():
             expect("empty input shows the Agents shortcut and green Auto",
                    lambda: bool(status_line()) and footer_has_color("AUTO", 32))
             send(b"\x1b[Z")
-            expect("Shift+Tab enters red Bypass",
-                   lambda: bool(status_line()) and footer_has_color("BYPASS", 31))
-            send(b"draft")
-            expect("typing hides the Agents shortcut and keeps BYPASS red",
-                   lambda: "draft" in frame() and not status_line() and footer_has_color("BYPASS", 31))
-            for _ in "draft":
-                send(b"\x7f")
-            expect("clearing the draft restores the Agents shortcut first and keeps BYPASS red",
-                   lambda: "❯ █" in frame() and status_line().startswith("← for agents")
-                   and footer_has_color("BYPASS", 31))
-            send(b"\x1b[Z")
             expect("Shift+Tab enters yellow Plan",
                    lambda: bool(status_line()) and footer_has_color("PLAN", 33))
+            send(b"draft")
+            expect("typing hides the Agents shortcut and keeps Plan yellow",
+                   lambda: "draft" in frame() and not status_line() and footer_has_color("PLAN", 33))
+            for _ in "draft":
+                send(b"\x7f")
+            expect("clearing the draft restores the Agents shortcut first and keeps Plan yellow",
+                   lambda: "❯ █" in frame() and status_line().startswith("← for agents")
+                   and footer_has_color("PLAN", 33))
+            send(b"\x1b[Z")
+            expect("Shift+Tab enters red Bypass",
+                   lambda: bool(status_line()) and footer_has_color("BYPASS", 31))
             send(b"\x1b[Z")
             expect("Shift+Tab cycles back to green Auto",
                    lambda: bool(status_line()) and footer_has_color("AUTO", 32))

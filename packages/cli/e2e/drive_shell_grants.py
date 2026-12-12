@@ -188,7 +188,10 @@ def first_session(terminal, server, work, ahead):
     terminal.wait_for(PROMPT, start)
     lines = terminal.visible(start).splitlines()
     title = next(i for i, line in enumerate(lines) if PROMPT in line)
-    last_tool = max(i for i, line in enumerate(lines[:title]) if "↳" in line)
+    last_tool = max(
+        i for i, line in enumerate(lines[:title])
+        if any(marker in line for marker in ("↳", "⎿", "⏺ Bash"))
+    )
     check(title - last_tool <= 2, "the confirmation title is within one blank row of the last tool result")
     deny_with_feedback(terminal, start)
     done(terminal, "spacing", start)

@@ -242,10 +242,12 @@ os.write(fd, b"y")  # Yes, proceed
 expect(wait_for(lambda: count >= 40 and pathlib.Path(WORK, "perm.txt").exists(), drain) and wait_text("任务完成，这是最终答案。", before), "approved write completed")
 expect(pathlib.Path(WORK, "perm.txt").read_text(encoding="utf-8") == "hi", "approved file content")
 
-# Shift+Tab switches from Auto to Bypass without an active Plan handoff.
+# Shift+Tab cycles Auto → Plan → Bypass.
 before = len(out)
 os.write(fd, b"\x1b[Z")
-expect(wait_text("BYPASS", before), "Shift+Tab selects Bypass from Auto")
+expect(wait_text("PLAN", before), "Shift+Tab selects Plan from Auto")
+os.write(fd, b"\x1b[Z")
+expect(wait_text("BYPASS", before), "Shift+Tab selects Bypass from Plan")
 
 # 阶段 B：bypass 模式 → write 工具不再弹确认
 before = len(out)

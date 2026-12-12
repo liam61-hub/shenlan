@@ -140,7 +140,9 @@ class Terminal:
         suffix = text.rsplit(" ", 1)[-1]
         os.write(self.fd, b"\x1b[200~" + text.encode() + b"\x1b[201~")
         self.expect("draft receives the paste", lambda: suffix in self.preview())
+        before_submit = len(self.output)
         os.write(self.fd, b"\r")
+        return before_submit
 
     def resize(self, columns, rows):
         before = len(self.frames())
@@ -192,8 +194,9 @@ def verify(columns, rows, light, directory):
     fixture = Fixture(directory)
     try:
         terminal = Terminal(fixture, columns, rows, light)
-        terminal.submit("Render the transcript fixture " + ("中文👩🏽‍💻" * 30) + " end-of-user-message")
-        terminal.expect("user content after 120 characters survives", lambda: "end-of-user-message" in plain(terminal.static()))
+        user_message_start = terminal.submit("Render the transcript fixture " + ("中文👩🏽‍💻" * 30) + " end-of-user-message")
+        terminal.expect("user content after 120 characters survives submission",
+                        lambda: "end-of-user-message" in clean_text(terminal.output[user_message_start:]))
         terminal.expect("paragraph before newline", lambda: "Paragraph starts" in terminal.preview())
         fixture.gates[0].set()
         terminal.expect("table row before table closes", lambda: "pipe|label" in terminal.preview())
