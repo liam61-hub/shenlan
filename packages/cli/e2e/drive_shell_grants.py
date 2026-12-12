@@ -281,7 +281,7 @@ def exercise_grants(root, node, work, source, home, server):
         assert_paragraphs(history)
         lines = history.splitlines()
         user = next(i for i, line in enumerate(lines) if "❯ 请执行 exact" in line)
-        check(re.search(r"─.*\d\d-\d\d \d\d:\d\d.*─", lines[user - 1]) and not lines[user - 2].strip(),
+        check(re.search(r"━.*\d\d-\d\d \d\d:\d\d.*━", lines[user - 1]) and not lines[user - 2].strip(),
               "a restored turn starts with one blank row and its divider touches the user message")
         terminal.exit()
 

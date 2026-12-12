@@ -200,9 +200,12 @@ class Terminal:
         return session[1].decode()
 
     def check_frames(self):
-        assert self.frames() and all(
-            frame["text"].count("\n") < frame["rows"] for frame in self.frames()
-        ), "Ink dynamic frame must stay below PTY rows"
+        frames = self.frames()
+        oversized = [
+            (frame["columns"], frame["rows"], frame["text"].count("\n"), plain(frame["text"])[:240])
+            for frame in frames if frame["text"].count("\n") >= frame["rows"]
+        ]
+        assert frames and not oversized, f"Ink dynamic frame must stay below PTY rows: {oversized!r}"
         assert not re.search(rb"\x1b\[(?:[23]J|\?1049h)", self.output), "PTY screen/scrollback cleared"
         print("PASS frame height and native scrollback", flush=True)
 
