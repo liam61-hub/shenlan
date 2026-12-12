@@ -12,8 +12,13 @@ import {
   removeMemoryIndex,
   globalMemoryDir,
   projectMemoryDir,
+  listCollaborationPreferences,
+  removeCollaborationPreference,
+  updateCollaborationPreference,
+  type CollaborationPreference,
+  type Lang,
+  type ShenlanConfig,
 } from '@shenlan/core';
-import type { ShenlanConfig } from '@shenlan/core';
 
 export interface MemoryListEntry {
   name: string;
@@ -91,10 +96,16 @@ export function openMemoryDir(cwd = process.cwd()): Promise<{ opened: boolean; m
 export function editMemory(
   name: string,
   cwd = process.cwd(),
+  language: Lang = 'en',
 ): Promise<{ opened: boolean; message?: string }> {
   const entry = listMemories(cwd).find((e) => e.name === name);
   if (!entry) {
-    return Promise.resolve({ opened: false, message: `未找到记忆 "${name}"（/memory list 查看）` });
+    return Promise.resolve({
+      opened: false,
+      message: language === 'zh-CN'
+        ? `未找到记忆 "${name}"（/memory list 查看）`
+        : `Memory "${name}" not found (run /memory list to view)`,
+    });
   }
   const dir = entry.scope === 'project' ? projectMemoryDir(cwd) : globalMemoryDir();
   const file = join(dir, `${name}.md`);
@@ -114,4 +125,130 @@ export function editMemory(
       resolve({ opened: false, message: (err as Error).message });
     }
   });
+}
+
+function formatPreferenceEntry(pref: CollaborationPreference, language: Lang): string {
+  const evidence = pref.evidenceSummary.join('; ');
+  const confirmed = pref.lastConfirmedAt ?? (language === 'zh-CN' ? '未确认' : 'unconfirmed');
+  const lines = [
+    `  [${pref.id}] (${pref.scope}, ${pref.status}) ${pref.condition} -> ${pref.behavior}`,
+    language === 'zh-CN'
+      ? `    依据: ${evidence} | 置信度: ${pref.confidence.toFixed(2)} | 最近确认: ${confirmed}`
+      : `    Evidence: ${evidence} | Confidence: ${pref.confidence.toFixed(2)} | Last confirmed: ${confirmed}`,
+  ];
+  if (pref.exception) {
+    lines.push(language === 'zh-CN' ? `    例外: ${pref.exception}` : `    Except: ${pref.exception}`);
+  }
+  return lines.join('\n');
+}
+
+/** Handle `/memory preferences`, `/memory forget <id>`, and `/memory correct <id> <behavior>`. */
+export async function memoryPreferencesCommand(
+  rawArgs: string,
+  cwd = process.cwd(),
+  language: Lang = 'en',
+): Promise<{ content: string; kind: 'info' | 'success' | 'warning' | 'error' } | null> {
+  const trimmed = rawArgs.trim();
+  const [sub = '', ...rest] = trimmed.split(/\s+/u);
+  const subLower = sub.toLowerCase();
+  if (subLower !== 'preferences' && subLower !== 'forget' && subLower !== 'correct') {
+    return null;
+  }
+
+  if (subLower === 'preferences') {
+    const projectPrefs = listCollaborationPreferences('project', cwd);
+    const userPrefs = listCollaborationPreferences('user');
+    if (projectPrefs.error || userPrefs.error) {
+      return {
+        kind: 'error',
+        content: language === 'zh-CN' ? '  无法读取协作偏好存储。' : '  Could not read collaboration preferences.',
+      };
+    }
+    const all = [...projectPrefs.preferences, ...userPrefs.preferences];
+    if (all.length === 0) {
+      return {
+        kind: 'info',
+        content: language === 'zh-CN' ? '  暂无协作偏好。' : '  No collaboration preferences stored.',
+      };
+    }
+    return {
+      kind: 'info',
+      content: all.map(pref => formatPreferenceEntry(pref, language)).join('\n'),
+    };
+  }
+
+  if (subLower === 'forget') {
+    const id = rest[0] ?? '';
+    if (!id) {
+      return {
+        kind: 'warning',
+        content: language === 'zh-CN' ? '  用法：/memory forget <id>' : '  Usage: /memory forget <id>',
+      };
+    }
+    let lastError: unknown;
+    let removed = false;
+    for (const [scope, proj] of [['project', cwd], ['user', undefined]] as const) {
+      try {
+        if (await removeCollaborationPreference(id, scope, proj)) {
+          removed = true;
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (removed) {
+      return {
+        kind: 'success',
+        content: language === 'zh-CN' ? `  已遗忘偏好 ${id}。` : `  Forgotten preference ${id}.`,
+      };
+    }
+    if (lastError) {
+      return {
+        kind: 'error',
+        content: `  ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      };
+    }
+    return {
+      kind: 'warning',
+      content: language === 'zh-CN' ? `  未找到偏好 "${id}"。` : `  Preference "${id}" not found.`,
+    };
+  }
+
+  const id = rest[0] ?? '';
+  const behavior = trimmed.replace(/^correct\s+\S+\s*/iu, '').trim();
+  if (!id || !behavior) {
+    return {
+      kind: 'warning',
+      content: language === 'zh-CN'
+        ? '  用法：/memory correct <id> <行为>'
+        : '  Usage: /memory correct <id> <behavior>',
+    };
+  }
+  let lastError: unknown;
+  for (const [scope, proj] of [['project', cwd], ['user', undefined]] as const) {
+    try {
+      const updated = await updateCollaborationPreference(id, behavior, scope, proj);
+      if (updated) {
+        return {
+          kind: 'success',
+          content: language === 'zh-CN'
+            ? `  已更新偏好 ${updated.id}（${updated.scope}）：${updated.behavior}`
+            : `  Updated preference ${updated.id} (${updated.scope}): ${updated.behavior}`,
+        };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (lastError) {
+    return {
+      kind: 'error',
+      content: `  ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    };
+  }
+  return {
+    kind: 'warning',
+    content: language === 'zh-CN' ? `  未找到偏好 "${id}"。` : `  Preference "${id}" not found.`,
+  };
 }

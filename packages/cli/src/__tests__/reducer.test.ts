@@ -97,7 +97,7 @@ describe('reducer 后台任务 UI 状态（BG_TASK_START / BG_TASK_DONE）', () 
 
   it('CLEAR_SESSION 清空 bgTasks', () => {
     let s = reducer(baseState(), { type: 'BG_TASK_START', id: 'bg-1', goal: 'g' });
-    s = reducer(s, { type: 'CLEAR_SESSION' });
+    s = reducer(s, { type: 'CLEAR_SESSION', language: 'en' });
     expect(s.bgTasks).toHaveLength(0);
   });
 });
@@ -230,7 +230,7 @@ describe('reducer TOOL_DONE（工具步骤固化）', () => {
 });
 
 describe('messagesToHistory（恢复 Shell 摘要）', () => {
-  it('只合并会话记录中相邻的同命令 Shell 结果', () => {
+  it('verbose 模式只合并会话记录中相邻的同命令 Shell 结果', () => {
     const history = messagesToHistory([
       { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'shell', arguments: '{"command":"git status"}' } }] },
       { role: 'tool', tool_call_id: 's1', content: ' M a\n' },
@@ -240,13 +240,35 @@ describe('messagesToHistory（恢复 Shell 摘要）', () => {
       { role: 'tool', tool_call_id: 'r1', content: 'read a.ts: 2 lines' },
       { role: 'assistant', content: null, tool_calls: [{ id: 's3', type: 'function', function: { name: 'shell', arguments: '{"command":"git status"}' } }] },
       { role: 'tool', tool_call_id: 's3', content: ' M c\n' },
-    ]);
+    ], { toolOutput: 'verbose' });
 
     expect(history.map(item => item.content)).toEqual([
       'shell git status: +  M b',
       'read a.ts: 2 lines',
       'shell git status: M c',
     ]);
+  });
+
+  it('compact 模式折叠连续探索操作并保留里程碑与关键命令卡片', () => {
+    const history = messagesToHistory([
+      { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'task_progress', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 't1', content: 'Progress recorded: stage started — Audit router' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'shell', arguments: '{"command":"git status"}' } }] },
+      { role: 'tool', tool_call_id: 's1', content: ' M a\n' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read', arguments: '{"file_path":"src/router.ts"}' } }] },
+      { role: 'tool', tool_call_id: 'r1', content: 'read router.ts: 20 lines' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'todo1', type: 'function', function: { name: 'todo_write', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'todo1', content: 'Todos updated' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'test1', type: 'function', function: { name: 'shell', arguments: '{"command":"npm test"}' } }] },
+      { role: 'tool', tool_call_id: 'test1', content: 'Test Files  12 passed (12)' },
+    ], { toolOutput: 'compact', language: 'en' });
+
+    expect(history).toHaveLength(3);
+    expect(history[0]?.milestone).toMatchObject({ kind: 'stage', status: 'started', title: 'Audit router' });
+    expect(history[1]?.exploration).toMatchObject({ reads: 1, searches: 0, commands: 1 });
+    expect(history[1]?.content).toBe('Explored 1 file, 1 command');
+    expect(history[2]?.bashCard).toMatchObject({ command: 'npm test', outcome: 'done' });
+    expect(history[2]?.content).toContain('12 passed');
   });
 });
 
@@ -313,6 +335,34 @@ describe('reducer MODEL_PANEL（/model 面板）', () => {
     const state = baseState({ modelPanel: { models: panelModels, selected: 0, effortDraft: { b: 'default' } } });
     expect(reducer(state, { type: 'MODEL_PANEL_EFFORT', model: 'b', effort: 'high' }).modelPanel?.effortDraft).toEqual({ b: 'high' });
     expect(reducer(state, { type: 'MODEL_PANEL_EFFORT', model: 'unsupported', effort: 'high' })).toBe(state);
+  });
+
+  it('MODEL_PANEL_REFRESH_START / DONE 原地更新模型列表并保留高亮焦点与 effort 草稿', () => {
+    const adjustable = { ...models[2]!, effortLevels: ['low', 'high'] as const } as ModelOption;
+    const initial = baseState({
+      modelPanel: { models: [models[0]!, models[1]!, adjustable], selected: 2, effortDraft: { b: 'high' } },
+    });
+    const refreshing = reducer(initial, { type: 'MODEL_PANEL_REFRESH_START' });
+    expect(refreshing.modelPanel?.refreshing).toBe(true);
+
+    const updatedModels: ModelOption[] = [
+      models[0]!,
+      { kind: 'model', model: 'live-new', provider: 'x', group: 'X', contextWindow: 0, available: true, current: false, tag: 'discovered', priceText: '' },
+      adjustable,
+    ];
+    const done = reducer(refreshing, {
+      type: 'MODEL_PANEL_REFRESH_DONE',
+      models: updatedModels,
+      notice: 'Live models updated (2 available)',
+    });
+    expect(done.modelPanel?.refreshing).toBe(false);
+    expect(done.modelPanel?.selected).toBe(2);
+    expect(done.modelPanel?.effortDraft).toEqual({ b: 'high' });
+    expect(done.modelPanel?.refreshNotice).toBe('Live models updated (2 available)');
+
+    // 面板已关闭时忽略过期异步刷新结果
+    const closed = reducer(baseState(), { type: 'MODEL_PANEL_REFRESH_DONE', models: updatedModels });
+    expect(closed.modelPanel).toBeNull();
   });
 });
 
@@ -498,7 +548,7 @@ describe('reducer TODOS / PLAN（todo_write / update_plan 状态同步）', () =
         slashSuggestions: { matches: ['/m'], selected: 0 },
         notice: '旧提示',
       }),
-      { type: 'CLEAR_SESSION' },
+      { type: 'CLEAR_SESSION', language: 'en' },
     );
 
     expect(next.messages).toEqual([]);
@@ -510,7 +560,12 @@ describe('reducer TODOS / PLAN（todo_write / update_plan 状态同步）', () =
     expect(next.mcpPanel).toBeNull();
     expect(next.slashSuggestions).toBeNull();
     expect(next.staticEpoch).toBe(2);
-    expect(next.notice).toBe('Context cleared — 新会话，输入继续');
+    expect(next.notice).toBe('Context cleared — new session, ready for input');
+  });
+
+  it('CLEAR_SESSION uses the selected language for its confirmation notice', () => {
+    const next = reducer(baseState(), { type: 'CLEAR_SESSION', language: 'zh-CN' });
+    expect(next.notice).toBe('上下文已清空 — 新会话已就绪，可继续输入');
   });
 
   it('STATIC_RESET 递增 staticEpoch（/clear 后 Static 重挂载）', () => {
@@ -686,12 +741,19 @@ describe('reducer KEYS_PANEL（/keys 密钥面板）', () => {
 
   it('KEYS_PANEL_DELETED 恢复未配置态', () => {
     const opened = reducer(baseState(), { type: 'KEYS_PANEL_OPEN', providers });
-    const next = reducer(opened, {
+    const nextEn = reducer(opened, {
+      type: 'KEYS_PANEL_DELETED',
+      provider: 'deepseek',
+      notice: 'deepseek deleted',
+    });
+    expect(nextEn.keysPanel?.providers[0]).toMatchObject({ masked: '(not configured)', configured: false });
+    const nextZh = reducer(opened, {
       type: 'KEYS_PANEL_DELETED',
       provider: 'deepseek',
       notice: 'deepseek 已删除',
+      language: 'zh-CN',
     });
-    expect(next.keysPanel?.providers[0]).toMatchObject({ masked: '(未配置)', configured: false });
+    expect(nextZh.keysPanel?.providers[0]).toMatchObject({ masked: '(未配置)', configured: false });
   });
 
   it('KEYS_PANEL_SCOPE 切换作用域', () => {
@@ -713,24 +775,34 @@ describe('reducer KEYS_PANEL（/keys 密钥面板）', () => {
     };
 
     it('pending 清空清单并提示探测中', () => {
-      const next = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true });
-      expect(next.keysPanel?.customModels).toEqual([]);
-      expect(next.keysPanel?.notice).toContain('正在探测');
+      const nextEn = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true });
+      expect(nextEn.keysPanel?.customModels).toEqual([]);
+      expect(nextEn.keysPanel?.notice).toContain('Discovering');
+      const nextZh = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true, language: 'zh-CN' });
+      expect(nextZh.keysPanel?.notice).toContain('正在探测');
     });
 
     it('成功回填清单并按数量提示可按序号选择', () => {
-      const next = reducer(atStep2(), {
+      const nextEn = reducer(atStep2(), {
         type: 'KEYS_PANEL_CUSTOM_PROBE',
         models: ['glm-4-plus', 'glm-4-air'],
       });
-      expect(next.keysPanel?.customModels).toEqual(['glm-4-plus', 'glm-4-air']);
-      expect(next.keysPanel?.notice).toContain('可按序号选择');
+      expect(nextEn.keysPanel?.customModels).toEqual(['glm-4-plus', 'glm-4-air']);
+      expect(nextEn.keysPanel?.notice).toContain('Found 2 models');
+      const nextZh = reducer(atStep2(), {
+        type: 'KEYS_PANEL_CUSTOM_PROBE',
+        models: ['glm-4-plus', 'glm-4-air'],
+        language: 'zh-CN',
+      });
+      expect(nextZh.keysPanel?.notice).toContain('可按序号选择');
     });
 
     it('空清单提示手动输入模型名', () => {
-      const next = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', models: [] });
-      expect(next.keysPanel?.customModels).toEqual([]);
-      expect(next.keysPanel?.notice).toContain('手动输入模型名');
+      const nextEn = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', models: [] });
+      expect(nextEn.keysPanel?.customModels).toEqual([]);
+      expect(nextEn.keysPanel?.notice).toContain('enter a model name');
+      const nextZh = reducer(atStep2(), { type: 'KEYS_PANEL_CUSTOM_PROBE', models: [], language: 'zh-CN' });
+      expect(nextZh.keysPanel?.notice).toContain('手动输入模型名');
     });
 
     it('已离开三步录入（customStep=null）时忽略迟到的探测结果', () => {
@@ -768,7 +840,7 @@ describe('reducer CONFIG_PANEL（/config 交互面板）', () => {
   const rows: ConfigRow[] = [
     { key: 'agent.maxSteps', kind: 'number', display: '80', raw: '80', source: 'default', description: 'Agent loop max steps', secret: false },
     { key: 'balanceCheck.enabled', kind: 'boolean', display: 'true', raw: 'true', source: 'default', description: 'Check DeepSeek account balance at startup (/user/balance)', secret: false },
-    { key: 'permissions.mode', kind: 'enum', display: 'default', raw: 'default', source: 'default', description: 'Permission mode', allowedValues: ['default', 'acceptEdits', 'bypassPermissions'], secret: false },
+    { key: 'permissions.mode', kind: 'enum', display: 'auto', raw: 'auto', source: 'default', description: 'Permission mode', allowedValues: ['auto', 'bypassPermissions'], secret: false },
   ];
 
   it('CONFIG_PANEL_OPEN 打开面板并关闭其他面板，默认项目作用域', () => {
@@ -872,11 +944,16 @@ describe('reducer GOAL（/goal 状态机）', () => {
     expect(paused.goal?.status).toBe('paused');
 
     const idle = reducer(paused, { type: 'TURN_FINISHED', turnId: paused.activeTurn!, outcome: 'cancelled' });
-    const resumed = reducer(idle, { type: 'GOAL_RESUME' });
+    const resumed = reducer(idle, { type: 'GOAL_RESUME', language: 'zh-CN' });
     expect(resumed.goal?.status).toBe('active');
     expect(resumed.messages.at(-1)).toEqual({ role: 'user', content: '继续执行目标：写文档', submittedAt: expect.any(Number) });
     expect(resumed.submitSeq).toBe(set.submitSeq + 1);
     expect(resumed.phase).toBe('thinking');
+
+    const idleEn = reducer(resumed, { type: 'TURN_FINISHED', turnId: resumed.activeTurn!, outcome: 'cancelled' });
+    const pausedEn = reducer(idleEn, { type: 'GOAL_PAUSE' });
+    const resumedEn = reducer(pausedEn, { type: 'GOAL_RESUME', language: 'en' });
+    expect(resumedEn.messages.at(-1)).toEqual({ role: 'user', content: 'Continue goal: 写文档', submittedAt: expect.any(Number) });
   });
 
   it('GOAL_COMPLETE 置 completed', () => {
@@ -898,7 +975,7 @@ describe('reducer GOAL（/goal 状态机）', () => {
 
   it('CLEAR_SESSION 清空 goal', () => {
     const set = reducer(baseState(), { type: 'GOAL_SET', text: 'x' });
-    expect(reducer(set, { type: 'CLEAR_SESSION' }).goal).toBeNull();
+    expect(reducer(set, { type: 'CLEAR_SESSION', language: 'en' }).goal).toBeNull();
   });
 });
 
@@ -981,13 +1058,13 @@ describe('reducer ONBOARDING（首次引导：欢迎 → 配 key → 快速上�
 
   it('CLEAR_SESSION 清空引导状态', () => {
     const opened = reducer(baseState(), { type: 'ONBOARDING_OPEN', providers });
-    expect(reducer(opened, { type: 'CLEAR_SESSION' }).onboarding).toBeNull();
+    expect(reducer(opened, { type: 'CLEAR_SESSION', language: 'en' }).onboarding).toBeNull();
   });
 });
 
 describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复）', () => {
   it('COMPLETE 清理 todos 与 plan（非 plan 模式）', () => {
-    setMode('default');
+    setMode('auto');
     const next = reducer(baseState({
       todos: [{ content: 'a', status: 'pending' }],
       plan: [{ step: 'b', status: 'in_progress' }],
@@ -998,7 +1075,7 @@ describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复�
   });
 
   it('ERROR 同样清理 todos 与 plan（非 plan 模式）', () => {
-    setMode('default');
+    setMode('auto');
     const next = reducer(baseState({
       todos: [{ content: 'a', status: 'pending' }],
       plan: [{ step: 'b', status: 'in_progress' }],
@@ -1019,21 +1096,21 @@ describe('reducer 任务结束清理 todo/plan（上次任务列表残留修复�
       expect(next.todos).toHaveLength(1);
       expect(next.plan).toHaveLength(1);
     } finally {
-      setMode('default');
+      setMode('auto');
     }
   });
 });
 
 describe('reducer SET_NOTICE（/clear 确认提示：紧贴输入框，提交清除）', () => {
   it('SET_NOTICE 设置提示，CLEAR_CONTEXT 清空', () => {
-    const set = reducer(baseState(), { type: 'SET_NOTICE', text: 'Context cleared — 新会话，输入继续' });
-    expect(set.notice).toBe('Context cleared — 新会话，输入继续');
+    const set = reducer(baseState(), { type: 'SET_NOTICE', text: 'Context cleared — new session, ready for input' });
+    expect(set.notice).toBe('Context cleared — new session, ready for input');
     const cleared = reducer(set, { type: 'CLEAR_CONTEXT' });
     expect(cleared.notice).toBeNull();
   });
 
   it('SUBMIT_INPUT 清除提示（进入新一轮对话）', () => {
-    const next = reducer(baseState({ notice: 'Context cleared — 新会话，输入继续' }), {
+    const next = reducer(baseState({ notice: 'Context cleared — new session, ready for input' }), {
       type: 'SUBMIT_INPUT',
       input: '新问题',
     });
@@ -1176,7 +1253,7 @@ describe('interactive message queue', () => {
     expect(userMessages(drain(compacted))).toEqual(['after compression']);
 
     const oldTurn = submit(submit(baseState(), 'old'), 'old queue');
-    const cleared = reducer(oldTurn, { type: 'CLEAR_SESSION' });
+    const cleared = reducer(oldTurn, { type: 'CLEAR_SESSION', language: 'en' });
     expect(cleared.queue).toEqual([]);
     expect(cleared.messages).toEqual([]);
     const fresh = submit(cleared, 'new');
@@ -1209,5 +1286,73 @@ describe('interactive message queue', () => {
       expect(reducer(state, { type: 'GOAL_RESUME' }).goal?.status).toBe('paused');
       expect(reducer(state, { type: 'GOAL_SET', text: 'new' }).goal?.text).toBe('old');
     }
+    expect(reducer(active, { type: 'GOAL_SET', text: 'new', language: 'en' }).history.at(-1)?.content).toContain('Wait for the active task');
+    expect(reducer(active, { type: 'GOAL_SET', text: 'new', language: 'zh-CN' }).history.at(-1)?.content).toContain('当前任务或队列运行中');
+    expect(reducer(active, { type: 'COMPACT_START', language: 'en' }).history.at(-1)?.content).toContain('Agent is running');
+    expect(reducer(active, { type: 'COMPACT_START', language: 'zh-CN' }).history.at(-1)?.content).toContain('Agent 运行中');
+  });
+
+  it('immediately sends a draft or queued item on SEND_NOW while idle and paused', () => {
+    const paused = finish(submit(submit(baseState(), 'first'), 'queued'), 'cancelled');
+    expect(paused.queuePaused).toBe(true);
+    expect(paused.activeTurn).toBeNull();
+
+    // Draft takes priority and keeps the earlier paused queue paused.
+    const urgent = reducer(paused, { type: 'SEND_NOW', input: 'urgent draft' });
+    expect(userMessages(urgent)).toEqual(['first', 'urgent draft']);
+    expect(urgent.queue).toEqual(['queued']);
+    expect(urgent.queuePaused).toBe(true);
+    expect(urgent.activeTurn).toBe(2);
+
+    // Empty input on idle paused queue acts like resume-and-send immediately.
+    const urgentDone = finish(urgent, 'completed');
+    expect(urgentDone.queuePaused).toBe(true);
+    const resumed = reducer(urgentDone, { type: 'SEND_NOW' });
+    expect(userMessages(resumed)).toEqual(['first', 'urgent draft', 'queued']);
+    expect(resumed.queue).toEqual([]);
+    expect(resumed.queuePaused).toBe(false);
+    expect(resumed.activeTurn).toBe(3);
+  });
+
+  it('interrupts an active turn on SEND_NOW and starts the next item after cancellation settles', () => {
+    const active = submit(submit(baseState({ goal: { text: 'goal', status: 'active' } }), 'running'), 'waiting');
+    const interrupting = reducer(active, { type: 'SEND_NOW', input: 'urgent', liveInputs: ['live'] });
+    expect(interrupting.turnStopping).toBe(true);
+    expect(interrupting.sendNowPending).toBe(true);
+    expect(interrupting.queue).toEqual(['urgent', 'waiting', 'live']);
+    expect(interrupting.inputValue).toBe('');
+
+    const finished = reducer(interrupting, {
+      type: 'TURN_FINISHED',
+      turnId: active.activeTurn!,
+      outcome: 'cancelled',
+      error: 'Interrupted',
+    });
+    expect(finished.activeTurn).toBeNull();
+    expect(finished.queuePaused).toBe(false);
+    expect(finished.sendNowPending).toBe(false);
+    expect(finished.error).toBeNull();
+    expect(finished.goal?.status).toBe('active');
+
+    const started = drain(finished);
+    expect(userMessages(started)).toEqual(['running', 'urgent']);
+    expect(started.queue).toEqual(['waiting', 'live']);
+  });
+
+  it('lets an explicit STOP_TURN cancel a pending SEND_NOW before TURN_FINISHED arrives', () => {
+    const active = submit(submit(baseState(), 'running'), 'waiting');
+    const interrupting = reducer(active, { type: 'SEND_NOW' });
+    const stopped = reducer(interrupting, { type: 'STOP_TURN' });
+    expect(stopped.sendNowPending).toBe(false);
+
+    const finished = reducer(stopped, {
+      type: 'TURN_FINISHED',
+      turnId: active.activeTurn!,
+      outcome: 'cancelled',
+      error: 'Interrupted',
+    });
+    expect(finished.queuePaused).toBe(true);
+    expect(finished.error).toBe('Interrupted');
+    expect(drain(finished)).toBe(finished);
   });
 });

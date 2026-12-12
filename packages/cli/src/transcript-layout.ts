@@ -260,7 +260,7 @@ function renderBlock(token: Token, inner: Token[], width: number, layout: Layout
       return code ? [...label, ...wrap(highlight(code, language, light), width)] : label;
     }
     case 'hr':
-      return [chalk.dim('─'.repeat(width))];
+      return [chalk.dim('┄'.repeat(Math.min(width, 24)))];
     case 'transcript_math_block':
       return token.content ? wrap([span(mathToUnicode(token.content), accent)], width) : [];
     default:

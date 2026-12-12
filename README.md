@@ -435,7 +435,7 @@ npm run clean
 
 ## Version
 
-Current version: **v0.6.0** — version history per [CHANGELOG.md](./CHANGELOG.md)
+Current version: **v0.7.1** — version history per [CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 

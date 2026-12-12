@@ -20,6 +20,8 @@ export interface AuditEvent {
   rule: string;
   /** Identifier of a saved Shell grant, when one was involved. */
   grantId?: string;
+  /** Identifier of a matched scoped permission rule. */
+  permissionRuleId?: string;
   /** 结果三态：allowed（放行执行）/ denied（用户拒绝）/ blocked（策略拦截） */
   result: 'allowed' | 'denied' | 'blocked';
 }
@@ -49,6 +51,8 @@ export function recordAuditEvent(
     rule: ev.rule,
     result: ev.result,
     grantId: ev.grantId && /^[a-f0-9-]{36}$/u.test(ev.grantId) ? ev.grantId : undefined,
+    permissionRuleId: ev.permissionRuleId && /^[A-Za-z0-9._-]{1,128}$/u.test(ev.permissionRuleId)
+      ? ev.permissionRuleId : undefined,
   });
   appendFileSync(auditLogPath(cwd), line + '\n', 'utf-8');
 }

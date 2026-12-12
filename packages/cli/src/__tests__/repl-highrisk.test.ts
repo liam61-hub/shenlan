@@ -96,7 +96,7 @@ describe('高危命令预检（repl）', () => {
   });
 
   afterEach(() => {
-    setMode('default');
+    setMode('auto');
   });
 
   it('highRiskActions=deny（默认）：高危命令不弹确认、直接拦截、不执行', async () => {

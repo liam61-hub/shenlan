@@ -86,8 +86,8 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
   'permissions.mode': {
     type: 'string',
     description: { en: 'Permission mode', zh: '权限模式' },
-    allowedValues: ['default', 'acceptEdits', 'bypassPermissions'],
-    default: 'default',
+    allowedValues: ['auto', 'bypassPermissions'],
+    default: 'auto',
   },
   'routing.policy': {
     type: 'string',
@@ -185,6 +185,15 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
     },
     default: true,
   },
+  'ui.toolOutput': {
+    type: 'string',
+    description: {
+      en: 'Task execution output density: compact (milestones first, folded exploration) / verbose (every tool call)',
+      zh: '任务执行过程输出详略：compact（里程碑优先、折叠零散探索）/ verbose（逐条输出）',
+    },
+    allowedValues: ['compact', 'verbose'],
+    default: 'compact',
+  },
   'balanceCheck.lowBalanceWarnThreshold': {
     type: 'number',
     description: {
@@ -245,6 +254,13 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
     description: {
       en: 'Additional interactive Shell commands subject to read-only validation (array; edit config file)',
       zh: '交互模式的额外 Shell 命令，仍须通过只读校验（数组，编辑配置文件）',
+    },
+  },
+  'planMode.trustedReadOnlyMcpTools': {
+    type: 'string',
+    description: {
+      en: 'MCP tool names trusted as read-only in Plan mode (array; saved globally via prompt or global config)',
+      zh: 'Plan 模式下受信任的只读 MCP 工具清单（数组；可通过弹窗记住或编辑全局配置）',
     },
   },
   'pitfallMemory.injectTopN': {

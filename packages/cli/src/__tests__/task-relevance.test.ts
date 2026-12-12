@@ -6,6 +6,7 @@ import { DEFAULT_CONFIG, CONFIG_KEYS, getNested, loadConfig, resetSessionCost, t
 import { CONFIG_SAMPLE_GLOBAL } from '../../../core/src/config-samples.js';
 import { configCommand } from '../commands/config.js';
 import { classifyTaskRelevance } from '../task-relevance.js';
+import { SHELL_TASK_MESSAGE_NAME } from '../shell-task-monitor.js';
 let dir: string;
 let config: ShenlanConfig;
 const model = 'deepseek-v4-pro';
@@ -49,6 +50,8 @@ it.each([0, 1, 1999, 2000, 2001])('bounds text and excludes private payloads at 
     { role: 'tool', content: 'TOOL_SECRET' },
     { role: 'assistant', content: 'a'.repeat(size), tool_calls: [{ id: 'x', type: 'function', function: { name: 'read', arguments: 'ARG_SECRET' } }] },
     { role: 'user', content: [{ type: 'text', text: 'u'.repeat(size) }, { type: 'image_url', image_url: { url: 'IMAGE_SECRET' } }] },
+    { role: 'user', name: SHELL_TASK_MESSAGE_NAME, content: 'background check' },
+    { role: 'user', name: SHELL_TASK_MESSAGE_NAME, content: 'background completion' },
   ];
   const before = structuredClone(history);
   const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => respond('related')); vi.stubGlobal('fetch', fetcher);

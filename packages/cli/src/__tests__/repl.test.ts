@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Message, ShenlanConfig, StreamCallbacks } from '@shenlan/core';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { getToolDetail } from '../repl.js';
 
 // repl.ts 依赖的 core 模块：mock 掉网络与工具执行，其余保留真实实现
@@ -9,6 +12,7 @@ vi.mock('@shenlan/core', async (importOriginal) => {
     ...actual,
     chatStream: vi.fn(),
     chat: vi.fn().mockRejectedValue(new Error('mock: no network')),
+    createDownloadProgressPathApproval: vi.fn(actual.createDownloadProgressPathApproval),
     executeToolCall: vi.fn(async () => ({
       status: 'executed',
       content: 'y'.repeat(1500),
@@ -24,12 +28,12 @@ vi.mock('@shenlan/core', async (importOriginal) => {
   };
 });
 
-import { chat, chatStream, executeToolCall, getSessionCost, recordUsage, resetSessionCost, messageTextOf } from '@shenlan/core';
+import { chat, chatStream, createDownloadProgressPathApproval, executeToolCall, getSessionCost, recordUsage, resetSessionCost, messageTextOf } from '@shenlan/core';
 import { compactContext, runAgentLoop, resetCompressionState, getCompressionHistory } from '../repl.js';
 import type { AgentCallbacks } from '../repl.js';
 import { resetSessionSticky } from '../router.js';
 import { resetStop } from '../repl.js';
-import { setMode } from '../mode.js';
+import { getMode, setMode } from '../mode.js';
 
 const baseConfig: ShenlanConfig = {
   model: {
@@ -359,13 +363,13 @@ describe('runAgentLoop — 权限模式即时生效', () => {
     resetStop();
     resetSessionSticky();
     resetCompressionState();
-    setMode('default');
+    setMode('auto');
   });
 
   it('default 模式下写工具需要确认（onConfirm 被调用）', async () => {
     const cfg: ShenlanConfig = {
       ...baseConfig,
-      permissions: { mode: 'default', allow: ['read', 'search'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read', 'search'], deny: [] },
     };
     installChatScript([
       () => toolCallMsg('{"file_path":"a.txt"}', 'write'),
@@ -387,7 +391,7 @@ describe('runAgentLoop — 权限模式即时生效', () => {
     setMode('bypassPermissions');
     const cfg: ShenlanConfig = {
       ...baseConfig,
-      permissions: { mode: 'default', allow: ['read', 'search'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read', 'search'], deny: [] },
     };
     installChatScript([
       () => toolCallMsg('{"file_path":"a.txt"}', 'write'),
@@ -790,6 +794,266 @@ describe('shell lifecycle reporting', () => {
     expect(onShellActivity).toHaveBeenCalledTimes(2);
     expect(onShellActivity.mock.calls[1][0]).toMatchObject({ phase: 'finished', failed: true });
   });
+
+  it('only subscribes to Shell commands that request background monitoring', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ command: 'installer', notify_on_completion: true }), 'shell', 'install'),
+      () => toolCallMsg(JSON.stringify({ command: 'echo hello' }), 'shell', 'ordinary'),
+      () => textMsg('Waiting for installer'),
+    ]);
+    const { callbacks } = harness();
+    const watch = vi.fn();
+    callbacks.onBackgroundShellTask = watch;
+    await runAgentLoop('', baseConfig, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }], callbacks);
+
+    expect(vi.mocked(executeToolCall).mock.calls[0]?.[2].onBackgroundShellTask).toBe(watch);
+    expect(vi.mocked(executeToolCall).mock.calls[1]?.[2].onBackgroundShellTask).toBeUndefined();
+  });
+
+  it('uses a background completion to verify an install without another user submission', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ command: 'installer --version' }), 'shell', 'verify'),
+      () => textMsg('Installation verified'),
+    ]);
+    const events = [{ id: 'bg-install', status: 'completed', exitCode: 0 }] as const;
+    const { callbacks } = harness();
+    callbacks.takeShellTaskEvents = vi.fn().mockReturnValueOnce(events).mockReturnValue([]);
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' },
+      { role: 'assistant', content: 'Installing in the background' },
+    ];
+    await expect(runAgentLoop('', baseConfig, messages, callbacks, undefined, null, process.cwd(), true)).resolves.toBe('completed');
+
+    const notifications = messages.filter(message => message.name === 'shenlan_shell_task');
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.content).toMatch(/bg-install.*completed/);
+    expect(notifications[0]?.content).toContain('verify');
+    expect(messages.at(-1)?.content).toBe('Installation verified');
+  });
+
+  it('asks for a download choice with measured progress and requires vendor-site verification for manual links', async () => {
+    installChatScript([() => textMsg('Continue in the background, or stop and download manually?')]);
+    const { callbacks } = harness();
+    callbacks.takeShellTaskEvents = vi.fn().mockReturnValueOnce([{
+      id: 'bg-install', status: 'running', attention: true,
+      progress: { state: 'slow', observedBytes: 2_000_000, expectedBytes: 5_000_000, bytesPerSecond: 22_000 },
+    }]).mockReturnValue([]);
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    const notice = messages.find(message => message.name === 'shenlan_shell_task')?.content;
+    expect(notice).toContain('observed size 2000000 / 5000000 bytes');
+    expect(notice).toContain('22000 B/s file growth');
+    expect(notice).toContain('Keep the job running while waiting');
+    expect(notice).toContain('web_search or web_fetch');
+    expect(notice).toContain("verify the vendor's official download page");
+    expect(vi.mocked(executeToolCall)).not.toHaveBeenCalled();
+  });
+
+  it('stops the matching download only after the user explicitly chooses manual download', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ id: 'bg-install' }), 'shell_kill', 'stop-download'),
+      () => toolCallMsg(JSON.stringify({ query: 'ExampleTool official vendor download page' }), 'web_search', 'search-official'),
+      () => textMsg('The official vendor download page is https://vendor.example/download.'),
+    ]);
+    vi.mocked(executeToolCall).mockImplementationOnce(async (name, args, options) => {
+      const decision = await options.additionalDecision?.(name, args as Record<string, unknown>);
+      return decision === 'deny'
+        ? { status: 'blocked', content: 'Tool denied by policy', isError: true }
+        : { status: 'executed', content: 'Killed background command bg-install', isError: false };
+    });
+    vi.mocked(executeToolCall).mockResolvedValueOnce({
+      status: 'executed', content: 'Search result from https://vendor.example/download', isError: false,
+    });
+    const { callbacks } = harness();
+    callbacks.takeShellTaskEvents = vi.fn().mockReturnValueOnce([{
+      id: 'bg-install', status: 'running', attention: true,
+      progress: { state: 'stalled', observedBytes: 2_000_000, expectedBytes: 5_000_000, bytesPerSecond: null },
+    }]).mockReturnValue([]);
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'Install the tool' },
+    ];
+    callbacks.takeLiveInputs = vi.fn().mockReturnValueOnce(['stop and download manually bg-install']).mockReturnValue([]);
+    callbacks.resolveDownloadChoice = vi.fn(() => true);
+    callbacks.authorizeDownloadStop = vi.fn(async (id, selectedId) => id === selectedId ? 'allow' as const : 'deny' as const);
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    expect(vi.mocked(executeToolCall).mock.calls[0]?.[0]).toBe('shell_kill');
+    expect(vi.mocked(executeToolCall).mock.calls[0]?.[1]).toEqual({ id: 'bg-install' });
+    expect(callbacks.resolveDownloadChoice).toHaveBeenCalledWith(
+      'bg-install', 'manual', expect.stringContaining('stop and download manually bg-install'),
+    );
+    expect(messages.some(message => message.role === 'tool' && message.content === 'Killed background command bg-install')).toBe(true);
+    expect(vi.mocked(executeToolCall).mock.calls.map(call => call[0])).toEqual(['shell_kill', 'web_search']);
+    expect(vi.mocked(executeToolCall).mock.calls[1]?.[1]).toMatchObject({ query: expect.stringContaining('official') });
+    expect(messages.at(-1)?.content).toContain('https://vendor.example/download');
+  });
+
+  it('blocks shell_kill for a slow download when the latest user message did not choose manual download', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ id: 'bg-install' }), 'shell_kill', 'stop-download'),
+      () => textMsg('I will keep the job running until you choose what to do.'),
+    ]);
+    vi.mocked(executeToolCall).mockImplementationOnce(async (name, args, options) => {
+      const decision = await options.additionalDecision?.(name, args as Record<string, unknown>);
+      return decision === 'deny'
+        ? { status: 'blocked', content: 'Tool denied by policy', isError: true }
+        : { status: 'executed', content: 'Killed background command bg-install', isError: false };
+    });
+    const { callbacks } = harness();
+    callbacks.takeShellTaskEvents = vi.fn().mockReturnValueOnce([{
+      id: 'bg-install', status: 'running', attention: true,
+      progress: { state: 'slow', observedBytes: 100, expectedBytes: 1000, bytesPerSecond: 1 },
+    }]).mockReturnValue([]);
+    callbacks.resolveDownloadChoice = vi.fn(() => false);
+    callbacks.authorizeDownloadStop = vi.fn(async () => 'deny' as const);
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    expect(callbacks.authorizeDownloadStop).toHaveBeenCalledWith('bg-install', undefined);
+    expect(messages.some(message => message.role === 'tool' && message.content === 'Tool denied by policy')).toBe(true);
+  });
+
+  it('confirms the exact download progress file path even when permissions bypass prompts', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({
+        command: 'node --version',
+        download_progress: { file_path: 'TODO.md' },
+      }), 'shell', 'observe-download'),
+      () => textMsg('The command was started.'),
+    ]);
+    const { callbacks } = harness();
+    const confirm = vi.fn(async () => 'allow');
+    callbacks.onConfirm = confirm;
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'shell', downloadProgressPath: expect.stringMatching(/TODO\.md$/u),
+    }));
+    expect(vi.mocked(executeToolCall).mock.calls[0]?.[2].downloadProgressPathApproval?.path).toMatch(/TODO\.md$/u);
+  });
+
+  it.skipIf(process.platform === 'win32')('asks again when a confirmed local alias resolves to a different file path', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'shenlan-download-alias-'));
+    const actualDirectory = join(directory, 'actual');
+    const aliasDirectory = join(directory, 'alias');
+    mkdirSync(actualDirectory);
+    symlinkSync(actualDirectory, aliasDirectory);
+    const aliasPath = join(aliasDirectory, 'download.part');
+    const canonicalPath = join(realpathSync(actualDirectory), 'download.part');
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({
+        command: 'node --version', download_progress: { file_path: aliasPath },
+      }), 'shell', 'observe-download-alias'),
+      () => textMsg('The command was not started.'),
+    ]);
+    const { callbacks } = harness();
+    const confirm = vi.fn()
+      .mockResolvedValueOnce('allow')
+      .mockResolvedValueOnce('deny');
+    callbacks.onConfirm = confirm;
+
+    try {
+      await runAgentLoop('', baseConfig, [
+        { role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' },
+      ], callbacks);
+
+      expect(confirm).toHaveBeenNthCalledWith(1, expect.objectContaining({ downloadProgressPath: aliasPath }));
+      expect(confirm).toHaveBeenNthCalledWith(2, expect.objectContaining({ downloadProgressPath: canonicalPath }));
+      expect(createDownloadProgressPathApproval).toHaveBeenCalledTimes(1);
+      expect(executeToolCall).not.toHaveBeenCalled();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the exact download path visible if a saved command approval must retry', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({
+        command: 'node --version',
+        download_progress: { file_path: 'TODO.md' },
+      }), 'shell', 'observe-download-retry'),
+      () => textMsg('The command was started.'),
+    ]);
+    const { callbacks } = harness();
+    let confirmations = 0;
+    const confirm = vi.fn(async (info: { downloadProgressPath?: string }) => {
+      expect(info.downloadProgressPath).toMatch(/TODO\.md$/u);
+      return ++confirmations === 1 ? 'remember_exact' : 'allow';
+    });
+    callbacks.onConfirm = confirm;
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('denies a monitored download stop when the model targets a different task ID', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ id: 'bg-other' }), 'shell_kill', 'wrong-download'),
+      () => textMsg('I did not stop the selected download.'),
+    ]);
+    vi.mocked(executeToolCall).mockImplementationOnce(async (name, args, options) => {
+      const decision = await options.additionalDecision?.(name, args as Record<string, unknown>);
+      return decision === 'deny'
+        ? { status: 'blocked', content: 'Tool denied by policy', isError: true }
+        : { status: 'executed', content: 'Stopped', isError: false };
+    });
+    const { callbacks } = harness();
+    callbacks.takeShellTaskEvents = vi.fn().mockReturnValueOnce([{
+      id: 'bg-download', status: 'running', attention: true,
+      progress: { state: 'slow', observedBytes: 10, expectedBytes: 100, bytesPerSecond: 1 },
+    }]).mockReturnValue([]);
+    callbacks.takeLiveInputs = vi.fn().mockReturnValueOnce(['stop and download manually bg-download']).mockReturnValue([]);
+    callbacks.resolveDownloadChoice = vi.fn(() => true);
+    callbacks.authorizeDownloadStop = vi.fn(async () => 'deny' as const);
+    const messages: Message[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Install the tool' }];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    await expect(vi.mocked(executeToolCall).mock.calls[0]?.[2].additionalDecision?.('shell_kill', { id: 'bg-other' })).resolves.toBe('deny');
+    expect(messages.some(message => message.role === 'tool' && message.content === 'Tool denied by policy')).toBe(true);
+  });
+
+  it('binds an explicit manual choice to its named task when multiple downloads need attention', async () => {
+    installChatScript([
+      () => toolCallMsg(JSON.stringify({ id: 'bg-first' }), 'shell_kill', 'stop-first'),
+      () => textMsg('Stopped the selected download.'),
+    ]);
+    vi.mocked(executeToolCall).mockImplementationOnce(async (name, args, options) => {
+      const decision = await options.additionalDecision?.(name, args as Record<string, unknown>);
+      return decision === 'allow'
+        ? { status: 'executed', content: 'Stopped bg-first', isError: false }
+        : { status: 'blocked', content: 'Tool denied by policy', isError: true };
+    });
+    const { callbacks } = harness();
+    callbacks.resolveDownloadChoice = vi.fn(id => id === 'bg-first');
+    callbacks.authorizeDownloadStop = vi.fn(async (id, selectedId) => id === selectedId ? 'allow' : 'deny');
+    const messages: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', name: 'shenlan_shell_task', content: 'Download choice for bg-first: stop or wait.' },
+      { role: 'user', name: 'shenlan_shell_task', content: 'Download choice for bg-second: stop or wait.' },
+      { role: 'user', content: 'stop and download manually bg-first', submittedAt: 100 },
+    ];
+
+    await runAgentLoop('', baseConfig, messages, callbacks);
+
+    expect(callbacks.resolveDownloadChoice).toHaveBeenCalledWith(
+      'bg-first', 'manual', expect.stringContaining('stop and download manually bg-first'),
+    );
+    expect(callbacks.resolveDownloadChoice).not.toHaveBeenCalledWith(
+      'bg-second', expect.anything(), expect.anything(),
+    );
+    expect(callbacks.authorizeDownloadStop).toHaveBeenCalledWith('bg-first', 'bg-first');
+    expect(messages.some(message => message.role === 'tool' && message.content === 'Stopped bg-first')).toBe(true);
+  });
 });
 
 it('preserves the final test summary when polling a background check', async () => {
@@ -868,7 +1132,7 @@ describe('interactive turn outcomes', () => {
     expect(executeToolCall).not.toHaveBeenCalled();
   });
 
-  it('carries an earlier prose plan into a fresh implementation requested by the handoff tool', async () => {
+  it('keeps the earlier prose plan in context after approval through the handoff tool', async () => {
     setMode('plan');
     installChatScript([() => toolCallMsg('{}', 'exit_plan_mode'), () => textMsg('Implemented')]);
     const conversation: Message[] = [
@@ -877,13 +1141,14 @@ describe('interactive turn outcomes', () => {
       { role: 'assistant', content: 'Plan: inspect, update, verify.' }, { role: 'user', content: 'Looks good' },
     ];
     const { callbacks } = harness();
-    callbacks.onConfirm = async () => { setMode('default'); return 'allow_clear'; };
+    callbacks.onConfirm = async () => 'allow';
     await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
-    expect(conversation[1]?.content).toContain('Plan: inspect, update, verify.');
-    expect(conversation.some(m => m.content === 'Old answer')).toBe(false);
+    expect(conversation.some(m => m.content === 'Plan: inspect, update, verify.')).toBe(true);
+    expect(conversation.some(m => m.role === 'tool' && m.content === 'Plan implementation approved.')).toBe(true);
+    expect(getMode()).toBe('auto');
   });
 
-  it('waits for plan approval and implements with fresh context when requested', async () => {
+  it('waits for plan approval and keeps the plan in context during implementation', async () => {
     setMode('plan');
     installChatScript([() => textMsg('The approved plan'), () => textMsg('Implemented')]);
     const conversation: Message[] = [
@@ -891,11 +1156,126 @@ describe('interactive turn outcomes', () => {
       { role: 'assistant', content: 'Previous answer' }, { role: 'user', content: 'Plan request' },
     ];
     const { callbacks } = harness();
-    callbacks.onConfirm = async () => { setMode('default'); return 'allow_clear'; };
+    callbacks.onConfirm = async () => 'allow';
     await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
-    expect(conversation).toHaveLength(3);
-    expect(conversation[1]?.content).toContain('The approved plan');
-    expect(conversation[1]?.content).toContain('Plan request');
-    expect(conversation.some(m => m.content === 'Previous topic')).toBe(false);
+    expect(conversation.some(m => m.content === 'The approved plan')).toBe(true);
+    expect(conversation.some(m => m.content === 'Plan request')).toBe(true);
+    expect(conversation.at(-1)?.content).toBe('Implemented');
+    expect(getMode()).toBe('auto');
+  });
+
+  it('returns plan feedback to the model through the handoff tool and stays in Plan', async () => {
+    setMode('plan');
+    installChatScript([
+      () => toolCallMsg('{}', 'exit_plan_mode'),
+      () => toolCallMsg('{}', 'exit_plan_mode'),
+      () => textMsg('Implemented'),
+    ]);
+    const conversation: Message[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'Plan request' },
+    ];
+    const { callbacks } = harness();
+    const answers = ['deny_feedback:use pnpm instead', 'allow'];
+    callbacks.onConfirm = vi.fn(async () => answers.shift()!);
+    await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
+    expect(callbacks.onConfirm).toHaveBeenCalledTimes(2);
+    expect(conversation.some(m => m.role === 'tool'
+      && typeof m.content === 'string' && m.content.includes('use pnpm instead'))).toBe(true);
+    expect(getMode()).toBe('auto');
+  });
+
+  it('returns plan feedback after a prose-only plan and offers the handoff again', async () => {
+    setMode('plan');
+    installChatScript([() => textMsg('Plan: step one'), () => textMsg('Plan: revised'), () => textMsg('Implemented')]);
+    const conversation: Message[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'Plan request' },
+    ];
+    const { callbacks } = harness();
+    const answers = ['deny_feedback:add a rollback step', 'allow'];
+    callbacks.onConfirm = vi.fn(async () => answers.shift()!);
+    await expect(runAgentLoop('', baseConfig, conversation, callbacks)).resolves.toBe('completed');
+    expect(callbacks.onConfirm).toHaveBeenCalledTimes(2);
+    expect(conversation.some(m => m.role === 'user'
+      && typeof m.content === 'string' && m.content.includes('add a rollback step'))).toBe(true);
+    expect(getMode()).toBe('auto');
+  });
+});
+
+describe('parallel agent tool calls in runAgentLoop', () => {
+  beforeEach(() => {
+    setMode('bypassPermissions');
+    resetCompressionState();
+    resetSessionCost();
+    resetSessionSticky();
+    vi.mocked(executeToolCall).mockReset();
+  });
+
+  afterEach(() => {
+    setMode('auto');
+  });
+
+  it('executes contiguous agent calls concurrently and appends tool results in call order', async () => {
+    const activeGoals: string[] = [];
+    let maxConcurrent = 0;
+    const resolvers = new Map<string, (res: { status: 'executed'; content: string; isError: boolean }) => void>();
+
+    vi.mocked(executeToolCall).mockImplementation((toolName, rawArgs) => {
+      expect(toolName).toBe('agent');
+      const goal = String((rawArgs as { goal?: unknown }).goal ?? '');
+      activeGoals.push(goal);
+      maxConcurrent = Math.max(maxConcurrent, activeGoals.length);
+      return new Promise(resolve => {
+        resolvers.set(goal, (res) => {
+          const idx = activeGoals.indexOf(goal);
+          if (idx >= 0) activeGoals.splice(idx, 1);
+          resolve(res);
+        });
+      });
+    });
+
+    installChatScript([
+      () => ({
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'ag-1', type: 'function', function: { name: 'agent', arguments: JSON.stringify({ goal: 'A', task: 'tA' }) } },
+          { id: 'ag-2', type: 'function', function: { name: 'agent', arguments: JSON.stringify({ goal: 'B', task: 'tB' }) } },
+          { id: 'ag-3', type: 'function', function: { name: 'agent', arguments: JSON.stringify({ goal: 'C', task: 'tC' }) } },
+        ],
+      }),
+      () => textMsg('All 3 completed'),
+    ]);
+
+    const conversation: Message[] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'Explore three modules' },
+    ];
+    const doneOrder: string[] = [];
+    const { callbacks } = harness();
+    callbacks.onToolDone = (id) => doneOrder.push(id);
+
+    const loopPromise = runAgentLoop('', baseConfig, conversation, callbacks);
+
+    // Wait until all 3 agent calls are active concurrently before resolving any
+    await vi.waitFor(() => {
+      expect(resolvers.size).toBe(3);
+    });
+    expect(maxConcurrent).toBe(3);
+
+    // Resolve in reverse order (C -> B -> A) to verify UI updates live while messages stay ordered
+    resolvers.get('C')!({ status: 'executed', content: 'result C', isError: false });
+    resolvers.get('B')!({ status: 'executed', content: 'result B', isError: false });
+    resolvers.get('A')!({ status: 'executed', content: 'result A', isError: false });
+
+    await expect(loopPromise).resolves.toBe('completed');
+    expect(doneOrder).toEqual(['ag-3', 'ag-2', 'ag-1']);
+
+    const toolMsgs = conversation.filter(m => m.role === 'tool');
+    expect(toolMsgs.map(m => ({ id: m.tool_call_id, content: m.content }))).toEqual([
+      { id: 'ag-1', content: 'result A' },
+      { id: 'ag-2', content: 'result B' },
+      { id: 'ag-3', content: 'result C' },
+    ]);
+    expect(conversation.at(-1)?.content).toBe('All 3 completed');
   });
 });

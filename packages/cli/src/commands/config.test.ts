@@ -246,7 +246,7 @@ describe('buildConfigRows / configPanelSet / configPanelUnset / reloadConfigInPl
     expect(rows.length).toBeGreaterThan(30);
     expect(byKey.get('balanceCheck.enabled')?.kind).toBe('boolean');
     expect(byKey.get('permissions.mode')?.kind).toBe('enum');
-    expect(byKey.get('permissions.mode')?.allowedValues).toEqual(['default', 'acceptEdits', 'bypassPermissions']);
+    expect(byKey.get('permissions.mode')?.allowedValues).toEqual(['auto', 'bypassPermissions']);
     expect(byKey.get('agent.maxSteps')?.kind).toBe('number');
     expect(byKey.get('actionSafety.protectedPaths')?.kind).toBe('array');
     expect(byKey.get('model.baseUrl')?.secret).toBe(true);

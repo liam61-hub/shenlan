@@ -17,7 +17,7 @@ const baseContext: ContextConfig = {
 
 const baseConfig: ShenlanConfig = {
   model: { baseUrl: '', apiKey: 'k', model: 'deepseek-v4-flash', maxTokens: 8192 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   context: baseContext,
   skills: [],
   mcpServers: [],

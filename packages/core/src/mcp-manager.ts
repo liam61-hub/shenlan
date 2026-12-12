@@ -62,6 +62,7 @@ function registerMcpTool(name: string, def: McpToolDef, client: McpClientLike): 
 
   registerTool({
     name: fullName,
+    mcp: { server: client.name, toolName: name },
     description: `[MCP:${client.name}] ${def.description || name}`,
     annotations: def.annotations,
     inputSchema: (def.inputSchema || { type: 'object', properties: {} }) as {

@@ -37,9 +37,9 @@ export function mcpScopeLabel(scope: ConfigScope, lang: Lang = 'en'): string {
   return MCP_UI[langOf(lang)].scopeLabel(scope);
 }
 
-function splitKV(token: string, flag: string): { key: string; value: string } {
+function splitKV(token: string, flag: string, language: Lang = 'en'): { key: string; value: string } {
   const idx = token.indexOf('=');
-  if (idx <= 0) throw new Error(`${flag} expects KEY=VALUE, got "${token}"`);
+  if (idx <= 0) throw new Error(MCP_COMMAND_UI[langOf(language)].kvExpected(flag, token));
   return { key: token.slice(0, idx), value: token.slice(idx + 1) };
 }
 
@@ -50,7 +50,8 @@ function splitKV(token: string, flag: string): { key: string; value: string } {
  *   add <name> [--scope project|global] [--env K=V]... -- <command> [args...]
  *   add <name> [--scope project|global] --url <url> [--headers K=V]...
  */
-export function parseMcpAdd(tokens: string[]): McpAddSpec {
+export function parseMcpAdd(tokens: string[], language: Lang = 'en'): McpAddSpec {
+  const ui = MCP_COMMAND_UI[langOf(language)];
   const dash = tokens.indexOf('--');
   const pre = dash >= 0 ? tokens.slice(0, dash) : tokens;
   const commandArgs = dash >= 0 ? tokens.slice(dash + 1) : [];
@@ -66,39 +67,39 @@ export function parseMcpAdd(tokens: string[]): McpAddSpec {
     switch (t) {
       case '--scope': {
         const v = pre[++i];
-        if (v !== 'project' && v !== 'global') throw new Error('--scope must be project or global');
+        if (v !== 'project' && v !== 'global') throw new Error(ui.invalidScope);
         scope = v;
         break;
       }
       case '--url':
         url = pre[++i];
-        if (!url) throw new Error('--url requires a value');
+        if (!url) throw new Error(ui.missingUrl);
         break;
       case '--env': {
-        const kv = splitKV(pre[++i] || '', '--env');
+        const kv = splitKV(pre[++i] || '', '--env', language);
         env[kv.key] = kv.value;
         break;
       }
       case '--headers': {
-        const kv = splitKV(pre[++i] || '', '--headers');
+        const kv = splitKV(pre[++i] || '', '--headers', language);
         headers[kv.key] = kv.value;
         break;
       }
       default:
-        if (t.startsWith('-')) throw new Error(`Unknown option: ${t}`);
-        if (name) throw new Error(`Unexpected argument: ${t}`);
+        if (t.startsWith('-')) throw new Error(ui.unknownOption(t));
+        if (name) throw new Error(ui.unexpectedArg(t));
         name = t;
     }
   }
 
-  if (!name) throw new Error('Missing MCP server name (mcp add <name> ...)');
+  if (!name) throw new Error(ui.missingServerName('add'));
 
   let cfg: McpServerConfig;
   if (url) {
     cfg = { name, transport: 'http', url, headers };
   } else {
     if (commandArgs.length === 0) {
-      throw new Error('Missing command after "--" (mcp add <name> -- <command> [args...])');
+      throw new Error(ui.missingCommand);
     }
     cfg = {
       name,
@@ -143,7 +144,7 @@ export async function runMcpSlashCommand(
       reply(formatMcpStatus(listMcpServers(cwd), lang));
       return;
     case 'add': {
-      const spec = parseMcpAdd(rest);
+      const spec = parseMcpAdd(rest, lang);
       const r = await addMcpServer(spec.cfg, spec.scope, cwd);
       const scope = mcpScopeLabel(spec.scope, lang);
       if (r.connected) {
@@ -160,15 +161,15 @@ export async function runMcpSlashCommand(
       for (let i = 0; i < rest.length; i++) {
         if (rest[i] === '--scope') {
           const v = rest[++i];
-          if (v !== 'project' && v !== 'global') throw new Error('--scope must be project or global');
+          if (v !== 'project' && v !== 'global') throw new Error(ui.invalidScope);
           scope = v;
         } else if (!name) {
           name = rest[i];
         } else {
-          throw new Error(`Unexpected argument: ${rest[i]}`);
+          throw new Error(ui.unexpectedArg(rest[i]!));
         }
       }
-      if (!name) throw new Error('Missing MCP server name (mcp remove <name>)');
+      if (!name) throw new Error(ui.missingServerName('remove'));
       const r = await removeMcpServer(name, scope, cwd);
       reply(`  ${ui.removed(name, mcpScopeLabel(scope, lang))}`, r.removed ? 'success' : 'warning');
       return;
@@ -188,7 +189,7 @@ export async function runMcpSlashCommand(
         if (rest[i] === '--scope') { i++; continue; }
         if (!name) name = rest[i];
       }
-      if (!name) throw new Error(`Missing MCP server name (mcp ${op} <name>)`);
+      if (!name) throw new Error(ui.missingServerName(op));
       const r = await setMcpServerEnabled(name, op === 'enable', cwd);
       if (op === 'disable') {
         reply(`  ${ui.disabled(name)}`, 'success');
@@ -206,7 +207,7 @@ export async function runMcpSlashCommand(
         if (rest[i] === '--scope') { i++; continue; }
         if (!name) name = rest[i];
       }
-      if (!name) throw new Error('Missing MCP server name (mcp connect <name>)');
+      if (!name) throw new Error(ui.missingServerName('connect'));
       const r = await connectMcpServer(name, cwd);
       reply(r.connected
         ? `  ${ui.connected(name, r.toolCount)}`
@@ -220,7 +221,7 @@ export async function runMcpSlashCommand(
         if (rest[i] === '--scope') { i++; continue; }
         if (!name) name = rest[i];
       }
-      if (!name) throw new Error('Missing MCP server name (mcp disconnect <name>)');
+      if (!name) throw new Error(ui.missingServerName('disconnect'));
       disconnectMcpServer(name);
       reply(`  ${ui.disconnected(name)}`, 'success');
       return;
@@ -260,7 +261,7 @@ export async function runMcpCommand(argv: string[], language?: Lang): Promise<nu
     }
     case 'add': {
       try {
-        const spec = parseMcpAdd(rest);
+        const spec = parseMcpAdd(rest, lang);
         const r = await addMcpServer(spec.cfg, spec.scope);
         const scope = mcpScopeLabel(spec.scope, lang);
         if (r.connected) {
@@ -287,15 +288,15 @@ export async function runMcpCommand(argv: string[], language?: Lang): Promise<nu
         for (let i = 0; i < rest.length; i++) {
           if (rest[i] === '--scope') {
             const v = rest[++i];
-            if (v !== 'project' && v !== 'global') throw new Error('--scope must be project or global');
+            if (v !== 'project' && v !== 'global') throw new Error(ui.invalidScope);
             scope = v;
           } else if (!name) {
             name = rest[i];
           } else {
-            throw new Error(`Unexpected argument: ${rest[i]}`);
+            throw new Error(ui.unexpectedArg(rest[i]!));
           }
         }
-        if (!name) throw new Error('Missing MCP server name (mcp remove <name>)');
+        if (!name) throw new Error(ui.missingServerName('remove'));
         const r = await removeMcpServer(name, scope);
         console.log(ui.removed(name, mcpScopeLabel(scope, lang), r.configFile));
         return 0;
@@ -322,7 +323,7 @@ export async function runMcpCommand(argv: string[], language?: Lang): Promise<nu
     case 'enable': case 'disable': {
       try {
         const name = rest.find(t => !t.startsWith('--')) || rest[0];
-        if (!name) throw new Error(`Missing MCP server name (mcp ${op} <name>)`);
+        if (!name) throw new Error(ui.missingServerName(op));
         const r = await setMcpServerEnabled(name, op === 'enable');
         if (op === 'disable') {
           console.log(ui.disabled(name));
@@ -344,7 +345,7 @@ export async function runMcpCommand(argv: string[], language?: Lang): Promise<nu
     case 'connect': {
       try {
         const name = rest.find(t => !t.startsWith('--')) || rest[0];
-        if (!name) throw new Error('Missing MCP server name (mcp connect <name>)');
+        if (!name) throw new Error(ui.missingServerName('connect'));
         const r = await connectMcpServer(name);
         if (r.connected) {
           console.log(ui.connected(name, r.toolCount));
@@ -363,7 +364,7 @@ export async function runMcpCommand(argv: string[], language?: Lang): Promise<nu
     case 'disconnect': {
       try {
         const name = rest.find(t => !t.startsWith('--')) || rest[0];
-        if (!name) throw new Error('Missing MCP server name (mcp disconnect <name>)');
+        if (!name) throw new Error(ui.missingServerName('disconnect'));
         disconnectMcpServer(name);
         console.log(ui.disconnected(name));
         return 0;

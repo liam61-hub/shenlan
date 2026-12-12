@@ -3,7 +3,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getTool } from './index.js';
+import { executeToolCall } from './execute.js';
 import { getAvailableTools } from '../context.js';
+import { memorySaveDecision } from '../permission.js';
 import { globalMemoryDir, projectMemoryDir } from '../memory.js';
 import type { ShenlanConfig } from '../config.js';
 
@@ -184,5 +186,58 @@ describe('getAvailableTools 的 memory_save 过滤', () => {
   it('config 缺省时默认开启', () => {
     const tools = getAvailableTools();
     expect(tools.some((t) => t.name === 'memory_save')).toBe(true);
+  });
+});
+
+describe('memory_save execution boundary with Auto Memory off', () => {
+  let tmp: string;
+  let cwd: string;
+  const realConfigDir = process.env.SHENLAN_CONFIG_DIR;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'shenlan-exec-memory-'));
+    cwd = join(tmp, 'proj');
+    mkdirSync(join(cwd, '.shenlan'), { recursive: true });
+    process.env.SHENLAN_CONFIG_DIR = join(tmp, 'global');
+    vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (realConfigDir === undefined) delete process.env.SHENLAN_CONFIG_DIR;
+    else process.env.SHENLAN_CONFIG_DIR = realConfigDir;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const validArgs = { name: 'response-style', description: 'Response style', content: 'Reply concisely.' };
+
+  it('requires one-time confirmation when memoryAutoSave is false and blocks in Plan', async () => {
+    expect(memorySaveDecision(true)).toBe('allow');
+    expect(memorySaveDecision(false)).toBe('needs_confirmation');
+
+    const blocked = await executeToolCall('memory_save', validArgs, {
+      cwd,
+      permissions: baseConfig.permissions,
+      memoryAutoSave: false,
+    });
+    expect(blocked.status).toBe('blocked');
+    expect(existsSync(join(cwd, '.shenlan', 'memory', 'response-style.md'))).toBe(false);
+
+    const approvedOnce = await executeToolCall('memory_save', validArgs, {
+      cwd,
+      permissions: baseConfig.permissions,
+      memoryAutoSave: false,
+      approve: async () => true,
+    });
+    expect(approvedOnce.status).toBe('executed');
+    expect(existsSync(join(cwd, '.shenlan', 'memory', 'response-style.md'))).toBe(true);
+
+    const planBlocked = await executeToolCall('memory_save', validArgs, {
+      cwd,
+      permissions: baseConfig.permissions,
+      memoryAutoSave: true,
+      planPolicy: {},
+    });
+    expect(planBlocked.status).toBe('blocked');
   });
 });

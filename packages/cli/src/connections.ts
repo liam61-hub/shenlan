@@ -15,6 +15,7 @@ import {
   type ShenlanConfig,
 } from '@shenlan/core';
 import { langOf } from './i18n.js';
+import { CONNECTIONS_COMMAND_UI } from './command-ui.js';
 
 type Scope = 'global' | 'project';
 
@@ -33,14 +34,14 @@ const PROBE_TOOL = {
   parameters: { type: 'object', properties: { result: { type: 'string' } }, required: ['result'] },
 };
 
-function parseArgs(args: string[]): ParsedArgs {
+function parseArgs(args: string[], ui: typeof CONNECTIONS_COMMAND_UI['en']): ParsedArgs {
   const positional: string[] = [];
   const values = new Map<string, string>();
   let scope: Scope | undefined;
   for (let index = 0; index < args.length; index++) {
     const token = args[index]!;
     if (token === '--global' || token === '--project') {
-      if (scope) return { positional, values, error: 'Choose only one of --global or --project.' };
+      if (scope) return { positional, values, error: ui.onlyOneScope };
       scope = token === '--global' ? 'global' : 'project';
       continue;
     }
@@ -50,7 +51,7 @@ function parseArgs(args: string[]): ParsedArgs {
     }
     const name = token.slice(2);
     const value = args[index + 1];
-    if (!value || value.startsWith('--')) return { positional, values, error: `Missing value for --${name}.` };
+    if (!value || value.startsWith('--')) return { positional, values, error: ui.missingFlagValue(name) };
     values.set(name, value);
     index++;
   }
@@ -90,13 +91,18 @@ function saveProfile(profile: ModelConnection, scope: Scope, cwd: string): void 
   writeConfigFile(scopePath(scope, cwd), { ...raw, modelConnections: [...profiles, profile] });
 }
 
-function updateProfile(id: string, update: (profile: ModelConnection) => ModelConnection, cwd: string): void {
+function updateProfile(
+  id: string,
+  update: (profile: ModelConnection) => ModelConnection,
+  cwd: string,
+  ui: typeof CONNECTIONS_COMMAND_UI['en'],
+): void {
   const scope = profileScope(id, cwd);
-  if (!scope) throw new Error(`Connection "${id}" was not found.`);
+  if (!scope) throw new Error(ui.notFound(id));
   const raw = readScope(scope, cwd);
   const profiles = profilesFrom(raw);
   const index = profiles.findIndex(profile => profile.id === id);
-  if (index < 0) throw new Error(`Connection "${id}" was not found.`);
+  if (index < 0) throw new Error(ui.notFound(id));
   profiles[index] = update(profiles[index]!);
   writeConfigFile(scopePath(scope, cwd), { ...raw, modelConnections: profiles });
 }
@@ -201,9 +207,10 @@ export async function verifyModelTools(modelConfig: ModelConfig): Promise<boolea
 }
 
 export async function runConnectionsCommand(args: string[], cwd = process.cwd()): Promise<{ message: string; exitCode: number }> {
-  const parsed = parseArgs(args);
   const config = loadConfig(cwd);
   const language = langOf(config.language);
+  const ui = CONNECTIONS_COMMAND_UI[language];
+  const parsed = parseArgs(args, ui);
   const fail = (message: string) => ({ message, exitCode: 2 });
   if (parsed.error) return fail(parsed.error);
   const [subcommand, id] = parsed.positional;
@@ -211,8 +218,8 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
   if (subcommand === 'list') return { message: formatList(config, language), exitCode: 0 };
 
   if (subcommand === 'add') {
-    if (!id || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id)) return fail('Connection id must be 1–64 letters, numbers, hyphens, or underscores.');
-    if (profilesFrom(config as unknown as Record<string, unknown>).some(profile => profile.id === id)) return fail(`Connection "${id}" already exists.`);
+    if (!id || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id)) return fail(ui.invalidId);
+    if (profilesFrom(config as unknown as Record<string, unknown>).some(profile => profile.id === id)) return fail(ui.alreadyExists(id));
     const name = parsed.values.get('name');
     const protocol = parsed.values.get('protocol') as ModelProtocol | undefined;
     const baseUrl = parsed.values.get('base-url');
@@ -224,21 +231,21 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
       ? inferNativeSearch(protocol, baseUrl, model)
       : 'none')) as NativeSearchProtocol;
     const apiKey = keyEnv ? process.env[keyEnv] : undefined;
-    if (!name || !protocol || !baseUrl || !model || !keyEnv) return fail('Missing required option. Run "shenlan connections --help".');
+    if (!name || !protocol || !baseUrl || !model || !keyEnv) return fail(ui.missingRequired);
     if (!name.trim() || !model.trim() || /[\u0000-\u001f\u007f-\u009f]/u.test(name) || /[\u0000-\u001f\u007f-\u009f]/u.test(model)) {
-      return fail('Connection name and model must not contain control characters.');
+      return fail(ui.controlChars);
     }
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) return fail('--api-key-env must be a valid environment variable name.');
-    if (!PROTOCOLS.has(protocol)) return fail('Protocol must be openai-responses, openai-compatible, anthropic, or gemini.');
-    if (!SEARCH_PROTOCOLS.has(nativeSearch)) return fail('Unsupported native search protocol.');
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) return fail(ui.invalidKeyEnv);
+    if (!PROTOCOLS.has(protocol)) return fail(ui.invalidProtocol);
+    if (!SEARCH_PROTOCOLS.has(nativeSearch)) return fail(ui.unsupportedSearch);
     if ((nativeSearch === 'anthropic' && protocol !== 'anthropic') ||
         (nativeSearch === 'gemini' && protocol !== 'gemini') ||
         ((nativeSearch === 'openai-responses' || nativeSearch === 'deepseek' || nativeSearch === 'qwen') && protocol !== 'openai-compatible' && protocol !== 'openai-responses')) {
-      return fail('The selected native search protocol is incompatible with the API protocol.');
+      return fail(ui.incompatibleSearch);
     }
-    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) return fail('--max-tokens must be a positive safe integer.');
-    if (!validateBaseUrl(baseUrl)) return fail('Base URL must be a valid HTTPS URL or a localhost HTTP URL without embedded credentials.');
-    if (!apiKey) return fail(`Environment variable "${keyEnv}" is empty or unavailable.`);
+    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) return fail(ui.invalidMaxTokens);
+    if (!validateBaseUrl(baseUrl)) return fail(ui.invalidBaseUrl);
+    if (!apiKey) return fail(ui.emptyEnvVar(keyEnv));
     const profile: ModelConnection = {
       id,
       name,
@@ -258,9 +265,9 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
     return { message: success, exitCode: 0 };
   }
 
-  if (!id) return fail(`Missing connection id.\n${usage(language)}`);
+  if (!id) return fail(`${ui.missingId}\n${usage(language)}`);
   const profile = profilesFrom(config as unknown as Record<string, unknown>).find(candidate => candidate.id === id);
-  if (!profile) return fail(`Connection "${id}" was not found.`);
+  if (!profile) return fail(ui.notFound(id));
 
   if (subcommand === 'verify') {
     const valid = await verifyProfile(profile, config).catch(() => false);
@@ -270,7 +277,7 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
         : `Connection "${id}" did not pass tool-calling verification and cannot be used as the Agent model.`;
       return fail(message);
     }
-    updateProfile(id, current => ({ ...current, supportsTools: true, verified: true }), cwd);
+    updateProfile(id, current => ({ ...current, supportsTools: true, verified: true }), cwd, ui);
     const message = language === 'zh-CN' ? `连接「${id}」已验证，支持工具调用。` : `Connection "${id}" is verified and supports tool calling.`;
     return { message, exitCode: 0 };
   }
@@ -279,7 +286,7 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
     const scope = parsed.scope ?? profileScope(id, cwd) ?? 'global';
     const globalProfiles = profilesFrom(readScope('global', cwd));
     if (scope === 'global' && !globalProfiles.some(candidate => candidate.id === id)) {
-      return fail(`Connection "${id}" is only available in project scope and cannot be selected globally.`);
+      return fail(ui.projectScopeOnly(id));
     }
     try {
       resolveActiveModelConnection({
@@ -297,18 +304,18 @@ export async function runConnectionsCommand(args: string[], cwd = process.cwd())
   }
 
   if (subcommand === 'remove') {
-    if (config.activeModelConnectionId === id) return fail('Switch to another connection before removing the active connection.');
+    if (config.activeModelConnectionId === id) return fail(ui.cannotRemoveActive);
     const scope = parsed.scope ?? profileScope(id, cwd);
-    if (!scope) return fail(`Connection "${id}" was not found.`);
+    if (!scope) return fail(ui.notFound(id));
     const raw = readScope(scope, cwd);
     const existing = profilesFrom(raw);
     if (!existing.some(candidate => candidate.id === id)) {
-      return fail(`Connection "${id}" is inherited from another scope; remove it from that scope instead.`);
+      return fail(ui.inheritedFromOtherScope(id));
     }
     const next = existing.filter(candidate => candidate.id !== id);
     writeConfigFile(scopePath(scope, cwd), { ...raw, modelConnections: next });
-    return { message: `Removed connection "${id}".`, exitCode: 0 };
+    return { message: ui.removed(id), exitCode: 0 };
   }
 
-  return fail(`Unknown connections command "${subcommand}".\n${usage(language)}`);
+  return fail(`${ui.unknownCommand(subcommand)}\n${usage(language)}`);
 }

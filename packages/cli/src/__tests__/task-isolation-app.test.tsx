@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { render, type Instance } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppContext, type AppContextType } from '../context.js';
-import type { ShenlanConfig } from '@shenlan/core';
+import type { BackgroundShellOutcome, ShenlanConfig } from '@shenlan/core';
 import { clearBackgroundTasks, consumePendingInjections, countRunningBackgroundTasks, startBackgroundTask } from '@shenlan/core';
 import { App } from '../app.js';
 import { useAgentLoop } from '../hooks/useAgentLoop.js';
@@ -34,7 +34,7 @@ let context: AppContextType;
 let app: Instance | undefined;
 const config: ShenlanConfig = {
   model: { baseUrl: 'http://localhost', apiKey: 'fixture', model: 'fixture', maxTokens: 100 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [], mcpServers: [],
 };
 
@@ -118,6 +118,38 @@ describe('mounted task isolation lifecycle', () => {
     })]);
   });
 
+  it('wakes the idle session when its Shell job finishes without new user input', async () => {
+    await mount();
+    let finish!: (outcome: BackgroundShellOutcome) => void;
+    const completion = new Promise<BackgroundShellOutcome>(resolve => { finish = resolve; });
+    const monitor = vi.mocked(useAgentLoop).mock.lastCall?.[0].shellTaskMonitor;
+    expect(monitor).toBeDefined();
+    monitor!.watch({ id: 'bg-install', completion });
+    finish({ id: 'bg-install', status: 'completed', exitCode: 0 });
+
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+    expect(context.state.continuingTurn).toBe(true);
+    expect(context.state.messages.map(message => message.content)).toEqual(['old task']);
+    expect(monitor!.drain()).toEqual([{ id: 'bg-install', status: 'completed', exitCode: 0 }]);
+  });
+
+  it('shows a finished Shell command immediately while model continuation is paused', async () => {
+    await mount();
+    let finish!: (outcome: BackgroundShellOutcome) => void;
+    const completion = new Promise<BackgroundShellOutcome>(resolve => { finish = resolve; });
+    const monitor = vi.mocked(useAgentLoop).mock.lastCall?.[0].shellTaskMonitor;
+    monitor!.watch({ id: 'bg-paused', completion });
+    context.dispatch({ type: 'STOP_TURN' });
+    await vi.waitFor(() => expect(context.state.continuationPaused).toBe(true));
+
+    finish({ id: 'bg-paused', status: 'failed', exitCode: 3 });
+    await vi.waitFor(() => expect(context.state.history.some(item => item.role === 'system' && item.content.includes('bg-paused'))).toBe(true));
+    expect(context.state.activeTurn).toBeNull();
+    context.dispatch({ type: 'QUEUE_RESUME', language: 'en' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+    expect(monitor!.drain()).toEqual([{ id: 'bg-paused', status: 'failed', exitCode: 3 }]);
+  });
+
   it('pauses if an automatic continuation fails before its first request', async () => {
     await mount();
     startBackgroundTask('lookup', 'lookup', async () => ({
@@ -147,6 +179,29 @@ describe('mounted task isolation lifecycle', () => {
     await tick();
     expect(context.state.messages.at(-1)?.content).toBe('second follow-up');
     expect(context.state.submitSeq).toBe(2);
+  });
+
+  it('interrupts an active turn and immediately starts pending live follow-up on sendNowInput', async () => {
+    let finish!: (verdict: string) => void;
+    mocks.classify.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await mount();
+    context.submitUserInput!('first turn');
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(1));
+
+    context.submitUserInput!('urgent follow-up');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await vi.waitFor(() => expect(mocks.pendingInputs).toEqual(['urgent follow-up']));
+
+    const abort = vi.fn();
+    context.sendNowInput!(undefined, undefined, abort);
+    expect(abort).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(context.state.sendNowPending).toBe(true));
+    expect(context.state.queue).toEqual(['urgent follow-up']);
+
+    context.dispatch({ type: 'TURN_FINISHED', turnId: 1, outcome: 'cancelled', error: 'Interrupted' });
+    await vi.waitFor(() => expect(context.state.activeTurn).toBe(2));
+    expect(context.state.messages.at(-1)?.content).toBe('urgent follow-up');
+    expect(context.state.queue).toEqual([]);
   });
 
 });

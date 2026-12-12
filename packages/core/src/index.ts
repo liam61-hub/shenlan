@@ -3,10 +3,10 @@
  *
  * 零 UI 依赖，所有决策逻辑在此实现
  */
-export { loadConfig, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, resolveModelConfig, resolveActiveModelConnection, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, responsesUrl, modelEffortFor, updateConfig, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
+export { loadConfig, loadConfigWithNotices, normalizeLegacyPermissionMode, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, resolveModelConfig, resolveActiveModelConnection, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, responsesUrl, modelEffortFor, updateConfig, trustPlanReadOnlyMcpTool, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
 export { MODEL_CATALOG, catalogModel, catalogModelsByProvider, isVisionModelInCatalog, modelSupportsModality, isThinkingModel, getModelMaxOutputTokens, resolveMaxOutputTokens, DEFAULT_THINKING_OUTPUT_FLOOR, defaultCompactModelFor } from './model-catalog.js';
 export type { CatalogModel, CatalogPrice, LongContextPricing, OutputBudgetOptions } from './model-catalog.js';
-export type { ShenlanConfig, ModelConfig, ModelConnection, ModelProtocol, ReasoningEffort, NativeSearchProtocol, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
+export type { ShenlanConfig, ModelConfig, ModelConnection, ModelProtocol, ReasoningEffort, NativeSearchProtocol, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, UiConfig, ToolOutputMode, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
 export { CONFIG_KEYS, CONFIG_KEY_PREFIXES, lookupConfigKey, parseConfigValue, getNested, setNested, deleteNested, ENV_VARS, descText } from './config-schema.js';
 export type { ConfigKeyMeta, ConfigKeyPrefixRule, ConfigValueError, ParseConfigResult, EnvVarMeta, Lang, BilingualText } from './config-schema.js';
 
@@ -28,7 +28,7 @@ export {
 } from './session.js';
 export type { Session } from './session.js';
 
-export { buildSystemPrompt, getAvailableTools, refreshMemorySection, upgradeLegacySystemPrompt } from './context.js';
+export { buildSystemPrompt, getAvailableTools, refreshCollaborationSection, refreshMemorySection, upgradeLegacySystemPrompt } from './context.js';
 
 export {
   estimateTokens,
@@ -42,8 +42,24 @@ export {
 } from './compression.js';
 export type { CompressV2Options, CompressV2Result } from './compression.js';
 
-export { needsConfirmation, decidePermission, describePermissionMode } from './permission.js';
+export { needsConfirmation, decidePermission, describePermissionMode, memorySaveDecision } from './permission.js';
 export type { PermissionDecision } from './permission.js';
+export { evaluatePermissionRules } from './permission-rules.js';
+export type { PermissionEffect, PermissionScope, PermissionMatcher, PermissionRule, PermissionRequest, PermissionEvaluation } from './permission-rules.js';
+export { validatePermissionRule, canonicalizePermissionPath } from './permission-rules.js';
+export { listPermissionRules, savePermissionRule, revokePermissionRule, PermissionStoreException } from './permission-store.js';
+export type { PermissionStoreError, PermissionRuleList } from './permission-store.js';
+export { scopedToolPermission } from './scoped-tool-permission.js';
+export type { ScopedPermissionContext, ScopedToolPermission } from './scoped-tool-permission.js';
+export {
+  buildCollaborationSection,
+  listCollaborationPreferences,
+  recordPreferenceObservation,
+  relevantCollaborationPreferences,
+  removeCollaborationPreference,
+  updateCollaborationPreference,
+} from './collaboration-memory.js';
+export type { CollaborationPreference, PreferenceObservation, PreferenceObservationResult, PreferenceScope, PreferenceStatus, PreferenceStoreErrorCode } from './collaboration-memory.js';
 
 export { configDir, dataDir, platformId } from './platform.js';
 export { isPathSafe, maskSensitive, isProtectedPath, setSafetyConfig } from './security.js';
@@ -139,6 +155,14 @@ export { validateToolArguments } from './tools/schema-validation.js';
 export type { ArgumentValidationResult } from './tools/schema-validation.js';
 export { executeToolCall } from './tools/execute.js';
 export type { ToolExecutionOptions, ToolExecutionResult, ToolApprovalRequest } from './tools/execute.js';
+export {
+  isPlanToolAllowed,
+  isPlanSensitiveCommand,
+  isPlanSubagentTool,
+  isPlanSubagentVisibleTool,
+  isPlanInteractiveVisibleTool,
+} from './tools/plan-tool-policy.js';
+export type { PlanToolPolicy } from './tools/plan-tool-policy.js';
 export { prepareReadOnlyShell } from './tools/read-only-shell.js';
 export type { ReadOnlyShellCommand } from './tools/read-only-shell.js';
 export { prepareShellCommand, verifyShellCommand, type PreparedShellCommand } from './tools/direct-shell.js';
@@ -148,7 +172,7 @@ export {
   DEFAULT_TOOL_TIMEOUT_MS,
 } from './tools/timeout.js';
 export type { TimeoutToolResult } from './tools/timeout.js';
-export { runSubTask, setAgentConfig, getAgentConfig } from './tools/agent.js';
+export { runSubTask, setAgentConfig, getAgentConfig, setAgentActionRestriction, setAgentPermissions, setAgentPlanPolicy, setAgentRuleContext, createSubTaskReporter } from './tools/agent.js';
 export type { SubTaskProgress, SubTaskResult, SubTaskStatus } from './tools/agent.js';
 export { setActiveModel, getActiveModel } from './tools/web-search.js';
 export { getTodos, clearTodos } from './tools/todo.js';
@@ -158,12 +182,16 @@ export type { TaskProgressEvent, TaskProgressKind, TaskProgressStatus } from './
 export { getPlan, clearPlan } from './tools/plan.js';
 export type { PlanItem, PlanStatus } from './tools/plan.js';
 export { registerExitPlanModeTool, unregisterExitPlanModeTool } from './tools/exit-plan-mode.js';
+export { ASK_USER_QUESTION_TOOL, parseUserQuestions } from './tools/ask-user-question.js';
+export type { UserQuestion, UserQuestionOption } from './tools/ask-user-question.js';
 export { GOAL_COMPLETE_TOOL, registerGoalComplete, unregisterGoalComplete } from './tools/goal.js';
 export { savePlan, renderPlanMarkdown, sanitizePlanTitle } from './plans.js';
 export type { PlanSaveMeta, SavedPlan } from './plans.js';
 export {
   startBackgroundTask,
   trackAgentTask,
+  updateAgentTaskProgress,
+  cancelAgentTask,
   listAgentTasks,
   getAgentTaskEpoch,
   hasPendingInjections,
@@ -179,6 +207,16 @@ export {
 export type { AgentTaskEvent, AgentTaskOrigin, AgentTaskSnapshot, BackgroundRunner, BackgroundInjection, BackgroundEvent } from './background-tasks.js';
 
 export { canExecuteReadOnlyShell, isHighRiskCommand, HIGH_RISK_PATTERNS } from './tools/shell.js';
+export type { BackgroundShellOutcome, BackgroundShellTask } from './tools/shell.js';
+export {
+  formatDownloadProgress,
+  resolveDownloadProgressConfirmationPath,
+  hasRemoteDownloadPathRedirect,
+  createDownloadProgressPathApproval,
+  verifyDownloadProgressPathApproval,
+  type DownloadProgress,
+  type DownloadProgressPathApproval,
+} from './download-progress.js';
 export { IMAGE_MIMES, encodeImageAsDataUrl } from './tools/view-image.js';
 export { setTranscribeRunner, whisperTranscribeRunner } from './tools/transcribe-media.js';
 export type { TranscribeRequest, TranscribeRunner } from './tools/transcribe-media.js';
@@ -194,5 +232,6 @@ export {
   globalPitfallPath,
 } from './pitfall-store.js';
 export type { PitfallEntry } from './pitfall-store.js';
+export { checkHardPitfall } from './tools/hard-pitfall.js';
 
 export { debugLog } from './debug-logger.js';

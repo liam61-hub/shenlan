@@ -157,7 +157,7 @@ describe('runTask — 循环检测', () => {
       ]);
       const result = await runTask('执行操作', {
         ...baseConfig,
-        permissions: { mode: 'default', allow: [], deny: [] },
+        permissions: { mode: 'auto', allow: [], deny: [] },
         actionSafety: { highRiskActions: 'deny', confirmPhrase: 'yes', protectedPaths: [], auditEnabled: false },
       });
 

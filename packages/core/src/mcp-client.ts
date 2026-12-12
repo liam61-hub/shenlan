@@ -4,7 +4,7 @@
  * 协议: MCP (Model Context Protocol) JSON-RPC 2.0
  * 参考: https://spec.modelcontextprotocol.io/
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 // ---- Types ----
@@ -87,6 +87,57 @@ class HttpTransport implements McpTransport {
   close() { /* no-op for HTTP */ }
 }
 
+/**
+ * Windows stdio MCP server 的启动方式（DEP0190 修复）
+ *
+ * 旧实现是 `spawn(command, args, { shell: true })`：直接让 cmd.exe 解析参数。两个后果：
+ *  1. Node 24 报 DEP0190 —— args 不做转义、只按空格拼接，参数里的空格/引号/`&|<>` 会被
+ *     cmd 二次解析，既改变命令语义，也是注入面；
+ *  2. 该 API 形态已弃用，未来大版本会移除。
+ *
+ * 但 Windows 又必须经 cmd.exe 才能解析 `npx` 这类 `.cmd`/`.bat` shim（无 shell 时
+ * CreateProcess 只会补 `.exe`，直接 spawn 会 ENOENT），所以不能简单改成 `shell: false`。
+ *
+ * 因此改为：本模块按 cmd / CommandLineToArgvW 规则给每个参数加引号，拼成**一条**命令行，
+ * 再以「单条命令字符串 + shell」启动。参数不再裸露拼接，也不再触发 DEP0190。
+ */
+
+/** 给单个 Windows 参数加引号（引号内 cmd 不解析空格与 `& | < > ^ ( )`） */
+function quoteWindowsArgument(value: string): string {
+  // 反斜杠只在紧跟双引号时才有转义含义：先把这些反斜杠加倍再补 `\"`；
+  // 末尾的连续反斜杠同样加倍，否则会转义掉我们补上的收尾引号。
+  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+  return `"${escaped}"`;
+}
+
+/** Windows 下单条命令行文本（`cmd.exe /d /s /c` 之后的完整内容） */
+export function buildWindowsStdioCommandLine(command: string, args: string[]): string {
+  return [command, ...args].map(quoteWindowsArgument).join(' ');
+}
+
+/** stdio MCP server 的启动计划；导出以便在任意平台上单测 Windows 分支 */
+export interface StdioSpawnPlan {
+  file: string;
+  args: string[];
+  shell: boolean;
+}
+
+/**
+ * 决定 stdio MCP server 怎么起：
+ * Windows —— 转义后拼成单行 + 单条命令字符串走 shell（args 为空，不触发 DEP0190）；
+ * 其它平台 —— 直连 spawn，shell: false，参数原样传递。
+ */
+export function stdioSpawnPlan(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+): StdioSpawnPlan {
+  if (platform === 'win32') {
+    return { file: buildWindowsStdioCommandLine(command, args), args: [], shell: true };
+  }
+  return { file: command, args, shell: false };
+}
+
 /** stdio transport (subprocess JSON-RPC over stdin/stdout) */
 class StdioTransport implements McpTransport {
   private proc: ChildProcess;
@@ -97,13 +148,14 @@ class StdioTransport implements McpTransport {
   }>();
 
   constructor(command: string, args: string[], env?: Record<string, string>) {
-    const isWin = process.platform === 'win32';
-    this.proc = spawn(command, args, {
+    const plan = stdioSpawnPlan(command, args);
+    const options: SpawnOptions = {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...env },
-      shell: isWin,          // Windows: resolve .cmd via shell
+      shell: plan.shell,
       windowsHide: true,    // 隐藏控制台窗口
-    });
+    };
+    this.proc = spawn(plan.file, plan.args, options);
 
     // Read newline-delimited JSON from stdout
     const rl = createInterface({ input: this.proc.stdout!, crlfDelay: Infinity });

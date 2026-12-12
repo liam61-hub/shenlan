@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render } from 'ink';
 import React from 'react';
 import type { ShenlanConfig } from '@shenlan/core';
@@ -7,7 +7,7 @@ import type { AppState } from '../context.js';
 
 const config = (language: 'en' | 'zh-CN'): ShenlanConfig => ({
   model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [], mcpServers: [], language,
 });
 
@@ -17,11 +17,11 @@ async function renderText(state: AppState, language: 'en' | 'zh-CN', expected: s
   const chunks: Buffer[] = [];
   stdout.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
   const instance = render(React.createElement(TuiHarness, {
-    state, config: config(language), termHeight: 36, termWidth: 110,
+    state, config: config(language), termHeight: 36, termWidth: stdout.columns,
   }), { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true });
-  const deadline = Date.now() + 3000;
+  const deadline = performance.now() + 3000;
   let raw = '';
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     raw = Buffer.concat(chunks).toString('utf8');
     if (raw.includes(expected)) break;
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -71,4 +71,32 @@ describe('management panels follow config.language', () => {
     expect(chinese).toContain('/model');
     expect(chinese).toContain('切换模型');
   });
+});
+
+it.each([
+  ['en', '1m 27s'],
+  ['zh-CN', '1分27秒'],
+] as const)('renders localized tool, background, and footer timers in %s', async (language, duration) => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const startTime = now - 87_000;
+    const state = baseState({
+      phase: 'tools',
+      toolStatuses: [{ id: 'live', name: 'Live tool', detail: '', state: 'running', startTime }],
+      bgTasks: [{ id: 'bg', goal: 'Background task', startTime }],
+      agentTasks: [{ taskId: 'agent', origin: 'agent', status: 'running', goal: 'Footer agent', task: 'Test', startTime }],
+      history: [{
+        key: 'done', role: 'tool-step', content: '',
+        toolStep: { id: 'done', name: 'Completed tool', detail: '', outcome: 'done', durationMs: 87_999, runs: 2 },
+      }],
+    });
+    const rendered = await renderText(state, language, 'Footer agent');
+    expect(rendered).toContain(`Live tool (${duration})`);
+    expect(rendered).toContain(`Background task (${duration})`);
+    expect(rendered).toContain(`Completed tool (${duration} ×2)`);
+    expect(rendered.split('\n').find(line => line.includes('Footer agent'))).toContain(duration);
+  } finally {
+    clock.mockRestore();
+  }
 });

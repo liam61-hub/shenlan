@@ -5,7 +5,7 @@ import { Text, Box } from 'ink';
 import { useInput, usePaste } from 'ink';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { AppContext, isManagementPanelOpen, mcpMenuFor, securityMenuLength, type ModelOption, type SystemMessageKind } from '../context.js';
-import { modeLabel, getMode, setMode, type RunMode } from '../mode.js';
+import { modeLabel, getMode, type RunMode } from '../mode.js';
 import { getCompressionHistory, resetCompressionState, clearSessionApprovals } from '../repl.js';
 import { abortActiveLoop } from '../hooks/useAgentLoop.js';
 import { isSlashCommand, SLASH_COMMANDS, slashCommandDescriptions } from '../slash-commands.js';
@@ -42,19 +42,27 @@ import {
 } from '@shenlan/core';
 import { dividerText } from './Divider.js';
 import { buildConfirmTitle, buildConfirmOptions } from '../confirm-options.js';
+import { stepQuestionPrompt } from '../question-prompt.js';
 import { confirmationDetails, shellScopeRows } from './ConfirmPrompt.js';
-import { listShellGrants, revokeShellGrant } from '../shell-grants.js';
+import { permissionsCommand } from '../commands/permissions.js';
 import {
   listSessions, listTrash, emptyTrash,
   snapshotCount, undoS,
-  clearTodos, clearPlan, getAgentTaskEpoch,
+  clearTodos, clearPlan, getAgentTaskEpoch, cancelAgentTask,
   getSessionCost, resetSessionCost, savePlan,
   updateConfig,
   projectMemoryDir, loadConfig, messageTextOf,
   resolveModelProvider, catalogModel,
   setSafetyConfig, setAgentConfig,
 } from '@shenlan/core';
-import { modelCommand, buildModelOptions, setModelEffort } from '../commands/model.js';
+import {
+  modelCommand,
+  buildModelOptions,
+  setModelEffort,
+  getCachedLiveModels,
+  refreshLiveModels,
+  clearLiveModelCache,
+} from '../commands/model.js';
 import { buildStatusReport } from '../commands/status.js';
 import {
   configCommand,
@@ -91,9 +99,11 @@ import {
   formatHits,
 } from '../security.js';
 import { securityMenu } from './SecurityPanel.js';
-import { KEYS_UI, MODEL_UI, MCP_UI, ONBOARDING_UI, QUEUE_UI, REPL_UI, SECURITY_UI, SLASH_UI, UI, langOf } from '../i18n.js';
+import { KEYS_UI, MODEL_UI, MCP_UI, ONBOARDING_UI, QUEUE_UI, REPL_UI, SECURITY_UI, SLASH_UI, STATUS_LINE_UI, UI, langOf } from '../i18n.js';
+import { MCP_COMMAND_UI } from '../command-ui.js';
 import {
   memoryAutoSave,
+  memoryPreferencesCommand,
   setMemoryAutoSave,
   listMemories,
   removeMemory,
@@ -107,13 +117,20 @@ import { formatTokens } from '../render.js';
 import { capLine } from '../streaming.js';
 import { displayWidth } from '../markdown-utils.js';
 import { buildStatusLine, getAgentsShortcutHint } from '../status-line.js';
+import {
+  computeFooterAgentsLayout,
+  formatFooterAgentRow,
+  formatFooterHintRow,
+  formatFooterOverflowRow,
+  runningAgentTasks,
+} from '../agents-footer.js';
+import { isQueueSendNowShortcut } from '../queue-shortcut.js';
 import { checkForUpdate, formatUpdateResult } from '../update-check.js';
 import { VERSION } from '../version.js';
 
 const PROMPT = '❯ ';
 const FOOTER_MODE_COLORS = {
-  default: 'green',
-  acceptEdits: 'cyan',
+  auto: 'green',
   plan: 'yellow',
   bypassPermissions: 'red',
 } satisfies Record<RunMode, string>;
@@ -123,8 +140,8 @@ let pendingMemoryDelete: { name: string; scope: 'project' | 'global' } | null = 
 
 export function InputBox() {
   const {
-    state, dispatch, mode, config, model, termWidth, termHeight, projectPath = process.cwd(), submitUserInput,
-    resolveTaskIsolation, cancelTaskIsolation,
+    state, dispatch, mode, config, model, termWidth, termHeight, projectPath = process.cwd(),
+    submitUserInput, sendNowInput, resolveTaskIsolation, cancelTaskIsolation,
   } = useContext(AppContext);
   const phase = state.phase;
   const doExit = () => dispatch({ type: 'EXIT_APP' });
@@ -168,9 +185,22 @@ export function InputBox() {
   const slashSelRef = useRef(0);
   const modelSelRef = useRef(0);
   const modelEffortRef = useRef<Record<string, ModelOption['effort'] | 'default'>>({});
+  const modelRefreshSeqRef = useRef(0);
   const keysSelRef = useRef(0);
   const securitySelRef = useRef(0);
   const configSelRef = useRef(0);
+  const agentsPanelSelRef = useRef<number | null>(null);
+  const footerAgentSelRef = useRef<number | null>(null);
+  const runningAgents = runningAgentTasks(state.agentTasks);
+  const [footerNow, setFooterNow] = useState(() => Date.now());
+  const footerActive = runningAgents.length > 0 && !panelOpen && !isConfirming;
+
+  useEffect(() => {
+    if (!footerActive) return;
+    setFooterNow(Date.now());
+    const timer = setInterval(() => setFooterNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [footerActive]);
 
   useEffect(() => {
     mcpListSelRef.current = state.mcpPanel?.selected ?? 0;
@@ -182,7 +212,36 @@ export function InputBox() {
     keysSelRef.current = state.keysPanel?.selected ?? 0;
     securitySelRef.current = state.securityPanel?.selected ?? 0;
     configSelRef.current = state.configPanel?.selected ?? 0;
-  }, [state.mcpPanel, state.skillsPanel, state.slashSuggestions, state.modelPanel, state.keysPanel, state.securityPanel, state.configPanel]);
+    agentsPanelSelRef.current = state.agentsPanel ?? null;
+    footerAgentSelRef.current = state.footerAgentIndex ?? null;
+  }, [state.mcpPanel, state.skillsPanel, state.slashSuggestions, state.modelPanel, state.keysPanel, state.securityPanel, state.configPanel, state.agentsPanel, state.footerAgentIndex]);
+
+  function triggerModelRefresh(force: boolean, emitStart: boolean): void {
+    const seq = ++modelRefreshSeqRef.current;
+    const modelUi = MODEL_UI[language];
+    if (emitStart) dispatch({ type: 'MODEL_PANEL_REFRESH_START' });
+    refreshLiveModels(config, { force }).then((result) => {
+      if (seq !== modelRefreshSeqRef.current) return;
+      const models = buildModelOptions(config, language, result.liveModels);
+      const availableCount = models.filter(m => m.kind === 'model').length;
+      const notice = result.succeeded.length > 0 && result.failed.length > 0
+        ? modelUi.refreshPartial(result.succeeded.length, result.failed.length)
+        : result.succeeded.length > 0
+          ? modelUi.refreshed(availableCount)
+          : result.failed.length > 0
+            ? modelUi.refreshFallback
+            : undefined;
+      dispatch({ type: 'MODEL_PANEL_REFRESH_DONE', models, notice });
+    }).catch(() => {
+      if (seq !== modelRefreshSeqRef.current) return;
+      const cached = getCachedLiveModels(config);
+      dispatch({
+        type: 'MODEL_PANEL_REFRESH_DONE',
+        models: buildModelOptions(config, language, cached.liveModels),
+        notice: modelUi.refreshFallback,
+      });
+    });
+  }
 
   // ===== Slash commands =====
   function handleSlash(cmd: string): boolean {
@@ -236,10 +295,15 @@ export function InputBox() {
         const [subcommand, key] = args.trim().split(/\s+/);
         if (subcommand?.toLowerCase() === 'set' || subcommand?.toLowerCase() === 'unset') {
           reloadConfigInPlace(config);
-          if (key === 'permissions.mode') setMode(config.permissions.mode);
+          if (key === 'permissions.mode' && getMode() !== 'plan') {
+            dispatch({ type: 'SET_MODE', mode: config.permissions.mode });
+          }
           if (key?.startsWith('routing.')) {
             initRoutingFromConfig(config);
             dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+          }
+          if (key === 'ui.toolOutput') {
+            dispatch({ type: 'SET_TOOL_OUTPUT_MODE', mode: config.ui?.toolOutput ?? 'compact' });
           }
           setSafetyConfig(config);
           setAgentConfig(config, getEffectiveModel());
@@ -249,11 +313,14 @@ export function InputBox() {
       }
       case '/model': {
         if (!args.trim()) {
-          const models = buildModelOptions(config);
+          const cached = getCachedLiveModels(config);
+          const models = buildModelOptions(config, language, cached.liveModels);
           modelEffortRef.current = Object.fromEntries(models
             .filter(option => option.effortLevels?.length)
             .map(option => [option.model, option.effort ?? 'default']));
-          dispatch({ type: 'MODEL_PANEL_OPEN', models });
+          const shouldRefresh = cached.hasTargets && cached.needsRefresh;
+          dispatch({ type: 'MODEL_PANEL_OPEN', models, refreshing: shouldRefresh });
+          if (shouldRefresh) triggerModelRefresh(false, false);
           return false;
         }
         const out = modelCommand(args, language);
@@ -281,7 +348,7 @@ export function InputBox() {
         return false;
       }
       case '/keys': {
-        dispatch({ type: 'KEYS_PANEL_OPEN', providers: buildKeyProviders(config) });
+        dispatch({ type: 'KEYS_PANEL_OPEN', providers: buildKeyProviders(config, language) });
         return false;
       }
       case '/security': {
@@ -312,7 +379,7 @@ export function InputBox() {
         if (arg === 'resume') {
           if (!state.goal) { reply(ui.goal.unset, 'warning'); return false; }
           if (state.goal.status === 'active') { reply(ui.goal.alreadyActive); return false; }
-          dispatch({ type: 'GOAL_RESUME' });
+          dispatch({ type: 'GOAL_RESUME', language });
           return false;
         }
         if (arg === 'clear') {
@@ -322,7 +389,7 @@ export function InputBox() {
           return false;
         }
         // 设置新目标：作为用户消息提交，触发 agent 循环（goal 模式）
-        dispatch({ type: 'GOAL_SET', text: arg });
+        dispatch({ type: 'GOAL_SET', text: arg, language });
         return false;
       }
       case '/plan':
@@ -336,6 +403,7 @@ export function InputBox() {
               sessionId: state.sessionId,
               model,
               cwd: process.cwd(),
+              language,
             });
             reply(ui.plan.saved(saved.filename, saved.steps), 'success');
           } catch (e) {
@@ -344,39 +412,29 @@ export function InputBox() {
           return false;
         }
         if (args === 'off') {
-          if (getMode() === 'plan') {
-            if (state.activeTurn !== null || state.compactRequest) {
-              reply(ui.plan.wait, 'warning');
-              return false;
-            }
-            const language = langOf(config.language);
-            // 已处于 plan 模式：询问是否进入实施（Codex CLI 的 Implement this plan?）
-            dispatch({
-              type: 'CONFIRM_PROMPT',
-              prompt: {
-                kind: 'plan',
-                language,
-                title: buildConfirmTitle('plan', language),
-                detail: [ui.plan.implement],
-                toolName: 'plan',
-                description: 'Exit plan mode',
-                options: buildConfirmOptions('plan', {}, language),
-                selected: 0,
-                feedbackMode: false,
-                feedbackText: '',
-              },
-            });
-          } else {
-            dispatch({ type: 'SET_MODE', mode: 'default' as any });
-            reply(ui.plan.normal);
-          }
+          dispatch({ type: 'SET_MODE', mode: 'auto' });
+          reply(ui.plan.normal);
           return false;
         }
-        dispatch({ type: 'SET_MODE', mode: 'plan' as any });
+        dispatch({ type: 'SET_MODE', mode: 'plan' });
         reply(ui.plan.planMode);
         return false;
       case '/memory': {
-        const arg = args.trim().toLowerCase();
+        const rawArg = args.trim();
+        const arg = rawArg.toLowerCase();
+        if (arg === 'preferences' || arg.startsWith('preferences ') || arg === 'forget' || arg.startsWith('forget ') || arg === 'correct' || arg.startsWith('correct ')) {
+          void memoryPreferencesCommand(rawArg, projectPath, language).then((res) => {
+            if (!res) return;
+            dispatch({ type: 'ADD_SYSTEM_MSG', content: res.content, systemKind: res.kind });
+          }).catch((err: unknown) => {
+            dispatch({
+              type: 'ADD_SYSTEM_MSG',
+              content: `  ${err instanceof Error ? err.message : String(err)}`,
+              systemKind: 'error',
+            });
+          });
+          return false;
+        }
         if (arg === 'on' || arg === 'off') {
           const enabled = arg === 'on';
           try {
@@ -430,7 +488,7 @@ export function InputBox() {
               type: 'ADD_SYSTEM_MSG',
               content: r.opened
                 ? ui.memory.directoryOpened(projectMemoryDir(process.cwd()))
-                : ui.memory.openFailed(r.message || 'unknown error'),
+                : ui.memory.openFailed(r.message || ui.memory.unknownError),
               systemKind: r.opened ? 'success' : 'error',
             });
           });
@@ -443,12 +501,12 @@ export function InputBox() {
             return false;
           }
           reply(ui.memory.opening(target));
-          editMemory(target, process.cwd()).then((r) => {
+          editMemory(target, process.cwd(), language).then((r) => {
             dispatch({
               type: 'ADD_SYSTEM_MSG',
               content: r.opened
                 ? ui.memory.opened(target)
-                : ui.memory.openFailed(r.message || 'unknown error'),
+                : ui.memory.openFailed(r.message || ui.memory.unknownError),
               systemKind: r.opened ? 'success' : 'error',
             });
           });
@@ -475,32 +533,15 @@ export function InputBox() {
         const p = config.permissions;
         const mode = getMode();
         const modeDesc = ui.permissions.modeDescription(mode);
-        const subcommand = rest[0];
-        if (subcommand === 'revoke' && rest.length === 2) {
-          try {
-            const revoked = revokeShellGrant(projectPath, rest[1]!);
-            reply(
-              revoked
-                ? ui.permissions.revokeSuccess(rest[1]!)
-                : ui.permissions.revokeMissing,
-              revoked ? 'success' : 'warning',
-            );
-          } catch { reply(ui.permissions.revokeFailed, 'error'); }
-          return false;
-        }
-        if (subcommand) { reply(ui.permissions.usage); return false; }
-        const { grants, error } = listShellGrants(projectPath);
-        reply(
-          ui.permissions.mode(modeLabel(mode), mode, modeDesc) + '\n' +
-          ui.permissions.allow(p.allow.length ? p.allow.join(', ') : (language === 'zh-CN' ? '无' : 'none')) + '\n' +
-          ui.permissions.deny(p.deny.length ? p.deny.join(', ') : (language === 'zh-CN' ? '无' : 'none')) + '\n' +
-          (grants.length ? grants.map(grant => [
-            ui.permissions.grant(grant.id, grant.kind),
-            `  ${[grant.file, ...grant.argv].map(word => JSON.stringify(word)).join(' ')}${grant.kind === 'prefix' ? ' …' : ''}`,
-            ui.permissions.cwd(JSON.stringify(grant.cwd)),
-          ].join('\n')).join('\n') + '\n' + ui.permissions.revokeTip : ui.permissions.none) +
-          (error ? `\n  ${error === 'invalid_store' ? ui.permissions.savedGrantReadError : ui.permissions.savedGrantExecutableChanged}` : ''),
-        );
+        void permissionsCommand(rest, projectPath, language, process.cwd()).then(result => {
+          const none = language === 'zh-CN' ? '无' : 'none';
+          const header = rest.length === 0 ? [
+            ui.permissions.mode(modeLabel(mode), mode, modeDesc),
+            ui.permissions.allow(p.allow.join(', ') || none),
+            ui.permissions.deny(p.deny.join(', ') || none),
+          ] : [];
+          reply([...header, result.content].join('\n'), result.kind);
+        });
         return false;
       }
       case '/sessions': {
@@ -546,7 +587,25 @@ export function InputBox() {
         return false;
       }
       case '/compact': {
-        dispatch({ type: 'COMPACT_START', focus: args.trim() || undefined });
+        dispatch({ type: 'COMPACT_START', focus: args.trim() || undefined, language });
+        return false;
+      }
+      case '/verbose': {
+        const arg = args.trim().toLowerCase();
+        const current = state.toolOutputMode ?? config.ui?.toolOutput ?? 'compact';
+        let nextMode: 'compact' | 'verbose';
+        if (!arg) {
+          nextMode = current === 'verbose' ? 'compact' : 'verbose';
+        } else if (arg === 'on' || arg === 'verbose') {
+          nextMode = 'verbose';
+        } else if (arg === 'off' || arg === 'compact') {
+          nextMode = 'compact';
+        } else {
+          reply(ui.verbose.usage, 'warning');
+          return false;
+        }
+        dispatch({ type: 'SET_TOOL_OUTPUT_MODE', mode: nextMode });
+        reply(nextMode === 'verbose' ? ui.verbose.verbose : ui.verbose.compact, 'info');
         return false;
       }
       case '/undo': {
@@ -619,7 +678,7 @@ export function InputBox() {
         // 滚动区 + 光标归位 + 重置 Ink 帧状态；随后单次 CLEAR_SESSION 渲染，
         // 新会话 logo 画在窗口顶部、输入框紧随其下，观感等同刚启动
         resetViewportToTop(termHeight);
-        dispatch({ type: 'CLEAR_SESSION' });
+        dispatch({ type: 'CLEAR_SESSION', language });
         return false;
       }
       case '/audit':
@@ -642,6 +701,7 @@ export function InputBox() {
     // 多事件块内的本地镜像：同块内前一个事件对输入框/反馈文本的修改对后一个事件可见
     let { value, cursor: pos } = draft.current;
     let fbText = state.confirmPrompt?.feedbackText ?? '';
+    let questionState = state.confirmPrompt?.questionState;
     const commitInput = (v: string, p: number, layoutChanged = false) => {
       value = v;
       pos = p;
@@ -667,9 +727,18 @@ export function InputBox() {
       // 仍持旧状态快照，连续按键会误操作（如 ↓+Enter 会选中错菜单项）。
       if (panelOpen && !isConfirming) {
         if (state.agentsPanel != null) {
-          if (key.escape) dispatch({ type: 'AGENTS_PANEL_CLOSE' });
-          else if (key.upArrow || key.downArrow) {
+          if (key.escape) {
+            agentsPanelSelRef.current = null;
+            dispatch({ type: 'AGENTS_PANEL_CLOSE' });
+          } else if (key.upArrow || key.downArrow) {
+            const total = state.agentTasks?.length ?? 0;
+            const cur = agentsPanelSelRef.current ?? state.agentsPanel;
+            agentsPanelSelRef.current = Math.max(0, Math.min(cur + (key.upArrow ? -1 : 1), Math.max(0, total - 1)));
             dispatch({ type: 'AGENTS_PANEL_SCROLL', direction: key.upArrow ? -1 : 1 });
+          } else if (input === 'x' || input === 'k' || key.delete || key.backspace) {
+            const idx = agentsPanelSelRef.current ?? state.agentsPanel;
+            const selectedTask = (state.agentTasks ?? [])[idx];
+            if (selectedTask?.status === 'running') cancelAgentTask(selectedTask.taskId);
           }
           break;
         }
@@ -749,14 +818,14 @@ export function InputBox() {
                     dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].testing });
                     void testConnectivity(preset, keyText).then(result => {
                       if (request !== nativeSetupRequest.current) return;
-                      dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', models: result.models ?? [] });
+                      dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', models: result.models ?? [], language });
                       dispatch({ type: 'KEYS_PANEL_BUSY', busy: false });
                     });
                   } else if (kp.customBaseUrl.trim()) {
-                    dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true });
+                    dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', pending: true, language });
                     (async () => {
                       const res = await testConnectivity(providerDef('custom')!, keyText, kp.customBaseUrl);
-                      dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', models: res.models ?? [] });
+                      dispatch({ type: 'KEYS_PANEL_CUSTOM_PROBE', models: res.models ?? [], language });
                     })();
                   }
                   break;
@@ -781,6 +850,7 @@ export function InputBox() {
                         return;
                       }
                       savePresetModel(preset, kp.customApiKey, model, kp.customModels, kp.scope);
+                      clearLiveModelCache();
                       reloadConfigInPlace(config);
                       initRoutingFromConfig(config);
                       resetSessionSticky();
@@ -803,6 +873,8 @@ export function InputBox() {
                     const { provider } = saveCustomProvider(
                       { baseUrl: kp.customBaseUrl, apiKey: kp.customApiKey, model },
                       kp.scope,
+                      process.cwd(),
+                      language,
                     );
                     const def = providerDef(provider) ?? providerDef('custom')!;
                     // 第 2 步已探测出清单 → 复用其结果并视为连通；否则此处补一次连通性测试
@@ -813,14 +885,15 @@ export function InputBox() {
                     const discovered = [...new Set([...(test.models ?? []), model])];
                     saveProviderModels(provider, discovered, kp.scope);
                     config.providerModels = { ...(config.providerModels ?? {}), [provider]: discovered };
-                    const connText = test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? 'unknown');
+                    clearLiveModelCache();
+                    const connText = test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? MCP_COMMAND_UI[language].unknownError);
                     dispatch({
                       type: 'KEYS_PANEL_SAVED',
                       provider,
                       masked: maskKey(kp.customApiKey),
                       notice: KEYS_UI[language].saved(provider, KEYS_UI[language].scope(kp.scope), connText),
                     });
-                    dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig()) });
+                    dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig(), language) });
                   } catch (err) {
                     dispatch({
                       type: 'KEYS_PANEL_BUSY',
@@ -854,15 +927,16 @@ export function InputBox() {
               dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].saving });
               (async () => {
                 try {
-                  saveProviderKey(provider.id, keyText, kp.scope);
+                  saveProviderKey(provider.id, keyText, kp.scope, process.cwd(), language);
                   const def = providerDef(provider.id);
                   const test = def ? await testConnectivity(def, keyText) : null;
                   if (test?.models?.length) {
                     saveProviderModels(provider.id, test.models, kp.scope);
                     config.providerModels = { ...(config.providerModels ?? {}), [provider.id]: test.models };
                   }
+                  clearLiveModelCache();
                   const connText = test
-                    ? test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? 'unknown')
+                    ? test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? MCP_COMMAND_UI[language].unknownError)
                     : '';
                   dispatch({
                     type: 'KEYS_PANEL_SAVED',
@@ -928,12 +1002,13 @@ export function InputBox() {
               (async () => {
                 try {
                   deleteProviderKey(provider.id, kp.scope);
+                  clearLiveModelCache();
                   // 派生行（自定义录入）删除时连带清理 providerBaseUrls
                   if (provider.baseUrl) deleteProviderBaseUrl(provider.id, kp.scope);
                   if (preset?.protocol) reloadConfigInPlace(config);
-                  dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: KEYS_UI[language].deleted(provider.name) });
+                  dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: KEYS_UI[language].deleted(provider.name), language });
                   if (provider.derived) {
-                    dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig()) });
+                    dispatch({ type: 'KEYS_PANEL_REFRESH', providers: buildKeyProviders(loadConfig(), language) });
                   }
                 } catch (err) {
                   dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].deleteFailed((err as Error).message) });
@@ -966,10 +1041,15 @@ export function InputBox() {
           // 写盘后统一走 reloadConfigInPlace：permissions.mode 与 routing.* 有运行时同步钩子，
           // 其余键由 repl 每轮任务读 config 对象自然生效。
           const liveSync = (key: string) => {
-            if (key === 'permissions.mode') setMode(config.permissions.mode);
+            if (key === 'permissions.mode' && getMode() !== 'plan') {
+              dispatch({ type: 'SET_MODE', mode: config.permissions.mode });
+            }
             if (key.startsWith('routing.')) {
               initRoutingFromConfig(config);
               dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+            }
+            if (key === 'ui.toolOutput') {
+              dispatch({ type: 'SET_TOOL_OUTPUT_MODE', mode: config.ui?.toolOutput ?? 'compact' });
             }
             setSafetyConfig(config);
             setAgentConfig(config, getEffectiveModel());
@@ -1185,9 +1265,18 @@ export function InputBox() {
               panelReply(modelCommand(opt.model, language));
             }
             dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+            modelRefreshSeqRef.current++;
             dispatch({ type: 'MODEL_PANEL_CLOSE' });
           };
-          if (key.escape || input === 'q') { dispatch({ type: 'MODEL_PANEL_CLOSE' }); break; }
+          if (key.escape || input === 'q') {
+            modelRefreshSeqRef.current++;
+            dispatch({ type: 'MODEL_PANEL_CLOSE' });
+            break;
+          }
+          if (input === 'r' || input === 'R') {
+            if (!state.modelPanel.refreshing) triggerModelRefresh(true, true);
+            break;
+          }
           if (key.upArrow) {
             const len = models.length;
             for (let step = 1; step <= len; step++) {
@@ -1251,13 +1340,13 @@ export function InputBox() {
                 let notice: string;
                 if (op === 'enable') {
                   const r = await setMcpServerEnabled(server.name, true, cwd);
-                  notice = r.connected ? mcpUi.enableSuccess(server.name, r.toolCount) : mcpUi.enableFailed(server.name, r.error || 'unknown error');
+                  notice = r.connected ? mcpUi.enableSuccess(server.name, r.toolCount) : mcpUi.enableFailed(server.name, r.error || MCP_COMMAND_UI[language].unknownError);
                 } else if (op === 'disable') {
                   await setMcpServerEnabled(server.name, false, cwd);
                   notice = mcpUi.disableSuccess(server.name);
                 } else {
                   const r = await connectMcpServer(server.name, cwd);
-                  notice = r.connected ? mcpUi.connectSuccess(server.name, r.toolCount) : mcpUi.connectFailed(server.name, r.error || 'unknown error');
+                  notice = r.connected ? mcpUi.connectSuccess(server.name, r.toolCount) : mcpUi.connectFailed(server.name, r.error || MCP_COMMAND_UI[language].unknownError);
                 }
                 dispatch({ type: 'MCP_PANEL_UPDATE', servers: listMcpServers(cwd), busy: false, notice });
               } catch (err) {
@@ -1398,49 +1487,74 @@ export function InputBox() {
           continue;
         }
 
+        if (p.kind === 'question' && questionState) {
+          const outcome = stepQuestionPrompt(questionState, {
+            input,
+            upArrow: key.upArrow,
+            downArrow: key.downArrow,
+            leftArrow: key.leftArrow,
+            rightArrow: key.rightArrow,
+            tab: key.tab,
+            return: key.return,
+            escape: key.escape,
+            backspace: key.backspace,
+            delete: key.delete,
+            ctrl: key.ctrl,
+            meta: key.meta,
+          });
+          if (outcome.type === 'update') {
+            questionState = outcome.state;
+            dispatch({ type: 'CONFIRM_QUESTION', questionState });
+          } else if (outcome.type === 'submit') {
+            dispatch({ type: 'CONFIRM_RESULT', result: outcome.result });
+            break;
+          } else if (outcome.type === 'cancel') {
+            dispatch({ type: 'CONFIRM_RESULT', result: 'deny' });
+            break;
+          }
+          continue;
+        }
+
         if (p.shellScope && p.scopeSelection) {
           const selection = p.scopeSelection;
           if (key.escape) dispatch({ type: 'CONFIRM_SCOPE', selection: undefined });
-          else if (key.return) dispatch({ type: 'CONFIRM_RESULT', result: selection.kind === 'exact'
-            ? 'remember_exact' : 'remember_prefix:' + selection.argumentCount });
+          else if (key.return) {
+            const matcher = selection.kind === 'exact' ? 'exact' : 'prefix:' + selection.argumentCount;
+            dispatch({ type: 'CONFIRM_RESULT', result: 'remember:' + (selection.scope ?? 'project') + ':' + matcher });
+          } else if (input === 's' || input === 'p' || input === 'u') {
+            const scope = input === 's' ? 'session' : input === 'u' ? 'user' : 'project';
+            dispatch({ type: 'CONFIRM_SCOPE', selection: { ...selection, scope } });
+          }
           else if (selection.kind === 'prefix' && (key.leftArrow || key.rightArrow)) {
             const argumentCount = Math.max(1, Math.min(p.shellScope.argv.length,
               selection.argumentCount + (key.leftArrow ? -1 : 1)));
             dispatch({ type: 'CONFIRM_SCOPE', selection: { ...selection, argumentCount, offset: 0 } });
           } else if (key.upArrow || key.downArrow) {
             const details = shellScopeRows(p.shellScope, selection, termWidth, p.language === 'zh-CN');
-            const pageRows = Math.max(1, Math.min(CONFIRM_MAX, termHeight - 1) - 3);
+            const pageRows = Math.max(1, Math.min(CONFIRM_MAX, termHeight - 1) - (selection.kind === 'prefix' ? 5 : 4));
             const offset = Math.max(0, Math.min(details.length - pageRows, selection.offset + (key.upArrow ? -1 : 1)));
             dispatch({ type: 'CONFIRM_SCOPE', selection: { ...selection, offset } });
           }
           break;
         }
 
-        // Plan 实施确认：1-5 直接选择，Enter 确认当前项
-        if (p.kind === 'plan') {
+        // Shortcut keys select the corresponding visible Plan option.
+        if (p.kind === 'plan' && !p.feedbackMode) {
           const resolvePlan = (result: string) => {
-            if (result === 'allow' || result === 'allow_edit' || result === 'allow_bypass' || result === 'allow_clear') {
-              const nextMode: RunMode = result === 'allow_edit'
-                ? 'acceptEdits'
-                : result === 'allow_bypass' ? 'bypassPermissions' : 'default';
-              dispatch({ type: 'SET_MODE', mode: nextMode });
-              if (result === 'allow_clear') {
-                clearSessionApprovals();
-                if (p.toolName === 'plan') dispatch({ type: 'CLEAR_CONTEXT' });
-              }
-              const modeName = modeLabel(nextMode);
-              dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ${language === 'zh-CN' ? `实施计划 — 模式：${modeName}` : `Implement plan — mode: ${modeName}`}` });
-            } else {
-              dispatch({ type: 'ADD_SYSTEM_MSG', content: `  ${REPL_UI[language].plan.stay}` });
-            }
             dispatch({ type: 'CONFIRM_RESULT', result });
           };
-          if (['1', '2', '3', '4', '5'].includes(input)) {
-            resolvePlan(p.options[Number(input) - 1].value);
+          const shortcut = p.options.find(option => option.key === input);
+          if (shortcut) {
+            resolvePlan(shortcut.value);
             continue;
           }
           if (key.upArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: -1 }); continue; }
           if (key.downArrow) { dispatch({ type: 'CONFIRM_NAVIGATE', direction: 1 }); continue; }
+          if (key.leftArrow || key.rightArrow) {
+            const { offset, maxOffset } = confirmationDetails(p, termWidth, Math.min(CONFIRM_MAX, termHeight - 1));
+            dispatch({ type: 'CONFIRM_DETAIL_OFFSET', offset: Math.max(0, Math.min(maxOffset, offset + (key.leftArrow ? -1 : 1))) });
+            continue;
+          }
           if (key.escape || key.return) { resolvePlan(key.escape ? 'deny' : p.options[p.selected].value); continue; }
           continue;
         }
@@ -1523,9 +1637,10 @@ export function InputBox() {
         const option = p.options.find(opt => opt.key === input) ?? (/^[1-9]$/u.test(input) ? p.options[Number(input) - 1] : undefined);
         const choice = option ?? (key.return ? p.options[p.selected] : key.escape ? p.options.at(-1) : undefined);
         if (choice) {
-          if (p.shellScope && (choice.value === 'choose_exact' || choice.value === 'choose_prefix')) {
-            const kind = choice.value === 'choose_exact' ? 'exact' : 'prefix';
-            dispatch({ type: 'CONFIRM_SCOPE', selection: { kind, argumentCount: p.shellScope.argv.length, offset: 0 } });
+          if (p.shellScope && choice.value === 'choose_exact') {
+            dispatch({ type: 'CONFIRM_RESULT', result: 'remember:project:exact' });
+          } else if (p.shellScope && choice.value === 'choose_prefix') {
+            dispatch({ type: 'CONFIRM_SCOPE', selection: { kind: 'prefix', argumentCount: p.shellScope.argv.length, offset: 0 } });
           } else {
             dispatch({ type: 'CONFIRM_RESULT', result: choice.value });
           }
@@ -1539,7 +1654,44 @@ export function InputBox() {
 
       // Ctrl+C/D → exit（进程即将退出，块内后续事件无需处理）
       if (key.ctrl && (input === 'c' || input === 'd')) { doExit(); break; }
-      // Arrows：斜杠联想可见时上下选择命令（对齐 Claude Code），否则走输入历史
+
+      // 输入框下方运行中 Agents 列表交互焦点（↓ 进入，↑/Esc 退出，x/k/Del 终止，Enter 打开详情）
+      if (footerAgentSelRef.current != null && runningAgents.length > 0 && !state.slashSuggestions) {
+        const currentIdx = Math.min(footerAgentSelRef.current, runningAgents.length - 1);
+        if (key.escape) {
+          footerAgentSelRef.current = null;
+          dispatch({ type: 'FOOTER_AGENT_SELECT', index: null });
+          continue;
+        }
+        if (key.upArrow) {
+          footerAgentSelRef.current = currentIdx === 0 ? null : currentIdx - 1;
+          dispatch({ type: 'FOOTER_AGENT_NAVIGATE', direction: -1 });
+          continue;
+        }
+        if (key.downArrow) {
+          footerAgentSelRef.current = Math.min(currentIdx + 1, runningAgents.length - 1);
+          dispatch({ type: 'FOOTER_AGENT_NAVIGATE', direction: 1 });
+          continue;
+        }
+        if (input === 'x' || input === 'k' || key.delete || key.backspace) {
+          const target = runningAgents[currentIdx];
+          if (target) cancelAgentTask(target.taskId);
+          continue;
+        }
+        if (key.return) {
+          const target = runningAgents[currentIdx];
+          const panelIndex = target
+            ? Math.max(0, (state.agentTasks ?? []).findIndex(t => t.taskId === target.taskId))
+            : 0;
+          footerAgentSelRef.current = null;
+          dispatch({ type: 'AGENTS_PANEL_OPEN', index: panelIndex });
+          break;
+        }
+        if (key.shift && key.tab) { dispatch({ type: 'CYCLE_MODE' }); continue; }
+        continue;
+      }
+
+      // Arrows：斜杠联想可见时上下选择命令（对齐 Claude Code），否则走输入历史或底部 Agents 管理
       if (key.upArrow) {
         const s = state.slashSuggestions;
         if (s && s.matches.length > 0) {
@@ -1560,7 +1712,13 @@ export function InputBox() {
           dispatch({ type: 'SLASH_SELECT', index: slashSelRef.current });
           continue;
         }
-        if (historyIdx === -1) continue;
+        if (historyIdx === -1) {
+          if (runningAgents.length > 0) {
+            footerAgentSelRef.current = 0;
+            dispatch({ type: 'FOOTER_AGENT_SELECT', index: 0 });
+          }
+          continue;
+        }
         if (historyIdx < state.inputHistory.length - 1) { const idx = historyIdx + 1; setHistoryIdx(idx); commitInput(state.inputHistory[idx], state.inputHistory[idx].length, true); }
         else { setHistoryIdx(-1); commitInput('', 0, true); } continue;
       }
@@ -1592,40 +1750,70 @@ export function InputBox() {
         continue;
       }
 
-      // Enter → submit
-      if (key.return) {
-        const raw = value.trim(); if (!raw) continue;
+      const clearInputDraft = () => {
+        commitInput('', 0, true);
+        setHistoryIdx(-1);
+        clearPasteStore();
+      };
+      const trySubmitSlash = (raw: string): 'handled-break' | 'handled-continue' | { val: string } => {
         // 联想可见时直接执行当前选中命令（对齐 Claude Code）
         const s = state.slashSuggestions;
         if (s && s.matches.length > 0 && state.inputValue === value) {
           const cmd = s.matches[Math.min(slashSelRef.current, s.matches.length - 1)];
-          if (handleSlash(cmd)) break;
-          commitInput('', 0, true);
-          setHistoryIdx(-1);
-          clearPasteStore();
-          continue;
+          if (handleSlash(cmd)) return 'handled-break';
+          clearInputDraft();
+          return 'handled-continue';
         }
         // 大段粘贴占位符在提交时还原为完整内容（未知/破损 token 原样提交）
         const val = expandPasteTokens(raw);
-        if (!val) continue;
+        if (!val) return 'handled-continue';
         // 只有已注册命令才走斜杠命令处理；绝对路径等以 / 开头的普通输入直接提交给模型
         if (isSlashCommand(val)) {
-          if (handleSlash(val)) break;
-          commitInput('', 0, true);
-          setHistoryIdx(-1);
-          clearPasteStore();
+          if (handleSlash(val)) return 'handled-break';
+          clearInputDraft();
+          return 'handled-continue';
+        }
+        return { val };
+      };
+
+      // Queue send-now shortcut (macOS: Option+Enter, Windows/Linux: Ctrl+G)
+      if (isQueueSendNowShortcut(input, key)) {
+        const raw = value.trim();
+        if (raw) {
+          const resolved = trySubmitSlash(raw);
+          if (resolved === 'handled-break') break;
+          if (resolved === 'handled-continue') continue;
+          debugLog('Input — user send now', { inputLen: resolved.val.length });
+          if (sendNowInput) sendNowInput(resolved.val, clearInputDraft, abortActiveLoop);
+          else {
+            const shouldAbort = state.activeTurn !== null;
+            dispatch({ type: 'SEND_NOW', input: resolved.val });
+            if (shouldAbort) abortActiveLoop();
+            clearInputDraft();
+          }
           continue;
         }
+        if (sendNowInput) sendNowInput(undefined, undefined, abortActiveLoop);
+        else if (state.queue.length > 0) {
+          const shouldAbort = state.activeTurn !== null;
+          dispatch({ type: 'SEND_NOW' });
+          if (shouldAbort) abortActiveLoop();
+        }
+        continue;
+      }
+
+      // Enter → submit
+      if (key.return) {
+        const raw = value.trim(); if (!raw) continue;
+        const resolved = trySubmitSlash(raw);
+        if (resolved === 'handled-break') break;
+        if (resolved === 'handled-continue') continue;
+        const val = resolved.val;
         debugLog('Input — user submitted', { inputLen: val.length });
-        const onSubmitted = () => {
-          commitInput('', 0, true);
-          setHistoryIdx(-1);
-          clearPasteStore();
-        };
-        if (submitUserInput) submitUserInput(val, onSubmitted);
+        if (submitUserInput) submitUserInput(val, clearInputDraft);
         else {
           dispatch({ type: 'SUBMIT_INPUT', input: val });
-          onSubmitted();
+          clearInputDraft();
         }
         continue;
       }
@@ -1710,10 +1898,28 @@ export function InputBox() {
     }
     : undefined;
   const agentsHint = getAgentsShortcutHint(inputValue, language, !state.slashSuggestions);
+  const runningHint = runningAgents.length > 0 && !state.slashSuggestions
+    ? STATUS_LINE_UI[language].runningAgents(runningAgents.length)
+    : undefined;
   const statusLine = buildStatusLine(model, mode, process.cwd(), Math.max(1, w - 3), {
     ...(agentsHint ? { agents: agentsHint } : {}),
     ...(queueStatus ? { queue: queueStatus } : {}),
+    ...(runningHint ? { runningAgents: runningHint } : {}),
   });
+  const selectedFooterIdx = state.footerAgentIndex != null && runningAgents.length > 0
+    ? Math.min(state.footerAgentIndex, runningAgents.length - 1)
+    : null;
+  const footerLayout = computeFooterAgentsLayout(
+    runningAgents.length,
+    selectedFooterIdx,
+    termHeight,
+    visibleLines.length,
+    Boolean(state.slashSuggestions),
+  );
+  const footerVisibleAgents = footerLayout.maxVisible > 0
+    ? runningAgents.slice(footerLayout.start, footerLayout.start + footerLayout.maxVisible)
+    : [];
+  const footerHiddenCount = Math.max(0, runningAgents.length - footerVisibleAgents.length);
 
   // 输入行水平开窗（Windows 左移修复）：帧内任何行显示宽都不得超过 w−1——
   // 满宽行把光标停在末列，帧间 \n 列错位时触发物理折行 → 逐帧漂移。
@@ -1780,6 +1986,36 @@ export function InputBox() {
           {statusLine.modeLabel && <Text color={FOOTER_MODE_COLORS[mode]}>{statusLine.modeLabel}</Text>}
           <Text dimColor>{statusLine.afterMode}</Text>
         </Text>
+      )}
+      {/* 输入框下方运行中 Agents 列表（仅在有运行中任务时展开，空闲自动收起） */}
+      {!state.slashSuggestions && footerLayout.totalRows > 0 && (
+        <Box flexDirection="column" height={footerLayout.totalRows} overflow="hidden" flexShrink={0}>
+          {footerVisibleAgents.map((task, offsetIdx) => {
+            const absIdx = footerLayout.start + offsetIdx;
+            const selected = selectedFooterIdx === absIdx;
+            return (
+              <Text
+                key={task.taskId}
+                color={selected ? 'cyan' : undefined}
+                bold={selected}
+                dimColor={!selected}
+                wrap="truncate-end"
+              >
+                {formatFooterAgentRow(task, language, Math.max(1, w - 1), selected, footerNow)}
+              </Text>
+            );
+          })}
+          {footerLayout.overflowRow && (
+            <Text dimColor wrap="truncate-end">
+              {formatFooterOverflowRow(footerHiddenCount, selectedFooterIdx != null, language, Math.max(1, w - 1))}
+            </Text>
+          )}
+          {footerLayout.hintRow && (
+            <Text dimColor wrap="truncate-end">
+              {formatFooterHintRow(language, Math.max(1, w - 1))}
+            </Text>
+          )}
+        </Box>
       )}
     </Box>
   );

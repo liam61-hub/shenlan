@@ -1,14 +1,24 @@
 /**
  * /model 命令与有效模型查询测试
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import chalk from 'chalk';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readRawConfig, globalConfigPath, loadConfig } from '@shenlan/core';
+import { readRawConfig, globalConfigPath, loadConfig, MODEL_CATALOG } from '@shenlan/core';
 import type { ShenlanConfig } from '@shenlan/core';
-import { modelCommand, getModel, buildModelOptions, initialModelSelection } from './model.js';
+import {
+  modelCommand,
+  getModel,
+  buildModelOptions,
+  initialModelSelection,
+  filterLiveModels,
+  isExcludedLiveModel,
+  refreshLiveModels,
+  getCachedLiveModels,
+  clearLiveModelCache,
+} from './model.js';
 import {
   getEffectiveModel,
   enableAuto,
@@ -138,7 +148,7 @@ describe('/model 持久化与启动恢复', () => {
   it('initRoutingFromConfig 无 routing 时让配置 model.model 生效（顺带修复既有割裂）', () => {
     writeFileSync(join(tmp, 'config.json'), JSON.stringify({
       model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-pro', maxTokens: 8192 },
-      permissions: { mode: 'default', allow: ['read'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read'], deny: [] },
       skills: [],
       mcpServers: [],
     }));
@@ -193,7 +203,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
   const qwenConfig: ShenlanConfig = {
     model: { baseUrl: '', apiKey: '', model: 'qwen3.8-max', maxTokens: 8192 },
     providerKeys: { qwen: 'sk-qwen' },
-    permissions: { mode: 'default', allow: ['read'], deny: [] },
+    permissions: { mode: 'auto', allow: ['read'], deny: [] },
     skills: [],
     mcpServers: [],
   };
@@ -297,7 +307,7 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     expect(initialModelSelection(allUnavailable)).toBe(0);
   });
 
-  it('分组标签：按来源端点分组——官方 deepseek / 百炼 / OpenAI 官方 三组（+ 自动路由）', () => {
+  it('分组标签：纯粹模型原厂优先，百炼等聚合平台往后排（auto → DeepSeek → OpenAI → Bailian）', () => {
     const opts = buildModelOptions({
       ...qwenConfig,
       providerKeys: { deepseek: 'sk-ds', bailian: 'sk-bailian', qwen: 'sk-qwen', openai: 'sk-openai' },
@@ -311,14 +321,14 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     expect(qwen.group).toBe('Bailian DashScope');
     const openai = opts.find(m => m.model === 'gpt-6.2-astra')!;
     expect(openai.group).toBe('OpenAI (official API)');
-    // 同组连续：相邻两项 group 变化次数 = 组数 - 1（auto / DeepSeek official / Bailian / OpenAI）
+    // 同组连续：相邻两项 group 变化次数 = 组数 - 1（auto / DeepSeek official / OpenAI / Bailian）
     const groupChanges = opts.slice(1).filter((o, i) => o.group !== opts[i]!.group).length;
     expect(groupChanges).toBe(3);
-    // 组顺序：auto → DeepSeek official → Bailian → OpenAI
+    // 组顺序：auto → DeepSeek official → OpenAI official → Bailian DashScope
     const firstIdx = (g: string) => opts.findIndex(o => o.group === g);
     expect(firstIdx('Automatic routing')).toBeLessThan(firstIdx('DeepSeek (official API)')!);
-    expect(firstIdx('DeepSeek (official API)')!).toBeLessThan(firstIdx('Bailian DashScope')!);
-    expect(firstIdx('Bailian DashScope')!).toBeLessThan(firstIdx('OpenAI (official API)')!);
+    expect(firstIdx('DeepSeek (official API)')!).toBeLessThan(firstIdx('OpenAI (official API)')!);
+    expect(firstIdx('OpenAI (official API)')!).toBeLessThan(firstIdx('Bailian DashScope')!);
   });
 
   it('configured zh-CN localizes generated labels while preserving model IDs', () => {
@@ -367,5 +377,162 @@ describe('buildModelOptions — /model 面板选项构建', () => {
     });
     expect(opts.filter(option => option.provider === 'zhipu').map(option => option.model))
       .toEqual(['glm-new-runtime', 'glm-second']);
+  });
+
+  it('联网成功（方案 C）：以接口实际返回的可用模型为准，目录仅补全能力元信息并排除 chat/非对话模型', () => {
+    const cfg: ShenlanConfig = {
+      ...qwenConfig,
+      providerKeys: { deepseek: 'sk-ds', openai: 'sk-openai' },
+    };
+    const opts = buildModelOptions(cfg, 'en', {
+      deepseek: ['deepseek-chat', 'deepseek-v4-flash', 'deepseek-reasoner-next'],
+      openai: ['gpt-6.2-sol', 'gpt-5-chat-latest', 'chatgpt-4o-latest', 'text-embedding-3-large', 'gpt-image-1', 'gpt-6.3-codex'],
+    });
+    const ds = opts.filter(o => o.provider === 'deepseek');
+    expect(ds.map(o => o.model)).toEqual(['deepseek-v4-flash', 'deepseek-reasoner-next']);
+    // 目录模型保留上下文窗口与 effort 元信息，未返回的其他目录模型（如 deepseek-v4-pro）不再显示
+    expect(ds[0]!.contextWindow).toBe(1_000_000);
+    expect(ds[0]!.effortLevels).toEqual(['none', 'low', 'high', 'max']);
+    expect(ds[1]!.tag).toBe('discovered · manual only');
+
+    const oa = opts.filter(o => o.provider === 'openai');
+    expect(oa.map(o => o.model)).toEqual(['gpt-6.2-sol', 'gpt-6.3-codex']);
+    expect(oa[0]!.contextWindow).toBe(1_050_000);
+  });
+
+  it('联网列表过滤后为空时，回退到内置目录与缓存模型而不清空可选列表', () => {
+    const opts = buildModelOptions(
+      { ...qwenConfig, providerKeys: { deepseek: 'sk-ds' } },
+      'en',
+      { deepseek: ['deepseek-chat', 'text-embedding-3-small'] },
+    );
+    expect(opts.filter(o => o.provider === 'deepseek').map(o => o.model))
+      .toEqual(['deepseek-v4-flash', 'deepseek-v4-pro']);
+  });
+
+  it('纯原厂与百炼同时提供同名模型时，纯原厂排在前面并优先保留纯原厂项', () => {
+    const opts = buildModelOptions(
+      {
+        ...qwenConfig,
+        providerKeys: { deepseek: 'sk-ds', qwen: 'sk-qwen', anthropic: 'sk-ant', custom: 'sk-custom' },
+      },
+      'en',
+      {
+        deepseek: ['deepseek-v4-pro'],
+        anthropic: ['claude-sonnet-4-6'],
+        qwen: ['deepseek-v4-pro', 'qwen3.8-max'],
+        custom: ['my-gateway-model'],
+      },
+    );
+    const groups = opts.filter(o => o.kind === 'model').map(o => o.group);
+    expect(groups).toEqual([
+      'DeepSeek (official API)',
+      'Anthropic (Claude)',
+      'Bailian DashScope',
+      'Custom',
+    ]);
+    const pro = opts.find(o => o.model === 'deepseek-v4-pro')!;
+    expect(pro.provider).toBe('deepseek');
+  });
+});
+
+describe('联网模型过滤与实时刷新（refreshLiveModels）', () => {
+  let tmp: string;
+  const realConfigDir = process.env.SHENLAN_CONFIG_DIR;
+  const envKeys = [
+    'DEEPSEEK_API_KEY', 'QWEN_API_KEY', 'BAILIAN_API_KEY', 'OPENAI_API_KEY',
+    'GPT_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+    'DOUBAO_API_KEY', 'ZHIPU_API_KEY', 'KIMI_API_KEY', 'SHENLAN_API_KEY',
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'shenlan-live-models-'));
+    process.env.SHENLAN_CONFIG_DIR = tmp;
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    clearLiveModelCache();
+  });
+
+  afterEach(() => {
+    clearLiveModelCache();
+    if (realConfigDir === undefined) delete process.env.SHENLAN_CONFIG_DIR;
+    else process.env.SHENLAN_CONFIG_DIR = realConfigDir;
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+
+  it('filterLiveModels 排除 chat 模型与非对话辅助模型，且不误杀任何内置目录模型', () => {
+    for (const entry of MODEL_CATALOG) {
+      expect(isExcludedLiveModel(entry.model)).toBe(false);
+    }
+    expect(filterLiveModels([
+      'deepseek-chat',
+      'deepseek-v4-flash',
+      'gpt-5-chat-latest',
+      'chatgpt-4o-latest',
+      'qwen-plus-chat',
+      'glm-4-chat',
+      'text-embedding-3-large',
+      'whisper-1',
+      'tts-1-hd',
+      'dall-e-3',
+      'gpt-image-1',
+      'gpt-4o-realtime-preview',
+      'omni-moderation-latest',
+      'bge-reranker-large',
+      'claude-sonnet-4-6',
+      'gemini-2.5-pro',
+      'deepseek-v4-flash',
+    ])).toEqual(['deepseek-v4-flash', 'claude-sonnet-4-6', 'gemini-2.5-pro']);
+  });
+
+  it('refreshLiveModels 并行探测已配置 key 的提供商、落盘过滤后的缓存，并在 TTL 内复用', async () => {
+    const cfg: ShenlanConfig = {
+      model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
+      providerKeys: { deepseek: 'sk-ds', openai: 'sk-openai' },
+      permissions: { mode: 'auto', allow: ['read'], deny: [] },
+      skills: [],
+      mcpServers: [],
+    };
+    const probe = vi.fn(async (def: { id: string }) => {
+      if (def.id === 'deepseek') {
+        return { ok: true, status: 200, models: ['deepseek-chat', 'deepseek-v4-flash', 'deepseek-v4-next'] };
+      }
+      return { ok: false, error: 'network offline' };
+    });
+
+    const t0 = 1_000_000;
+    const first = await refreshLiveModels(cfg, { probe, now: t0 });
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(first.fromCache).toBe(false);
+    expect(first.succeeded).toEqual(['deepseek']);
+    expect(first.failed).toEqual([{ provider: 'openai', reason: 'network offline' }]);
+    expect(first.liveModels).toEqual({ deepseek: ['deepseek-v4-flash', 'deepseek-v4-next'] });
+    expect(cfg.providerModels?.deepseek).toEqual(['deepseek-v4-flash', 'deepseek-v4-next']);
+    expect(readRawConfig(globalConfigPath())?.providerModels).toEqual({
+      deepseek: ['deepseek-v4-flash', 'deepseek-v4-next'],
+    });
+
+    // TTL 内再次查询：成功的 deepseek 复用缓存，失败的 openai 仍会尝试重试
+    const cachedSnap = getCachedLiveModels(cfg, t0 + 10_000);
+    expect(cachedSnap.liveModels).toEqual({ deepseek: ['deepseek-v4-flash', 'deepseek-v4-next'] });
+    expect(cachedSnap.needsRefresh).toBe(true);
+
+    // 仅配置 deepseek 时，TTL 内不再发网络请求；force: true 才重新拉取
+    const dsOnly: ShenlanConfig = { ...cfg, providerKeys: { deepseek: 'sk-ds' } };
+    probe.mockClear();
+    const second = await refreshLiveModels(dsOnly, { probe, now: t0 + 10_000 });
+    expect(second.fromCache).toBe(true);
+    expect(probe).not.toHaveBeenCalled();
+
+    const forced = await refreshLiveModels(dsOnly, { probe, force: true, now: t0 + 10_000 });
+    expect(forced.fromCache).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(1);
   });
 });

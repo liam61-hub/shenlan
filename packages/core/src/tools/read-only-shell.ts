@@ -2,7 +2,7 @@ import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:f
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isWithinPath, realPathWithExistingAncestor } from '../security.js';
 
-import { splitShellWords } from './shell-words.js';
+import { splitShellStages, splitShellWords } from './shell-words.js';
 
 type Operands = (paths: string[], allowMissing?: boolean) => boolean;
 
@@ -31,7 +31,7 @@ function simpleOptions(args: string[], long: RegExp, short: RegExp): string[] | 
   return args.slice(index);
 }
 
-function searchArgs(name: 'rg' | 'grep', args: string[], operands: Operands): boolean {
+function searchArgs(name: 'rg' | 'grep', args: string[], operands: Operands, fromPipe = false): boolean {
   const rg = name === 'rg';
   // rg -L follows symbolic links. grep -L lists files without matches.
   const shortFlags = rg ? /^-[inFvwlcxHsS]+$/u : /^-[inFvwlLcxEHs]+$/u;
@@ -67,7 +67,95 @@ function searchArgs(name: 'rg' | 'grep', args: string[], operands: Operands): bo
   if (files && patterns) return false;
   if (!files && !patterns && !args[index++]) return false;
   const paths = args.slice(index);
-  return (rg || paths.length > 0) && operands(paths);
+  return (rg || fromPipe || paths.length > 0) && operands(paths);
+}
+
+const VERSION_EXECUTABLES = new Set([
+  'node', 'npm', 'pnpm', 'yarn', 'cargo', 'rustc', 'go', 'python', 'python3', 'java', 'tsc',
+]);
+
+function headTailArgs(args: string[], operands: Operands, fromPipe: boolean): string[] | undefined {
+  const count = args[0] === '-n' && /^\d+$/u.test(args[1] ?? '') ? 2
+    : /^-\d+$/u.test(args[0] ?? '') ? 1 : 0;
+  const paths = args.slice(count);
+  if (paths[0] === '--') paths.shift();
+  if (paths.length === 0) return fromPipe ? args : undefined;
+  return operands(paths) ? args : undefined;
+}
+
+function wcArgs(args: string[], operands: Operands, fromPipe: boolean): string[] | undefined {
+  const paths = simpleOptions(args, /^$/u, /^-[clmw]+$/u);
+  if (!paths) return;
+  if (paths.length === 0) return fromPipe ? args : undefined;
+  return operands(paths) ? args : undefined;
+}
+
+function findArgs(args: string[], operands: Operands): string[] | undefined {
+  let index = 0;
+  const startPaths: string[] = [];
+  while (index < args.length && !args[index]!.startsWith('-') && args[index] !== '!' && args[index] !== '(') {
+    startPaths.push(args[index++]!);
+  }
+  if (startPaths.length > 0 && !operands(startPaths)) return;
+  while (index < args.length) {
+    const token = args[index++]!;
+    if (token === '-print' || token === '-not' || token === '!' || token === '-a' || token === '-and' || token === '-o' || token === '-or') {
+      continue;
+    }
+    if (token === '-maxdepth' || token === '-mindepth') {
+      if (!/^\d+$/u.test(args[index++] ?? '')) return;
+      continue;
+    }
+    if (token === '-type') {
+      if (!/^[fdl]$/u.test(args[index++] ?? '')) return;
+      continue;
+    }
+    if (token === '-name' || token === '-iname' || token === '-path' || token === '-ipath') {
+      const pattern = args[index++];
+      if (!pattern || pattern.length > 200) return;
+      continue;
+    }
+    if (token === '-size') {
+      if (!/^[+-]?\d+[ckMGb]?$/u.test(args[index++] ?? '')) return;
+      continue;
+    }
+    return;
+  }
+  return args;
+}
+
+function pipeFilterArgs(name: 'sort' | 'uniq' | 'cut', args: string[]): string[] | undefined {
+  if (name === 'sort') {
+    let i = 0;
+    while (i < args.length) {
+      const flag = args[i++]!;
+      if (/^-[rnufihV]+$/u.test(flag)) continue;
+      if (flag === '-k' && /^\d+(?:,\d+)?$/u.test(args[i++] ?? '')) continue;
+      if (flag === '-t' && (args[i++]?.length ?? 0) === 1) continue;
+      return;
+    }
+    return args;
+  }
+  if (name === 'uniq') {
+    return args.every(arg => /^-[cdui]+$/u.test(arg)) ? args : undefined;
+  }
+  // cut
+  let i = 0;
+  let hasFieldOrChar = false;
+  while (i < args.length) {
+    const flag = args[i++]!;
+    if (flag === '-d' && (args[i++]?.length ?? 0) === 1) continue;
+    if ((flag === '-f' || flag === '-c') && /^[\d,-]+$/u.test(args[i++] ?? '')) {
+      hasFieldOrChar = true;
+      continue;
+    }
+    if (/^-[fc][\d,-]+$/u.test(flag)) {
+      hasFieldOrChar = true;
+      continue;
+    }
+    return;
+  }
+  return hasFieldOrChar ? args : undefined;
 }
 
 const GIT_REVISION = /^[a-zA-Z0-9_][a-zA-Z0-9_./@~^-]*$/u;
@@ -86,6 +174,10 @@ function gitArguments(args: string[], operands: Operands): string[] | undefined 
   // Git can interpret an unseparated revision token as a filename.
   const revisionOrPath = (arg: string) => revision(arg) && (separator >= 0 || operands([arg], true));
   switch (subcommand) {
+    case '--version':
+    case 'version':
+      if (rest.length === 0) return [subcommand];
+      break;
     case 'status':
       if (query.every(arg => /^(?:-(?:[sb]+|uno|unormal|uall)|--(?:short|branch|porcelain(?:=v[12])?|untracked-files(?:=(?:no|normal|all))?))$/u.test(arg))) {
         return [subcommand, '--ignore-submodules=all', ...query, ...pathTail];
@@ -163,9 +255,10 @@ function legacyArguments(name: string, args: string[], operands: Operands): stri
     case 'where':
       if (args.length === 1 && /^[\w.-]+$/u.test(args[0]!) && !args[0]!.startsWith('-')) return args;
       break;
-    case 'node':
-    case 'python':
-      if (args.length === 1 && args[0] === '--version') return args;
+    default:
+      if (VERSION_EXECUTABLES.has(name) && args.length === 1 && /^(--version|-V|-v|version)$/u.test(args[0]!)) {
+        return args;
+      }
       break;
   }
 }
@@ -173,7 +266,7 @@ function legacyArguments(name: string, args: string[], operands: Operands): stri
 interface ReadOnlyShellInvocation {
   workspace: string;
   cwd: string;
-  commands: { name: string; argv: string[] }[];
+  commands: { name: string; argv: string[]; pipe?: boolean }[];
   legacyCommands: readonly string[];
 }
 
@@ -190,8 +283,8 @@ export function prepareReadOnlyShell(
 ): ReadOnlyShellCommand | undefined {
   const { command, cwd } = params;
   if (typeof command !== 'string' || (cwd !== undefined && typeof cwd !== 'string')) return;
-  const words = splitShellWords(command);
-  if (!words) return;
+  const stages = splitShellStages(command);
+  if (!stages) return;
   try {
     const canonicalWorkspace = realpathSync(workspace);
     const requestedCwd = resolve(workspace, cwd ?? '.');
@@ -200,11 +293,13 @@ export function prepareReadOnlyShell(
     if (!isWithinPath(canonicalWorkspace, canonicalCwd) || !statSync(canonicalCwd).isDirectory()) return;
     const operands = argumentsInWorkspace(canonicalWorkspace, canonicalCwd);
     const commands: ReadOnlyShellInvocation['commands'] = [];
-    for (const [name, ...args] of words) {
+    for (const stage of stages) {
+      const [name, ...args] = stage.words;
       if (!name) return;
-      const argv = readOnlyArguments(name, args, operands, legacyCommands);
+      const fromPipe = stage.op === '|';
+      const argv = readOnlyArguments(name, args, operands, legacyCommands, fromPipe);
       if (!argv) return;
-      commands.push({ name, argv });
+      commands.push({ name, argv, ...(fromPipe ? { pipe: true } : {}) });
     }
     const prepared = Object.freeze({ command });
     preparedCommands.set(prepared, { workspace: canonicalWorkspace, cwd: canonicalCwd, commands, legacyCommands: [...legacyCommands] });
@@ -216,29 +311,50 @@ export function prepareReadOnlyShell(
 }
 
 function readOnlyArguments(
-  name: string, args: string[], operands: Operands, legacyCommands: readonly string[],
+  name: string, args: string[], operands: Operands, legacyCommands: readonly string[], fromPipe = false,
 ): string[] | undefined {
   let argv: string[] | undefined;
   switch (name) {
     case 'pwd':
-      if (args.length === 0 || args.length === 1 && /^-[LP]$/u.test(args[0]!)) argv = args;
+      if (!fromPipe && (args.length === 0 || args.length === 1 && /^-[LP]$/u.test(args[0]!))) argv = args;
       break;
     case 'ls': {
+      if (fromPipe) break;
       const paths = simpleOptions(args, /^--(?:all|almost-all|human-readable|directory)$/u, /^-[aAdFghilnorst1]+$/u);
       if (paths && operands(paths)) argv = args;
       break;
     }
     case 'rg':
     case 'grep':
-      if (searchArgs(name, args, operands)) argv = name === 'rg' ? ['--no-config', ...args] : args;
+      if (searchArgs(name, args, operands, fromPipe)) argv = name === 'rg' ? ['--no-config', ...args] : args;
+      break;
+    case 'head':
+    case 'tail':
+      argv = headTailArgs(args, operands, fromPipe);
+      break;
+    case 'wc':
+      argv = wcArgs(args, operands, fromPipe);
+      break;
+    case 'sort':
+    case 'uniq':
+    case 'cut':
+      if (fromPipe) argv = pipeFilterArgs(name, args);
+      break;
+    case 'find':
+      if (!fromPipe) argv = findArgs(args, operands);
+      break;
+    case 'which':
+    case 'where':
+      if (!fromPipe && args.length === 1 && /^[\w.-]+$/u.test(args[0]!) && !args[0]!.startsWith('-')) argv = args;
       break;
     case 'git':
-      argv = gitArguments(args, operands);
+      if (!fromPipe) argv = gitArguments(args, operands);
       break;
     case 'curl':
-      argv = curlArguments(args);
+      if (!fromPipe) argv = curlArguments(args);
       break;
     default: {
+      if (fromPipe) break;
       const words = [name, ...args];
       const eligible = legacyCommands.some(entry => {
         const prefix = typeof entry === 'string' ? splitShellWords(entry, false)?.[0] : undefined;

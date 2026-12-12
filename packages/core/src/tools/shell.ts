@@ -19,13 +19,20 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { devNull } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
   readOnlyInvocation, readOnlyProgram, workspaceGitDirectory, type ReadOnlyShellCommand,
 } from './read-only-shell.js';
 import { splitShellWords } from './shell-words.js';
 import { verifyShellCommand, type PreparedShellCommand } from './direct-shell.js';
 import { maskSensitive } from '../security.js';
+import {
+  formatDownloadProgress,
+  prepareFileDownloadMonitor,
+  type DownloadProgress,
+  type DownloadProgressPathApproval,
+  type FileDownloadMonitor,
+} from '../download-progress.js';
 import { registerTool, type ToolResult } from './index.js';
 
 const gitNullDevice = process.platform === 'win32' ? 'NUL' : devNull;
@@ -38,6 +45,7 @@ export const SHELL_MAX_TIMEOUT_MS = 600_000;
 const TASK_OUTPUT_CAP = 10 * 1024 * 1024;
 /** 单次返回的最大输出长度 */
 const MAX_RETURN_CHARS = 8000;
+const STOP_CONFIRMATION_MS = 1500;
 /** 后台任务完成后保留时长（超出即清理，防止长会话内存膨胀） */
 const BG_TASK_RETENTION_MS = 10 * 60 * 1000;
 
@@ -70,16 +78,41 @@ export function isHighRiskCommand(command: string, prepared?: PreparedShellComma
   return null;
 }
 
+export interface BackgroundShellOutcome {
+  id: string;
+  status: 'completed' | 'failed' | 'killed';
+  exitCode: number | null;
+}
+
+export interface BackgroundShellTask {
+  id: string;
+  completion: Promise<BackgroundShellOutcome>;
+  download?: Pick<FileDownloadMonitor, 'readProgress'>;
+}
+
+type BackgroundShellObserver = (task: BackgroundShellTask) => void;
+type ShellTaskObservation = {
+  onBackgroundTask?: BackgroundShellObserver;
+  owner?: object;
+  download?: FileDownloadMonitor;
+  downloadProgressPathApproval?: DownloadProgressPathApproval;
+};
+
 /** 后台任务（超时后继续运行，可 shell_status / shell_kill） */
 export interface BackgroundTask {
   id: string;
   command: string;
   startedAt: number;
-  status: 'running' | 'completed' | 'failed' | 'killed';
+  finishedAt?: number;
+  status: 'running' | BackgroundShellOutcome['status'];
   exitCode: number | null;
   chunks: Buffer[];
   totalBytes: number;
   child?: ChildProcess;
+  completion: Promise<BackgroundShellOutcome>;
+  download?: FileDownloadMonitor;
+  stopRequested?: boolean;
+  owner?: object;
   sanitizeOutput?: (text: string) => string;
 }
 
@@ -97,7 +130,7 @@ export function formatTimeout(timeoutMs: number): string {
 function pruneBackgroundTasks(): void {
   const cutoff = Date.now() - BG_TASK_RETENTION_MS;
   for (const [id, task] of backgroundTasks) {
-    if (task.status !== 'running' && task.startedAt < cutoff) {
+    if (task.finishedAt !== undefined && task.finishedAt < cutoff) {
       backgroundTasks.delete(id);
     }
   }
@@ -154,22 +187,35 @@ function sanitizeGitRemoteOutput(text: string): string {
 }
 
 /** 按进程组整体终止（Windows 用 taskkill /T，POSIX 用负 pid 发信号） */
-function killProcessGroup(child: ChildProcess | undefined): void {
-  if (!child?.pid) return;
+function killProcessGroup(child: ChildProcess | undefined): boolean {
+  if (!child?.pid) return false;
   if (process.platform === 'win32') {
     try {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-    } catch { /* 已退出 */ }
-    return;
+      return spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).status === 0;
+    } catch { return false; }
   }
   try {
     // detached 启动时 child 是进程组组长：负 pid 杀整组（含子进程树）
-    process.kill(-child.pid, 'SIGTERM');
-    return;
+    return process.kill(-child.pid, 'SIGTERM');
   } catch { /* 进程组已不存在 */ }
   try {
-    child.kill('SIGTERM');
-  } catch { /* 已退出 */ }
+    return child.kill('SIGTERM');
+  } catch { return false; }
+}
+
+export function createProcessTerminationRequest(
+  child: ChildProcess,
+  terminate: (child: ChildProcess | undefined) => boolean = killProcessGroup,
+): () => void {
+  let terminationRequested = false;
+  return () => {
+    if (terminationRequested) return;
+    try {
+      terminationRequested = terminate(child);
+    } catch {
+      terminationRequested = false;
+    }
+  };
 }
 
 interface DirectCommand {
@@ -178,6 +224,8 @@ interface DirectCommand {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   sanitizeOutput?: (text: string) => string;
+  pipe?: boolean;
+  stdinText?: string;
 }
 
 async function directCommand(
@@ -186,13 +234,16 @@ async function directCommand(
   signal?: AbortSignal,
 ): Promise<DirectCommand | undefined> {
   const { cwd } = invocation;
-  const { name, argv } = command;
+  const { name, argv, pipe } = command;
   const { file, env } = readOnlyProgram(name, invocation.workspace);
   if (!file && name === 'pwd' && process.platform === 'win32') {
-    return { file: process.execPath, argv: ['-e', 'console.log(process.cwd())'], cwd, env };
+    return { file: process.execPath, argv: ['-e', 'console.log(process.cwd())'], cwd, env, pipe };
   }
   if (!file) return;
-  if (name !== 'git') return { file, argv, cwd, env };
+  if (name !== 'git') return { file, argv, cwd, env, pipe };
+  if (argv.length === 1 && (argv[0] === '--version' || argv[0] === 'version')) {
+    return { file, argv, cwd, env, pipe };
+  }
 
   const root = workspaceGitDirectory(invocation.workspace, cwd);
   if (!root) return;
@@ -274,7 +325,12 @@ export async function canExecuteReadOnlyShell(
 export async function executeShell(
   params: Record<string, unknown>,
   signal?: AbortSignal,
-  direct?: { readOnly?: ReadOnlyShellCommand; approved?: PreparedShellCommand; workspace: string },
+  direct?: ShellTaskObservation & {
+    readOnly?: ReadOnlyShellCommand;
+    approved?: PreparedShellCommand;
+    workspace: string;
+    highRiskConfirmed?: boolean;
+  },
 ): Promise<ToolResult> {
   const command = params.command as string;
   const cwd = params.cwd as string | undefined;
@@ -283,8 +339,8 @@ export async function executeShell(
     ? Math.min(timeoutParam, SHELL_MAX_TIMEOUT_MS)
     : SHELL_DEFAULT_TIMEOUT_MS;
 
-  // 高危命令拦截（独立于权限模式，始终生效；检测函数提取供 CLI 预检复用）
-  const hit = isHighRiskCommand(command, direct?.approved);
+  // 高危命令拦截（独立于权限模式，始终生效；仅在调用方已校验高危确认短语时放行一次）
+  const hit = direct?.highRiskConfirmed ? null : isHighRiskCommand(command, direct?.approved);
   if (hit) {
     return {
       content: `HIGH RISK COMMAND BLOCKED: "${command.slice(0, 100)}" matched security pattern "${hit.source.slice(0, 40)}". This action is blocked regardless of permission mode.`,
@@ -292,14 +348,22 @@ export async function executeShell(
     };
   }
 
+  const commandCwd = direct?.approved?.cwd ?? resolve(direct?.workspace ?? process.cwd(), cwd ?? '.');
+  const download = params.download_progress === undefined ? undefined
+    : prepareFileDownloadMonitor(params.download_progress, commandCwd, direct?.downloadProgressPathApproval);
+  if (params.download_progress !== undefined && !download) {
+    return { content: 'Invalid or unapproved download progress file. Confirm a regular file path that is not protected and is under the command directory, or explicitly approve the displayed external path.', isError: true };
+  }
+  const observation = { ...direct, download };
+
   if (direct?.approved) {
     const { approved, workspace } = direct;
     if (!verifyShellCommand(approved, params, workspace)) {
       return { content: 'The approved executable or working directory changed. Request a new confirmation.', isError: true };
     }
-    return runShellCommand(command, cwd, timeoutMs, signal, { file: approved.file, cwd: approved.cwd, argv: [...approved.argv] });
+    return runShellCommand(command, cwd, timeoutMs, signal, { file: approved.file, cwd: approved.cwd, argv: [...approved.argv] }, false, observation);
   }
-  if (!direct?.readOnly) return runShellCommand(command, cwd, timeoutMs, signal);
+  if (!direct?.readOnly) return runShellCommand(command, commandCwd, timeoutMs, signal, undefined, false, observation);
 
   const commands = await readOnlyCommands(direct.readOnly, params, direct.workspace, signal);
   if (signal?.aborted) return { content: 'Command aborted', isError: true };
@@ -309,6 +373,7 @@ export async function executeShell(
 
   const deadline = performance.now() + timeoutMs;
   let output = '';
+  let pipelineOutput = '';
   for (const [index, validated] of commands.entries()) {
     const invocation = commands.length === 1 ? validated
       : await recheckReadOnlyCommand(direct.readOnly, params, direct.workspace, index, signal);
@@ -322,19 +387,34 @@ export async function executeShell(
         isError: true,
       };
     }
-    const result = await runShellCommand(command, cwd, remaining, signal, invocation, commands.length > 1);
+    const nextIsPipe = commands[index + 1]?.pipe === true;
+    const effectiveInvocation = invocation.pipe
+      ? { ...invocation, stdinText: pipelineOutput }
+      : invocation;
+    const result = await runShellCommand(command, cwd, remaining, signal, effectiveInvocation, commands.length > 1, observation);
     if (commands.length === 1) return result;
-    if (result.content) output = (output + (output && !output.endsWith('\n') ? '\n' : '') + result.content).slice(-MAX_RETURN_CHARS);
-    if (result.isError) return { content: output, isError: true };
+    if (result.isError) {
+      const combined = output ? (output.trimEnd() + '\n' + result.content) : result.content;
+      return { content: combined.slice(-MAX_RETURN_CHARS), isError: true };
+    }
+    const stageOut = result.content === '(no output)' ? '' : result.content;
+    if (nextIsPipe) {
+      pipelineOutput = stageOut;
+    } else {
+      pipelineOutput = '';
+      if (stageOut) output = (output + (output && !output.endsWith('\n') ? '\n' : '') + stageOut).slice(-MAX_RETURN_CHARS);
+    }
   }
   return { content: output || '(no output)' };
 }
 
 function runShellCommand(
   command: string, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal,
-  invocation?: DirectCommand, compound = false,
+  invocation?: DirectCommand, compound = false, observation?: ShellTaskObservation,
 ): Promise<ToolResult> {
   return new Promise((resolve) => {
+    let resolveCompletion!: (outcome: BackgroundShellOutcome) => void;
+    const completion = new Promise<BackgroundShellOutcome>(complete => { resolveCompletion = complete; });
     const task: BackgroundTask = {
       id: `bg-${randomUUID().slice(0, 8)}`,
       command,
@@ -343,14 +423,18 @@ function runShellCommand(
       exitCode: null,
       chunks: [],
       totalBytes: 0,
+      completion,
+      download: observation?.download,
+      owner: observation?.download || observation?.onBackgroundTask ? observation.owner : undefined,
       sanitizeOutput: invocation?.sanitizeOutput,
     };
     let settled = false;
     let backgrounded = false;
     let timer: NodeJS.Timeout | undefined;
+    let requestTermination = () => {};
     const onAbort = () => {
       if (settled) return;
-      killProcessGroup(child);
+      requestTermination();
       finish(`Command aborted: ${command.slice(0, 120)}`, true);
     };
 
@@ -366,12 +450,17 @@ function runShellCommand(
       // POSIX process groups keep cancellation and background task behavior consistent.
       detached: process.platform !== 'win32',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [invocation?.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     };
     const child = invocation
       ? spawn(invocation.file, invocation.argv, { ...options, cwd: invocation.cwd, env: invocation.env, shell: false })
       : spawn(command, { ...options, cwd, shell: true });
+    if (invocation?.stdinText !== undefined && child.stdin) {
+      child.stdin.on('error', () => { /* ignore EPIPE if downstream filter exits early */ });
+      child.stdin.end(invocation.stdinText, 'utf8');
+    }
     task.child = child;
+    requestTermination = createProcessTerminationRequest(child);
 
     // 累积输出（丢旧保新，防后台任务无限增长）
     const pushChunk = (chunk: Buffer) => {
@@ -390,29 +479,36 @@ function runShellCommand(
     child.stdout?.on('data', pushChunk);
     child.stderr?.on('data', pushChunk);
 
-    // 超时 → 转后台继续运行，不杀进程（Claude Code 方案）
-    timer = setTimeout(() => {
-      if (compound) {
-        killProcessGroup(child);
-        finish(`Read-only command timed out after ${formatTimeout(timeoutMs)}`, true);
-        return;
-      }
+    const enterBackground = (notice: string) => {
+      if (settled || backgrounded) return;
       backgrounded = true;
       pruneBackgroundTasks();
       backgroundTasks.set(task.id, task);
-      const partial = readTaskOutput(task, 4000);
-      const notice =
-        `Command timed out after ${formatTimeout(timeoutMs)} — still running in the background (id: ${task.id}).\n` +
-        `Check its status with shell_status(id), or terminate with shell_kill(id).` +
-        (partial ? `\n--- partial output ---\n${partial}` : '');
       finish(notice, false);
-    }, timeoutMs);
+      if (observation?.onBackgroundTask) {
+        try {
+          observation.onBackgroundTask({ id: task.id, completion, download: task.download });
+        } catch { /* A session observer cannot interrupt Shell. */ }
+      }
+    };
 
-    // 用户中止：整组终止（前台未超时场景）
-    signal?.addEventListener('abort', onAbort, { once: true });
+    const onSpawn = () => {
+      if (signal?.aborted) {
+        // An abort can arrive before Node assigns the child PID. Retry after spawn.
+        requestTermination();
+        return;
+      }
+      if (observation?.download && !compound) {
+        enterBackground(
+          `Command started and is still running in the background (id: ${task.id}).\n` +
+          'Check its status with shell_status(id), or terminate with shell_kill(id).',
+        );
+      }
+    };
 
     child.on('error', (err) => {
-      finish(`Command failed to start: ${err.message}`, true);
+      child.removeListener('spawn', onSpawn);
+      if (!settled && !backgrounded) finish(`Command failed to start: ${err.message}`, true);
     });
 
     child.on('close', (code, sig) => {
@@ -431,12 +527,37 @@ function runShellCommand(
       }
       // 已转后台：更新任务状态供 shell_status 查询
       if (backgrounded) {
+        task.finishedAt = Date.now();
         task.exitCode = code;
-        if (task.status !== 'killed') {
-          task.status = code === 0 ? 'completed' : 'failed';
-        }
+        const stopped = task.stopRequested && (sig !== null || process.platform === 'win32' && code !== 0);
+        const status = stopped ? 'killed' : code === 0 ? 'completed' : 'failed';
+        task.status = status;
+        resolveCompletion({ id: task.id, status, exitCode: code });
       }
     });
+
+    child.once('spawn', onSpawn);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    if (!observation?.download || compound) {
+      // Timeout moves ordinary long-running commands into the background without killing them.
+      if (!settled) timer = setTimeout(() => {
+        if (compound) {
+          killProcessGroup(child);
+          finish(`Read-only command timed out after ${formatTimeout(timeoutMs)}`, true);
+          return;
+        }
+        const partial = readTaskOutput(task, 4000);
+        const notice =
+          `Command timed out after ${formatTimeout(timeoutMs)} — still running in the background (id: ${task.id}).\n` +
+          `Check its status with shell_status(id), or terminate with shell_kill(id).` +
+          (partial ? `\n--- partial output ---\n${partial}` : '');
+        enterBackground(notice);
+      }, timeoutMs);
+    }
   });
 }
 
@@ -462,6 +583,19 @@ registerTool({
         type: 'integer',
         description: `Timeout in milliseconds (default: ${SHELL_DEFAULT_TIMEOUT_MS}, max: ${SHELL_MAX_TIMEOUT_MS}). On timeout the command keeps running in the background.`,
       },
+      notify_on_completion: {
+        type: 'boolean',
+        description: 'In interactive sessions, monitor a background command and continue the conversation when it exits. Use for downloads and installations whose result should be verified and reported without another user message.',
+      },
+      download_progress: {
+        type: 'object',
+        description: 'Track a known partial download file even when the command emits no progress logs. Provide the path used by the command and its verified total size when known. The exact file path requires per-call user confirmation. In interactive sessions, this also enables completion notifications.',
+        properties: {
+          file_path: { type: 'string', description: 'Partial download file path, absolute or relative to the command directory' },
+          total_bytes: { type: 'integer', description: 'Verified total size in bytes, if known' },
+        },
+        required: ['file_path'],
+      },
     },
     required: ['command'],
   },
@@ -481,18 +615,32 @@ registerTool({
     },
     required: ['id'],
   },
-  async execute(params) {
-    const task = backgroundTasks.get(String(params.id || ''));
-    if (!task) {
-      return { content: `Unknown background command id: ${params.id}`, isError: true };
-    }
-    const elapsed = Math.round((Date.now() - task.startedAt) / 1000);
-    const statusLine =
-      `[${task.id}] ${task.status}${task.exitCode !== null ? ` (exit ${task.exitCode})` : ''} — ${elapsed}s elapsed — ${task.command}`;
-    const output = readTaskOutput(task, MAX_RETURN_CHARS);
-    return { content: output ? `${statusLine}\n--- output ---\n${output}` : statusLine };
-  },
+  execute: params => shellTaskStatus(params),
 });
+
+function visibleBackgroundTask(id: unknown, owner?: object): BackgroundTask | undefined {
+  const task = backgroundTasks.get(String(id || ''));
+  return task && (!task.owner || task.owner === owner) ? task : undefined;
+}
+
+export async function shellTaskStatus(params: Record<string, unknown>, owner?: object): Promise<ToolResult> {
+  const task = visibleBackgroundTask(params.id, owner);
+  if (!task) return { content: `Unknown background command id: ${params.id}`, isError: true };
+  let download: DownloadProgress | undefined;
+  if (task.download && task.status === 'running') {
+    try {
+      download = await task.download.currentProgress();
+    } catch {
+      download = { state: 'unknown', observedBytes: null, expectedBytes: null, bytesPerSecond: null };
+    }
+  }
+  const elapsed = Math.round(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000);
+  const statusLine =
+    `[${task.id}] ${task.status}${task.exitCode !== null ? ` (exit ${task.exitCode})` : ''} — ${elapsed}s elapsed — ${task.command}`;
+  const output = readTaskOutput(task, MAX_RETURN_CHARS);
+  const progress = download && task.status === 'running' ? formatDownloadProgress(download) : '';
+  return { content: [statusLine, progress, output && `--- output ---\n${output}`].filter(Boolean).join('\n') };
+}
 
 /** 终止后台命令（对齐 Claude Code KillBash） */
 registerTool({
@@ -505,17 +653,29 @@ registerTool({
     },
     required: ['id'],
   },
-  async execute(params) {
-    const task = backgroundTasks.get(String(params.id || ''));
-    if (!task) {
-      return { content: `Unknown background command id: ${params.id}`, isError: true };
-    }
-    if (task.status === 'running') {
-      killProcessGroup(task.child);
-      task.status = 'killed';
-      task.exitCode = null;
-      return { content: `Killed background command ${task.id}` };
-    }
-    return { content: `Background command ${task.id} is ${task.status}, not running` };
-  },
+  execute: params => stopBackgroundShellTask(params),
 });
+
+export async function stopBackgroundShellTask(params: Record<string, unknown>, owner?: object): Promise<ToolResult> {
+  const task = visibleBackgroundTask(params.id, owner);
+  if (!task) return { content: `Unknown background command id: ${params.id}`, isError: true };
+  if (task.status !== 'running') return { content: `Background command ${task.id} is ${task.status}, not running` };
+  const rootIsRunning = task.child?.exitCode === null && task.child.signalCode === null;
+  if (task.download && !rootIsRunning) {
+    return { content: `Background command ${task.id} has exited; waiting for its remaining output to close.`, isError: true };
+  }
+  if (!killProcessGroup(task.child)) {
+    return { content: `Could not stop background command ${task.id}. Check its status.`, isError: true };
+  }
+  if (rootIsRunning) task.stopRequested = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const confirmation = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), STOP_CONFIRMATION_MS); });
+    const outcome = await Promise.race([task.completion, confirmation]);
+    if (!outcome) return { content: `Stop requested for ${task.id}. Process exit is not confirmed yet.` };
+    return { content: outcome.status === 'killed' ? `Killed background command ${task.id}`
+      : `Background command ${task.id} exited with status ${outcome.status}.` };
+  } finally {
+    clearTimeout(timer);
+  }
+}

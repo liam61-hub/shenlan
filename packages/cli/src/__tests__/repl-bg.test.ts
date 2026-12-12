@@ -30,6 +30,7 @@ import {
   consumePendingInjections,
   clearBackgroundTasks,
   getAvailableTools,
+  isPlanToolAllowed,
   runSubTask,
 } from '@shenlan/core';
 import { launchLiveBackgroundTask, runAgentLoop, triggerStop, resetStop } from '../repl.js';
@@ -160,23 +161,27 @@ describe('/stop 终止后台任务', () => {
   });
 });
 
-it('enforces tighter permissions before a tool runs in an already launched subtask', async () => {
+it('passes live permission and capability policies to the subtask executor', async () => {
   const previousMode = getMode();
   try {
     clearBackgroundTasks();
-    setMode('acceptEdits');
+    setMode('bypassPermissions');
     vi.mocked(getAvailableTools).mockReturnValueOnce([{ name: 'write', description: '', parameters: {} }]);
     vi.mocked(runSubTask).mockResolvedValueOnce({ goal: 'test', summary: 'done', status: 'completed', success: true });
     launchLiveBackgroundTask('test', baseConfig, baseConfig.model.model, process.cwd());
     const call = vi.mocked(runSubTask).mock.lastCall!;
     const decide = call[7]!;
-    expect(call[2].permissions.mode).toBe('acceptEdits');
     expect(await decide('write', { file_path: 'fixture.txt' })).toBe('allow');
+    expect(await decide('agent', {})).toBe('deny');
+    const permissions = call[10]!;
+    expect(permissions(baseConfig).mode).toBe('bypassPermissions');
 
-    setMode('default');
-    expect(await decide('write', { file_path: 'fixture.txt' })).toBe('needs_confirmation');
+    setMode('auto');
+    expect(permissions(baseConfig).mode).toBe('auto');
     setMode('plan');
-    expect(await decide('write', { file_path: 'fixture.txt' })).toBe('deny');
+    const plan = call[8]!();
+    expect(plan).toBeDefined();
+    expect(isPlanToolAllowed('write', { file_path: 'fixture.txt' }, process.cwd(), plan!)).toBe(false);
   } finally {
     setMode(previousMode);
     clearBackgroundTasks();

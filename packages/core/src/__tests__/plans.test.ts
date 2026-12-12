@@ -36,28 +36,37 @@ describe('sanitizePlanTitle', () => {
 
 describe('renderPlanMarkdown', () => {
   it('渲染标题、元数据与步骤状态标记', () => {
-    const md = renderPlanMarkdown(
-      [
-        { step: 'a', status: 'completed' },
-        { step: 'b', status: 'in_progress' },
-        { step: 'c', status: 'pending' },
-      ],
+    const items = [
+      { step: 'a', status: 'completed' as const },
+      { step: 'b', status: 'in_progress' as const },
+      { step: 'c', status: 'pending' as const },
+    ];
+    const enMd = renderPlanMarkdown(
+      items,
       { title: 'My Plan', sessionId: 's1', model: 'deepseek-v4-flash' },
       '2026-08-16T00-00-00',
     );
+    expect(enMd).toContain('# My Plan');
+    expect(enMd).toContain('1. [x] a');
+    expect(enMd).toContain('2. [→] b');
+    expect(enMd).toContain('3. [ ] c');
+    expect(enMd).toContain('1 completed · 1 in progress · 1 pending');
+    expect(enMd).toContain('- Session: s1');
 
-    expect(md).toContain('# My Plan');
-    expect(md).toContain('1. [x] a');
-    expect(md).toContain('2. [→] b');
-    expect(md).toContain('3. [ ] c');
-    expect(md).toContain('1 完成 · 1 进行中 · 1 待办');
-    expect(md).toContain('- 会话: s1');
+    const zhMd = renderPlanMarkdown(
+      items,
+      { title: 'My Plan', sessionId: 's1', model: 'deepseek-v4-flash', language: 'zh-CN' },
+      '2026-08-16T00-00-00',
+    );
+    expect(zhMd).toContain('1 完成 · 1 进行中 · 1 待办');
+    expect(zhMd).toContain('- 会话: s1');
   });
 });
 
 describe('savePlan', () => {
   it('无计划时抛错', () => {
     expect(() => savePlan(dir)).toThrow(/No plan to save/);
+    expect(() => savePlan(dir, { language: 'zh-CN' })).toThrow(/暂无可保存的计划/);
   });
 
   it('保存计划为 Markdown 文件', async () => {

@@ -180,4 +180,10 @@ describe('formatMcpStatus（双语作用域与状态标签）', () => {
     expect(outEn).toContain('○ not connected');
     expect(outEn).toContain('tools: a, b');
   });
+
+  it('localizes parse errors in both locales', () => {
+    expect(() => parseMcpAdd(['--bad'], 'en')).toThrow('Unknown option: --bad');
+    expect(() => parseMcpAdd(['--bad'], 'zh-CN')).toThrow('未知选项：--bad');
+    expect(() => parseMcpAdd(['srv'], 'zh-CN')).toThrow('"--" 后缺少命令');
+  });
 });

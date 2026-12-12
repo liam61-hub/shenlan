@@ -6,6 +6,11 @@ export type FileSnapshot =
   | { exists: false }
   | { exists: true; content: string };
 
+export interface AtomicWriteOptions {
+  /** Override the destination mode, including when replacing an existing file. */
+  mode?: number;
+}
+
 export class FileConflictError extends Error {
   constructor(filePath: string) {
     super(`File changed after it was read: ${filePath}`);
@@ -41,25 +46,32 @@ export async function readFileSnapshot(filePath: string): Promise<FileSnapshot> 
   }
 }
 
-/** Replace a file atomically while retaining the existing POSIX permission bits. */
+/** Replace a file atomically, retaining its mode unless an explicit mode is supplied. */
 export async function writeFileAtomically(
   filePath: string,
   content: string,
   expected?: FileSnapshot,
+  options: AtomicWriteOptions = {},
 ): Promise<void> {
-  await withPathLock(filePath, () => writeFileAtomicallyLocked(filePath, content, expected));
+  if (options.mode !== undefined && (!Number.isInteger(options.mode) || options.mode < 0 || options.mode > 0o777)) {
+    throw new RangeError('Atomic file mode must be an integer between 0 and 0o777.');
+  }
+  await withPathLock(filePath, () => writeFileAtomicallyLocked(filePath, content, expected, options));
 }
 
 async function writeFileAtomicallyLocked(
   filePath: string,
   content: string,
-  expected?: FileSnapshot,
+  expected: FileSnapshot | undefined,
+  options: AtomicWriteOptions,
 ): Promise<void> {
-  let existingMode: number | undefined;
-  try {
-    existingMode = (await stat(filePath)).mode & 0o777;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  let existingMode = options.mode;
+  if (existingMode === undefined) {
+    try {
+      existingMode = (await stat(filePath)).mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 
   const tempPath = join(dirname(filePath), `.${basename(filePath)}.${randomUUID()}.tmp`);

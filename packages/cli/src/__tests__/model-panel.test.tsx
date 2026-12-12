@@ -37,7 +37,7 @@ async function renderPanel(
     state: baseState({ modelPanel: panel }),
     config: {
       model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
-      permissions: { mode: 'default', allow: [], deny: [] },
+      permissions: { mode: 'auto', allow: [], deny: [] },
       skills: [], mcpServers: [], language,
     },
     termHeight,
@@ -107,7 +107,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
       state,
       config: {
         model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
-        permissions: { mode: 'default', allow: [], deny: [] },
+        permissions: { mode: 'auto', allow: [], deny: [] },
         skills: [], mcpServers: [], language: 'en',
       },
       termHeight: 30,
@@ -141,7 +141,7 @@ describe('ModelPanel 渲染 — 分组展示', () => {
       state,
       config: {
         model: { baseUrl: '', apiKey: '', model: 'test-model', maxTokens: 100 },
-        permissions: { mode: 'default', allow: [], deny: [] },
+        permissions: { mode: 'auto', allow: [], deny: [] },
         skills: [], mcpServers: [], language: 'zh-CN',
       },
       termHeight: 30,
@@ -243,5 +243,19 @@ describe('ModelPanel 渲染 — 分组展示', () => {
     });
     expect(plain).toContain('Default (automatic routing)');
     expect(plain).toContain('No model keys are available');
+  });
+
+  it('renders live refresh status and keeps short terminal height bounded', async () => {
+    const { plain, raw } = await renderPanel({
+      models: makeOptions(),
+      selected: 1,
+      effortDraft: { 'deepseek-v4-flash': 'high' },
+      refreshing: true,
+    }, 'zh-CN', 10);
+    expect(plain).toContain('正在从提供商实时拉取开放模型');
+    expect(plain).toContain('r 刷新');
+    expect(plain).toContain('deepseek-v4-flash');
+    expect(raw).not.toContain('\x1b[2J');
+    expect(raw).not.toContain('\x1b[3J');
   });
 });

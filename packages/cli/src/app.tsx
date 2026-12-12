@@ -13,13 +13,24 @@ import type {
 } from './context.js';
 import { mcpMenuFor } from './context.js';
 import { SLASH_COMMANDS } from './slash-commands.js';
-import type { Message, ShenlanConfig, Session } from '@shenlan/core';
+import type { Lang, Message, ShenlanConfig, Session, ToolOutputMode } from '@shenlan/core';
 import { appendToJsonl, syncSessionMessages, debugLog, setAgentTaskListener, messageTextOf, clearTodos, clearPlan, clearBackgroundTasks, hasPendingInjections, listAgentTasks } from '@shenlan/core';
+import {
+  buildBashCard,
+  classifyToolForDisplay,
+  formatExplorationSummary,
+  parseTaskProgressResult,
+  shortPathName,
+  type ExplorationSummary,
+} from './execution-output.js';
 import { DynamicRegion } from './components/DynamicRegion.js';
 import { InputBox } from './components/InputBox.js';
 import { invalidateActiveLoop, resolveConfirmResult, useAgentLoop } from './hooks/useAgentLoop.js';
 import { compactContext, resetCompressionState, resetStop, clearSessionApprovals, launchLiveBackgroundTask } from './repl.js';
-import { getMode, setMode, cycleMode } from './mode.js';
+import {
+  clearPlanHandoff, cycleMode, getApprovedPlan,
+  getMode, implementationMode, modeLabel, modeRevision, planScopeIsCurrent, setMode,
+} from './mode.js';
 import { buildFrozenItems } from './frozen-items.js';
 import { splitTranscript } from './stream-blocks.js';
 import type { RunMode } from './mode.js';
@@ -28,10 +39,11 @@ import { buildKeyProviders } from './keys.js';
 import { formatShellOutputChange } from './shell-summary.js';
 import { shellActivities, shellActivityLines } from './shell-activity.js';
 import { formatTokens } from './render.js';
-import { QUEUE_UI } from './i18n.js';
+import { KEYS_UI, QUEUE_UI, REPL_UI } from './i18n.js';
 import { canClassifyInput } from './task-isolation.js';
 import { classifyTaskRelevance } from './task-relevance.js';
 import { createLiveInputQueue } from './live-input.js';
+import { createShellTaskMonitor, isShellTaskMessage } from './shell-task-monitor.js';
 import { getEffectiveModel, resetSessionSticky } from './router.js';
 import { langOf } from './i18n.js';
 
@@ -50,15 +62,22 @@ interface AppProps {
 }
 
 export function App({ config, model, version, termWidth, termHeight, initialMessages, session, onboarding }: AppProps) {
+  const initialToolOutput: ToolOutputMode = config.ui?.toolOutput ?? 'compact';
   const initialState: AppState = {
-    history: initialMessages.length > 0 ? messagesToHistory(initialMessages) : [],
+    history: initialMessages.length > 0
+      ? messagesToHistory(initialMessages, { toolOutput: initialToolOutput, language: langOf(config.language) })
+      : [],
     messages: initialMessages,
     phase: 'idle',
     streamingTail: '',
     streamPosition: 'start',
     toolStatuses: [],
     bgTasks: [],
+    footerAgentIndex: null,
     toolOutputs: new Map(),
+    toolOutputMode: initialToolOutput,
+    liveExploration: null,
+    currentMilestone: null,
     todos: [],
     plan: [],
     confirmPrompt: null,
@@ -80,6 +99,7 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     submitSeq: 0,
     activeTurn: null,
     turnStopping: false,
+    sendNowPending: false,
     queue: [],
     queuePaused: false,
     compactRequest: null,
@@ -93,6 +113,12 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
   const activeSessionRef = useRef(session);
   const [, setLiveRevision] = useState(0);
   const [liveInput] = useState(() => createLiveInputQueue(() => setLiveRevision(n => n + 1)));
+  const languageRef = useRef(langOf(config.language));
+  languageRef.current = langOf(config.language);
+  const [shellTaskMonitor] = useState(() => createShellTaskMonitor(event => {
+    if (event.status === 'running') setLiveRevision(n => n + 1);
+    else dispatch({ type: 'ADD_SYSTEM_MSG', content: REPL_UI[languageRef.current].notices.shellTask(event) });
+  }));
   // 后台任务事件 → UI 状态：注册表 listener 只装一次（/clear 清注册表不动 listener）
   useEffect(() => {
     const syncTasks = () => dispatch({ type: 'AGENT_TASKS_UPDATED', tasks: listAgentTasks() });
@@ -128,7 +154,7 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
   useEffect(() => {
     if (!onboarding || onboardingShownRef.current) return;
     onboardingShownRef.current = true;
-    dispatch({ type: 'ONBOARDING_OPEN', providers: buildKeyProviders(config) });
+    dispatch({ type: 'ONBOARDING_OPEN', providers: buildKeyProviders(config, langOf(config.language)) });
   }, [onboarding, config]);
 
   useEffect(() => {
@@ -190,22 +216,57 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
       setCurrentMode(action.mode);
       return;
     }
+    if (action.type === 'CONFIRM_RESULT') {
+      const handoff = stateRef.current.confirmPrompt?.planHandoff;
+      if (handoff && getMode() === 'plan') {
+        const ui = REPL_UI[languageRef.current].plan;
+        const mode = implementationMode(action.result);
+        let content = ui.stay;
+        if (mode) {
+          if (handoff.revision === modeRevision() && planScopeIsCurrent(handoff.scope)) {
+            setMode(mode);
+            clearPlanHandoff();
+            setCurrentMode(mode);
+            content = ui.approved(modeLabel(mode));
+          } else {
+            content = ui.unavailable;
+          }
+        }
+        dispatchRef.current({ type: 'ADD_SYSTEM_MSG', content });
+      }
+    }
     if (action.type === 'GOAL_CLEAR') goalClearContexts.current.add(messagesRef.current);
+    if (action.type === 'TASK_ISOLATION_SWITCH') shellTaskMonitor.clear();
     if (action.type === 'CLEAR_CONTEXT' || action.type === 'CLEAR_SESSION') {
+      clearPlanHandoff();
       invalidateActiveLoop();
       compactAbort.current?.abort();
       liveInput.clear();
+      shellTaskMonitor.clear();
       clearBackgroundTasks();
     }
     if (action.type === 'STOP_TURN') {
       dispatchRef.current({ ...action, liveInputs: liveInput.stop() });
       return;
     }
+    if (action.type === 'SEND_NOW') {
+      const current = stateRef.current;
+      const hasInput = Boolean(action.input?.trim());
+      if (current.exitRequested || (!hasInput && current.queue.length === 0 && !liveInput.hasWork())) return;
+      dispatchRef.current({ ...action, liveInputs: action.liveInputs ?? liveInput.stop() });
+      return;
+    }
+    if (action.type === 'COMPACT_START' || action.type === 'KEYS_PANEL_DELETED'
+      || action.type === 'KEYS_PANEL_CUSTOM_PROBE' || action.type === 'GOAL_SET'
+      || action.type === 'GOAL_RESUME') {
+      dispatchRef.current({ ...action, language: action.language ?? languageRef.current });
+      return;
+    }
     dispatchRef.current(action);
     if (action.type === 'CONFIRM_RESULT' && action.result !== 'feedback') {
       resolveConfirmResult(action.result);
     }
-  }, [liveInput]);
+  }, [liveInput, shellTaskMonitor]);
 
   // Expose dispatch for non-React paths (SIGCONT resume message, etc.)
   useEffect(() => {
@@ -263,9 +324,11 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
       dispatch({ type: 'ACCEPT_LIVE_INPUT', input });
       liveInput.submit(
         input,
-        (text, signal) => {
+        async (text, signal) => {
+          if (getApprovedPlan()) return 'related';
           const latest = stateRef.current;
-          return classifyTaskRelevance(config, getEffectiveModel(), latest.messages, text, signal);
+          const relevance = await classifyTaskRelevance(config, getEffectiveModel(), latest.messages, text, signal);
+          return getApprovedPlan() ? 'related' : relevance;
         },
         text => {
           launchLiveBackgroundTask(text, config, getEffectiveModel(), activeSessionRef.current.projectPath || process.cwd());
@@ -282,9 +345,22 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     onSubmitted?.();
   }, [config, liveInput]);
 
+  const sendNowInput = useCallback((input?: string, onAccepted?: () => void, onAbort?: () => void) => {
+    const current = stateRef.current;
+    if (current.exitRequested) return;
+    const trimmed = input?.trim() ? input : undefined;
+    if (!trimmed && current.queue.length === 0 && !liveInput.hasWork()) return;
+    const liveInputs = liveInput.stop();
+    const shouldAbort = current.activeTurn !== null;
+    dispatchRef.current({ type: 'SEND_NOW', input: trimmed, liveInputs });
+    if (shouldAbort) onAbort?.();
+    if (trimmed) onAccepted?.();
+  }, [liveInput]);
+
   useEffect(() => () => {
     liveInput.clear();
-  }, [liveInput]);
+    shellTaskMonitor.clear();
+  }, [liveInput, shellTaskMonitor]);
 
   // Intercept CONFIRM_RESULT to resolve the confirm promise
   const prevPhaseRef = useRef(state.phase);
@@ -297,13 +373,15 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     };
     compactContext(config, state.messages, request.focus, controller.signal).then(result => {
       if (controller.signal.aborted) return;
+      const ui = REPL_UI[languageRef.current].compact;
       if (result.method === 'none') {
-        finish('  无需压缩（无可压缩中间段，消息太少）');
+        finish(ui.none);
         return;
       }
       checkpoint(state.messages);
-      finish(`  上下文已压缩（${result.method === 'llm' ? 'LLM 摘要' : '规则摘要'}，释放 ~${formatTokens(result.savedTokens)} tokens），/context 查看`);
-    }).catch(error => finish(`  压缩失败: ${(error as Error).message}`));
+      const method = result.method === 'llm' ? ui.methodLlm : ui.methodRule;
+      finish(ui.done(method, formatTokens(result.savedTokens)));
+    }).catch(error => finish(REPL_UI[languageRef.current].compact.failed((error as Error).message)));
     return () => {
       compactAbort.current = null;
       controller.abort();
@@ -311,13 +389,13 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
   }, [request]);
 
   const projectPath = session.projectPath ?? process.cwd();
-  useAgentLoop({ state, dispatch, config, checkpoint, projectPath, liveInput });
+  useAgentLoop({ state, dispatch, config, checkpoint, projectPath, liveInput, shellTaskMonitor, onPlanModeChange: setCurrentMode });
 
   useEffect(() => {
     if (!canStartTurn(state)) return;
     if (canStartQueuedTurn(state)) {
       dispatch({ type: 'START_QUEUED' });
-    } else if (!state.continuationPaused && (liveInput.hasReady() || hasPendingInjections())) {
+    } else if (!state.continuationPaused && (liveInput.hasReady() || hasPendingInjections() || shellTaskMonitor.hasPending())) {
       dispatch({ type: 'CONTINUE_TURN' });
     }
   });
@@ -336,12 +414,13 @@ export function App({ config, model, version, termWidth, termHeight, initialMess
     state,
     dispatch: wrappedDispatch,
     submitUserInput,
+    sendNowInput,
   };
 
   // Static writes the header, prior messages, and newly stable transcript blocks.
   const frozenItems = useMemo(
-    () => buildFrozenItems(state, version, term.width),
-    [state.history, version, term.width],
+    () => buildFrozenItems(state, version, term.width, config.language),
+    [state.history, version, term.width, config.language],
   );
   const pendingInputs = liveInput.preview();
 
@@ -385,6 +464,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
         phase: 'idle',
         taskIsolationChecking: false,
         confirmPrompt: null,
+        sendNowPending: false,
         queue: [],
         queuePaused: false,
         todos: [],
@@ -397,6 +477,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
         bgTasks: [],
         agentTasks: [],
         agentsPanel: null,
+        footerAgentIndex: null,
         continuationPaused: false,
         error: null,
         notice: null,
@@ -444,6 +525,51 @@ export function reducer(state: AppState, action: AppAction): AppState {
       return startTurn({ ...state, queue }, input);
     }
 
+    case 'SEND_NOW': {
+      if (state.exitRequested) return state;
+      const nextInput = action.input?.trim() ? action.input : undefined;
+      const queued = [...state.queue, ...(action.liveInputs ?? [])];
+      if (!nextInput && queued.length === 0) return state;
+
+      if (nextInput !== undefined) {
+        const submitted = acceptInput(state, nextInput);
+        if (canStartTurn(submitted)) {
+          return startTurn({
+            ...submitted,
+            queue: queued,
+            queuePaused: queued.length > 0 ? state.queuePaused : false,
+          }, nextInput);
+        }
+        return {
+          ...submitted,
+          queue: [nextInput, ...queued],
+          queuePaused: false,
+          continuationPaused: false,
+          turnStopping: state.activeTurn !== null,
+          sendNowPending: state.activeTurn !== null,
+        };
+      }
+
+      if (canStartTurn(state)) {
+        const [head, ...rest] = queued;
+        return startTurn({
+          ...state,
+          queue: rest,
+          queuePaused: false,
+          continuationPaused: false,
+        }, head);
+      }
+
+      return {
+        ...state,
+        queue: queued,
+        queuePaused: false,
+        continuationPaused: false,
+        turnStopping: state.activeTurn !== null,
+        sendNowPending: state.activeTurn !== null,
+      };
+    }
+
     case 'QUEUE_SHOW': {
       const ui = QUEUE_UI[action.language];
       if (state.queue.length === 0) return addSystemMessage(state, ui.empty);
@@ -468,14 +594,17 @@ export function reducer(state: AppState, action: AppAction): AppState {
         queue,
         continuationPaused: true,
         turnStopping: state.activeTurn !== null,
+        sendNowPending: false,
         queuePaused: state.activeTurn !== null || queue.length > 0,
         goal: pauseActiveGoal(state.goal),
       };
     }
 
-    case 'COMPACT_START':
-      if (!canStartTurn(state)) return addSystemMessage(state, '  Agent 运行中，任务结束后再压缩');
-      return addSystemMessage({ ...state, compactRequest: { focus: action.focus } }, '  ⬡ working...');
+    case 'COMPACT_START': {
+      const ui = REPL_UI[langOf(action.language)].compact;
+      if (!canStartTurn(state)) return addSystemMessage(state, ui.busy);
+      return addSystemMessage({ ...state, compactRequest: { focus: action.focus } }, ui.working);
+    }
 
     case 'COMPACT_FINISHED':
       if (state.compactRequest !== action.request) return state;
@@ -492,6 +621,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
         todos: [],
         plan: [],
         toolStatuses: [],
+        sendNowPending: false,
         queue: [],
         queuePaused: false,
         streamingTail: '',
@@ -593,6 +723,83 @@ export function reducer(state: AppState, action: AppAction): AppState {
       };
     }
 
+    case 'EXPLORATION_LIVE': {
+      if (!action.exploration) {
+        return { ...state, liveExploration: null };
+      }
+      return {
+        ...state,
+        ...flushStreamState(state),
+        phase: 'tools',
+        liveExploration: action.exploration,
+      };
+    }
+
+    case 'EXPLORATION_FLUSH': {
+      return {
+        ...state,
+        liveExploration: null,
+        history: [
+          ...state.history,
+          {
+            key: `explore-${action.id}`,
+            role: 'tool' as const,
+            content: formatExplorationSummary(action.summary, action.language),
+            ts: Date.now(),
+            exploration: action.summary,
+          },
+        ],
+      };
+    }
+
+    case 'MILESTONE_RECORD': {
+      const { milestone } = action;
+      const summary = `${milestone.kind} ${milestone.status} — ${milestone.title}${milestone.details ? ` (${milestone.details})` : ''}`;
+      return {
+        ...state,
+        currentMilestone: milestone.kind === 'stage' ? milestone : state.currentMilestone,
+        history: [
+          ...state.history,
+          {
+            key: `milestone-${action.id}-${Date.now()}`,
+            role: 'tool' as const,
+            content: summary,
+            ts: Date.now(),
+            toolError: milestone.status === 'failed' || undefined,
+            milestone,
+          },
+        ],
+      };
+    }
+
+    case 'BASH_CARD_RESULT': {
+      const { card } = action;
+      const statusPrefix = card.label
+        ? `${card.label} ${card.outcome === 'failed' ? 'failed' : card.outcome === 'background' ? 'running in background' : 'finished'}`
+        : `Bash(${card.command})`;
+      return {
+        ...state,
+        history: [
+          ...state.history,
+          {
+            key: `bash-${action.id}-${Date.now()}`,
+            role: 'tool' as const,
+            content: [statusPrefix, ...card.lines].join('\n'),
+            ts: Date.now(),
+            toolError: card.outcome === 'failed' || undefined,
+            bashCard: card,
+          },
+        ],
+      };
+    }
+
+    case 'SET_TOOL_OUTPUT_MODE': {
+      return {
+        ...state,
+        toolOutputMode: action.mode,
+      };
+    }
+
     case 'TOOL_ERROR': {
       return finalizeToolStep(state, action.id, 'error', undefined, action.error);
     }
@@ -604,29 +811,60 @@ export function reducer(state: AppState, action: AppAction): AppState {
       };
     }
 
-    case 'AGENT_TASKS_UPDATED':
+    case 'AGENT_TASKS_UPDATED': {
+      const runningCount = action.tasks.filter(task => task.status === 'running').length;
+      const footerAgentIndex = runningCount === 0
+        ? null
+        : state.footerAgentIndex == null
+          ? null
+          : Math.min(state.footerAgentIndex, runningCount - 1);
       return {
         ...state,
         agentTasks: action.tasks,
+        footerAgentIndex,
         bgTasks: action.tasks
-          .filter(task => task.status === 'running' && task.origin !== 'agents')
+          .filter(task => task.status === 'running' && task.origin !== 'agents' && task.origin !== 'agent')
           .map(task => ({
             id: task.taskId,
             goal: stripVTControlCharacters(task.goal).replace(/\s+/g, ' '),
             startTime: task.startTime,
           })),
       };
+    }
 
     case 'AGENTS_PANEL_OPEN':
-      return { ...state, agentsPanel: 0 };
+      return {
+        ...state,
+        agentsPanel: Math.max(0, Math.min(action.index ?? 0, Math.max(0, (state.agentTasks?.length ?? 0) - 1))),
+        footerAgentIndex: null,
+      };
 
     case 'AGENTS_PANEL_CLOSE':
       return { ...state, agentsPanel: null };
 
     case 'AGENTS_PANEL_SCROLL':
       return state.agentsPanel == null ? state : { ...state, agentsPanel: Math.max(
-        0, Math.min(state.agentsPanel + action.direction, (state.agentTasks?.length ?? 0) - 1),
+        0, Math.min(state.agentsPanel + action.direction, Math.max(0, (state.agentTasks?.length ?? 0) - 1)),
       ) };
+
+    case 'FOOTER_AGENT_SELECT': {
+      const runningCount = (state.agentTasks ?? []).filter(task => task.status === 'running').length;
+      if (action.index == null || runningCount === 0) return { ...state, footerAgentIndex: null };
+      return { ...state, footerAgentIndex: Math.max(0, Math.min(action.index, runningCount - 1)) };
+    }
+
+    case 'FOOTER_AGENT_NAVIGATE': {
+      const runningCount = (state.agentTasks ?? []).filter(task => task.status === 'running').length;
+      if (runningCount === 0) return { ...state, footerAgentIndex: null };
+      if (state.footerAgentIndex == null) {
+        return { ...state, footerAgentIndex: action.direction > 0 ? 0 : runningCount - 1 };
+      }
+      if (action.direction < 0 && state.footerAgentIndex === 0) {
+        return { ...state, footerAgentIndex: null };
+      }
+      const next = Math.max(0, Math.min(state.footerAgentIndex + action.direction, runningCount - 1));
+      return { ...state, footerAgentIndex: next };
+    }
 
     case 'BG_TASK_DONE': {
       return {
@@ -695,11 +933,15 @@ export function reducer(state: AppState, action: AppAction): AppState {
         error: null,
         phase: 'idle',
         toolStatuses: [],
+        liveExploration: null,
+        currentMilestone: null,
         bgTasks: [],
         agentTasks: [],
         agentsPanel: null,
+        footerAgentIndex: null,
         activeTurn: null,
         turnStopping: false,
+        sendNowPending: false,
         continuationPaused: false,
         queue: [],
         queuePaused: false,
@@ -735,9 +977,12 @@ export function reducer(state: AppState, action: AppAction): AppState {
         error: null,
         phase: 'idle',
         toolStatuses: [],
+        liveExploration: null,
+        currentMilestone: null,
         bgTasks: [],
         agentTasks: [],
         agentsPanel: null,
+        footerAgentIndex: null,
         continuationPaused: false,
         mcpPanel: null,
         skillsPanel: null,
@@ -750,11 +995,12 @@ export function reducer(state: AppState, action: AppAction): AppState {
         slashSuggestions: null,
         activeTurn: null,
         turnStopping: false,
+        sendNowPending: false,
         queue: [],
         queuePaused: false,
         compactRequest: null,
         staticEpoch: state.staticEpoch + 1,
-        notice: action.type === 'CLEAR_SESSION' ? 'Context cleared — 新会话，输入继续' : null,
+        notice: REPL_UI[action.language].notices.contextCleared,
       };
     }
 
@@ -790,6 +1036,11 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'CONFIRM_DETAIL_OFFSET': {
       if (!state.confirmPrompt) return state;
       return { ...state, confirmPrompt: { ...state.confirmPrompt, detailOffset: action.offset } };
+    }
+
+    case 'CONFIRM_QUESTION': {
+      if (!state.confirmPrompt?.questionState) return state;
+      return { ...state, confirmPrompt: { ...state.confirmPrompt, questionState: action.questionState } };
     }
 
     case 'MCP_PANEL_OPEN': {
@@ -922,6 +1173,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
           effortDraft: Object.fromEntries(action.models
             .filter(model => model.effortLevels?.length)
             .map(model => [model.model, model.effort ?? 'default'])),
+          ...(action.refreshing ? { refreshing: true } : {}),
+          ...(action.refreshNotice ? { refreshNotice: action.refreshNotice } : {}),
         },
         mcpPanel: null,
         skillsPanel: null,
@@ -944,6 +1197,43 @@ export function reducer(state: AppState, action: AppAction): AppState {
         modelPanel: {
           ...panel,
           effortDraft: { ...panel.effortDraft, [target.model]: action.effort },
+        },
+      };
+    }
+
+    case 'MODEL_PANEL_REFRESH_START': {
+      if (!state.modelPanel) return state;
+      return {
+        ...state,
+        modelPanel: {
+          ...state.modelPanel,
+          refreshing: true,
+          refreshNotice: undefined,
+        },
+      };
+    }
+
+    case 'MODEL_PANEL_REFRESH_DONE': {
+      const panel = state.modelPanel;
+      if (!panel) return state;
+      const prev = panel.models[panel.selected];
+      const preserved = prev
+        ? action.models.findIndex(m => m.kind === prev.kind && m.model === prev.model)
+        : -1;
+      const selected = preserved >= 0 ? preserved : initialModelSelection(action.models);
+      const effortDraft: typeof panel.effortDraft = {};
+      for (const model of action.models) {
+        if (!model.effortLevels?.length) continue;
+        effortDraft[model.model] = panel.effortDraft[model.model] ?? model.effort ?? 'default';
+      }
+      return {
+        ...state,
+        modelPanel: {
+          models: action.models,
+          selected,
+          effortDraft,
+          refreshing: false,
+          ...(action.notice ? { refreshNotice: action.notice } : {}),
         },
       };
     }
@@ -1034,6 +1324,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
 
     case 'KEYS_PANEL_DELETED': {
       if (!state.keysPanel) return state;
+      const notSet = KEYS_UI[langOf(action.language)].notSet;
       return {
         ...state,
         keysPanel: {
@@ -1043,7 +1334,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
           busy: false,
           notice: action.notice,
           providers: state.keysPanel.providers.map((p) =>
-            p.id === action.provider ? { ...p, masked: '(未配置)', configured: false } : p,
+            p.id === action.provider ? { ...p, masked: notSet, configured: false } : p,
           ),
         },
       };
@@ -1089,13 +1380,14 @@ export function reducer(state: AppState, action: AppAction): AppState {
       // 第 2 步（API Key）后异步探测厂商 /v1/models 的结果回填：
       // 已离开三步录入（保存或取消）时忽略，避免迟到的响应污染面板状态。
       if (!state.keysPanel || state.keysPanel.customStep === null) return state;
+      const ui = KEYS_UI[langOf(action.language)];
       if (action.pending) {
         return {
           ...state,
           keysPanel: {
             ...state.keysPanel,
             customModels: [],
-            notice: '正在探测厂商模型清单…',
+            notice: ui.probingModels,
           },
         };
       }
@@ -1106,8 +1398,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
           ...state.keysPanel,
           customModels: models,
           notice: models.length > 0
-            ? `发现 ${models.length} 个模型，可按序号选择（或直接输入模型名）`
-            : '未获取到模型清单，请手动输入模型名',
+            ? ui.modelsFound(models.length)
+            : ui.noModelsFound,
         },
       };
     }
@@ -1274,7 +1566,9 @@ export function reducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'GOAL_SET': {
-      if (!canStartExplicitTurn(state)) return addSystemMessage(state, '  当前任务或队列运行中，请等待后再设置目标');
+      if (!canStartExplicitTurn(state)) {
+        return addSystemMessage(state, REPL_UI[langOf(action.language)].goal.busySet);
+      }
       return reducer({ ...state, goal: { text: action.text, status: 'active' } }, { type: 'SUBMIT_INPUT', input: action.text });
     }
 
@@ -1284,10 +1578,11 @@ export function reducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'GOAL_RESUME': {
-      if (!canStartExplicitTurn(state)) return addSystemMessage(state, '  当前任务或队列运行中，请等待后再恢复目标');
+      const ui = REPL_UI[langOf(action.language)].goal;
+      if (!canStartExplicitTurn(state)) return addSystemMessage(state, ui.busyResume);
       if (!state.goal) return state;
       const goal = { ...state.goal, status: 'active' as const };
-      return startTurn({ ...state, goal }, `继续执行目标：${goal.text}`);
+      return startTurn({ ...state, goal }, ui.resumePrompt(goal.text));
     }
 
     case 'GOAL_CLEAR': {
@@ -1306,20 +1601,24 @@ export function reducer(state: AppState, action: AppAction): AppState {
       const clearTransient = getMode() !== 'plan';
 
       const stopped = state.turnStopping || action.outcome !== 'completed';
+      const sendNow = Boolean(state.sendNowPending) && state.queue.length > 0 && !state.exitRequested;
       return {
         ...state,
         ...flushed,
         phase: 'idle',
         activeTurn: null,
         turnStopping: false,
+        sendNowPending: false,
         confirmPrompt: null,
-        error: action.error ?? null,
-        continuationPaused: state.continuationPaused || (state.continuingTurn === true && stopped),
-        queuePaused: state.queue.length > 0 && (state.queuePaused || stopped),
-        goal: stopped ? pauseActiveGoal(state.goal) : state.goal,
+        error: sendNow && action.outcome === 'cancelled' ? null : (action.error ?? null),
+        continuationPaused: sendNow ? false : (state.continuationPaused || (state.continuingTurn === true && stopped)),
+        queuePaused: sendNow ? false : (state.queue.length > 0 && (state.queuePaused || stopped)),
+        goal: sendNow ? state.goal : (stopped ? pauseActiveGoal(state.goal) : state.goal),
         todos: clearTransient ? [] : state.todos,
         plan: clearTransient ? [] : state.plan,
         toolStatuses: [],
+        liveExploration: null,
+        currentMilestone: clearTransient ? null : state.currentMilestone,
       };
     }
 
@@ -1409,6 +1708,7 @@ function startTurn(state: AppState, input?: string): AppState {
     messages: input === undefined ? state.messages : [...state.messages, { role: 'user', content: input, submittedAt }],
     phase: 'thinking',
     toolStatuses: [],
+    liveExploration: null,
     error: null,
     notice: null,
     submitSeq: turnId,
@@ -1416,6 +1716,7 @@ function startTurn(state: AppState, input?: string): AppState {
     continuingTurn: input === undefined,
     continuationPaused: false,
     turnStopping: false,
+    sendNowPending: false,
   };
 }
 
@@ -1498,25 +1799,142 @@ function flushStreamState(state: AppState): Pick<AppState, 'history' | 'streamin
 
 // ===== Helpers =====
 
-export function messagesToHistory(msgs: Array<import('@shenlan/core').Message>): HistoryItem[] {
+export function messagesToHistory(
+  msgs: Array<import('@shenlan/core').Message>,
+  options?: { toolOutput?: ToolOutputMode; language?: Lang },
+): HistoryItem[] {
+  const mode: ToolOutputMode = options?.toolOutput ?? 'compact';
+  const language = options?.language;
   const history: HistoryItem[] = [];
-  const shellCommandByCallId = new Map<string, string>();
+  const callInfoById = new Map<string, { name: string; command?: string; detail: string }>();
   let lastShell: { command: string; output: string; itemIndex: number } | null = null;
+  let pendingExplore: { reads: number; searches: number; commands: number; web: number; singleFile?: string } | null = null;
+
+  const flushPendingExplore = (seed: number) => {
+    if (!pendingExplore) return;
+    const summary: ExplorationSummary = {
+      reads: pendingExplore.reads,
+      searches: pendingExplore.searches,
+      commands: pendingExplore.commands,
+      ...(pendingExplore.web > 0 ? { web: pendingExplore.web } : {}),
+      ...(pendingExplore.reads === 1 && pendingExplore.searches === 0 && pendingExplore.commands === 0 && pendingExplore.web === 0 && pendingExplore.singleFile
+        ? { singleFile: pendingExplore.singleFile }
+        : {}),
+    };
+    pendingExplore = null;
+    history.push({
+      key: `explore-resume-${seed}`,
+      role: 'tool',
+      content: formatExplorationSummary(summary, language),
+      exploration: summary,
+    });
+  };
 
   for (const [index, message] of msgs.entries()) {
     for (const call of message.tool_calls ?? []) {
-      if (call.function.name !== 'shell') continue;
       try {
-        const args = JSON.parse(call.function.arguments || '{}') as { command?: unknown };
-        if (typeof args.command === 'string') shellCommandByCallId.set(call.id, args.command.trim());
-      } catch { /* malformed historical arguments remain ungrouped */ }
+        const args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+        const command = call.function.name === 'shell' && typeof args.command === 'string'
+          ? args.command.trim()
+          : undefined;
+        const detail = typeof args.file_path === 'string'
+          ? args.file_path
+          : typeof args.pattern === 'string'
+            ? args.pattern
+            : typeof args.query === 'string'
+              ? args.query
+              : command ?? '';
+        callInfoById.set(call.id, { name: call.function.name, command, detail });
+      } catch {
+        callInfoById.set(call.id, { name: call.function.name, detail: '' });
+      }
     }
     if (message.role === 'system' || !message.content) continue;
 
     const content = typeof message.content === 'string' ? message.content : messageTextOf(message);
-    const shellCommand = message.role === 'tool' && message.tool_call_id
-      ? shellCommandByCallId.get(message.tool_call_id)
+    if (isShellTaskMessage(message)) {
+      flushPendingExplore(index);
+      lastShell = null;
+      history.push({ key: `shell-event-${index}`, role: 'system', content: content.split('\n', 1)[0]! });
+      continue;
+    }
+
+    const callInfo = message.role === 'tool' && message.tool_call_id
+      ? callInfoById.get(message.tool_call_id)
       : undefined;
+
+    if (mode === 'compact' && message.role === 'tool' && callInfo) {
+      const kind = classifyToolForDisplay(callInfo.name, callInfo.command);
+      const looksFailed = /^Error:|^✖|Command (?:exited with code|failed to start|timed out)/im.test(content);
+
+      if (kind === 'meta-hidden' && !looksFailed) {
+        continue;
+      }
+
+      if (kind === 'milestone-tool') {
+        flushPendingExplore(index);
+        const parsed = parseTaskProgressResult(content);
+        if (parsed) {
+          if (parsed.kind !== 'todo') {
+            history.push({
+              key: `milestone-resume-${index}`,
+              role: 'tool',
+              content: `${parsed.kind} ${parsed.status} — ${parsed.title}${parsed.details ? ` (${parsed.details})` : ''}`,
+              toolError: parsed.status === 'failed' || undefined,
+              milestone: parsed,
+            });
+          }
+          continue;
+        }
+      }
+
+      if (kind === 'explore' && !looksFailed) {
+        if (!pendingExplore) pendingExplore = { reads: 0, searches: 0, commands: 0, web: 0 };
+        if (callInfo.name === 'read') {
+          pendingExplore.reads += 1;
+          if (pendingExplore.reads === 1) pendingExplore.singleFile = shortPathName(callInfo.detail);
+        } else if (callInfo.name === 'glob' || callInfo.name === 'search') {
+          pendingExplore.searches += 1;
+        } else if (callInfo.name === 'web_search' || callInfo.name === 'web_fetch' || callInfo.name === 'tavily_search') {
+          pendingExplore.web += 1;
+        } else if (callInfo.name === 'shell') {
+          pendingExplore.commands += 1;
+        }
+        continue;
+      }
+
+      flushPendingExplore(index);
+      if (callInfo.name === 'shell' && callInfo.command !== undefined) {
+        const card = buildBashCard({
+          command: callInfo.command,
+          output: content,
+          failed: looksFailed,
+          language,
+        });
+        const statusPrefix = card.label
+          ? `${card.label} ${card.outcome === 'failed' ? 'failed' : card.outcome === 'background' ? 'running in background' : 'finished'}`
+          : `Bash(${card.command})`;
+        history.push({
+          key: `bash-resume-${index}`,
+          role: 'tool',
+          content: [statusPrefix, ...card.lines].join('\n'),
+          toolError: card.outcome === 'failed' || undefined,
+          bashCard: card,
+        });
+        continue;
+      }
+
+      history.push({
+        key: `tool-${index}`,
+        role: 'tool',
+        content,
+        toolError: looksFailed || undefined,
+      });
+      continue;
+    }
+
+    flushPendingExplore(index);
+    const shellCommand = callInfo?.name === 'shell' ? callInfo.command : undefined;
     if (shellCommand !== undefined) {
       const activities = shellActivities(shellCommand);
       if (activities.length) {
@@ -1558,6 +1976,7 @@ export function messagesToHistory(msgs: Array<import('@shenlan/core').Message>):
       ...(message.submittedAt !== undefined ? { ts: message.submittedAt } : {}),
     });
   }
+  flushPendingExplore(msgs.length);
   return history;
 }
 

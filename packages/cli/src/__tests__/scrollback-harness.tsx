@@ -56,7 +56,7 @@ export function baseState(partial: Partial<AppState> = {}): AppState {
 
 const testConfig: ShenlanConfig = {
   model: { baseUrl: 'http://localhost', apiKey: 'test', model: 'test', maxTokens: 100 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [],
   mcpServers: [],
 };
@@ -70,14 +70,14 @@ export function TuiHarness({ state, config = testConfig, language, termHeight = 
 }) {
   const ctx: AppContextType = {
     config: language ? { ...config, language } : config,
-    mode: 'default',
+    mode: 'auto',
     model: 'test-model',
     termWidth,
     termHeight,
     state,
     dispatch: (() => {}) as unknown as React.Dispatch<AppAction>,
   };
-  const frozen = buildFrozenItems(state, 'test', termWidth);
+  const frozen = buildFrozenItems(state, 'test', termWidth, ctx.config.language);
   return (
     <AppContext.Provider value={ctx}>
       <Box flexDirection="column">
@@ -102,7 +102,7 @@ export function LiveTuiHarness({ onAction }: { onAction?: (action: AppAction) =>
   }, [onAction]);
   const ctx: AppContextType = {
     config: testConfig,
-    mode: 'default',
+    mode: 'auto',
     model: 'test-model',
     termWidth: 100,
     termHeight: 40,

@@ -93,7 +93,7 @@ describe('坑记忆反馈闭环（repl 流程）', () => {
   });
 
   afterEach(() => {
-    setMode('default');
+    setMode('auto');
     vi.restoreAllMocks();
     try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   });

@@ -4,21 +4,34 @@
  * Runs one agent loop for each active turn.
  * 通过 dispatch 更新流式输出、工具状态、确认提示等。
  */
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Dispatch } from 'react';
-import { getTodos, getPlan, clearTodos, clearPlan, clearTaskProgress, clearBackgroundTasks, abortAllBackgroundTasks, debugLog } from '@shenlan/core';
-import type { Message, ShenlanConfig } from '@shenlan/core';
+import { getTodos, getPlan, clearTodos, clearPlan, clearTaskProgress, abortAllBackgroundTasks, debugLog } from '@shenlan/core';
+import type { RunMode } from '../mode.js';
+import type { Message, ShenlanConfig, ToolOutputMode } from '@shenlan/core';
 import type { AppAction, AppState } from '../context.js';
 import { runAgentLoop } from '../repl.js';
 import { getMode } from '../mode.js';
 import type { ConfirmRequestInfo, TurnOutcome } from '../repl.js';
 import type { FileChange } from '../file-change.js';
-import { buildConfirmTitle, buildConfirmDetail, buildConfirmOptions } from '../confirm-options.js';
+import { buildConfirmTitle, buildConfirmDetail, buildConfirmOptions, initialConfirmSelection } from '../confirm-options.js';
+import { createQuestionPromptState } from '../question-prompt.js';
 import { formatToolSummary } from '../tool-summary.js';
 import { formatShellOutputChange } from '../shell-summary.js';
 import { continuesToolGroup } from '../tool-group.js';
 import { shellActivities, shellActivityLines, type ShellActivity } from '../shell-activity.js';
+import {
+  buildBashCard,
+  classifyToolForDisplay,
+  compactCommandTitle,
+  parseTaskProgressResult,
+  shortPathName,
+  type LiveExplorationState,
+  type ToolDisplayKind,
+} from '../execution-output.js';
+import { langOf } from '../i18n.js';
 import type { createLiveInputQueue } from '../live-input.js';
+import type { createShellTaskMonitor } from '../shell-task-monitor.js';
 
 interface ShellRunSummary {
   command: string;
@@ -73,10 +86,16 @@ interface UseAgentLoopParams {
   checkpoint: (messages: Message[]) => void;
   projectPath?: string;
   liveInput?: ReturnType<typeof createLiveInputQueue>;
+  shellTaskMonitor?: ReturnType<typeof createShellTaskMonitor>;
+  onPlanModeChange?: (mode: RunMode) => void;
 }
 
-export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath, liveInput }: UseAgentLoopParams) {
+export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath, liveInput, shellTaskMonitor, onPlanModeChange }: UseAgentLoopParams) {
   const turnId = state.activeTurn;
+  const toolOutputModeRef = useRef<ToolOutputMode>(state.toolOutputMode ?? config.ui?.toolOutput ?? 'compact');
+  toolOutputModeRef.current = state.toolOutputMode ?? config.ui?.toolOutput ?? 'compact';
+  const languageRef = useRef(langOf(config.language));
+  languageRef.current = langOf(config.language);
 
   useEffect(() => {
     if (turnId === null) return;
@@ -85,6 +104,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
     activeAbortController = abortController;
     if (state.turnStopping) abortController.abort();
     const isCurrent = () => activeAbortController === abortController;
+    const isCompact = () => toolOutputModeRef.current !== 'verbose';
     const emit = (event: Extract<AppAction, { type: 'TURN_EVENT' }>['event']) => {
       if (isCurrent()) dispatch({ type: 'TURN_EVENT', turnId, event });
     };
@@ -93,20 +113,65 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
     let responseText = '';
     let responseMessageIndex = state.messages.length;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let exploreBatch: LiveExplorationState | null = null;
+    const flushExploration = () => {
+      if (!exploreBatch) return;
+      const batch = exploreBatch;
+      exploreBatch = null;
+      emit({ type: 'EXPLORATION_LIVE', exploration: null });
+      if (batch.reads + batch.searches + batch.commands + (batch.web ?? 0) > 0) {
+        emit({
+          type: 'EXPLORATION_FLUSH',
+          id: `explore-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          summary: {
+            reads: batch.reads,
+            searches: batch.searches,
+            commands: batch.commands,
+            ...(batch.web ? { web: batch.web } : {}),
+            durationMs: Math.max(0, Date.now() - batch.startedAt),
+            singleFile: batch.reads === 1 && batch.searches === 0 && batch.commands === 0 && !batch.web ? batch.singleFile : undefined,
+          },
+          language: languageRef.current,
+        });
+      }
+    };
     const flushTokens = () => {
       if (flushTimer) clearTimeout(flushTimer);
       flushTimer = null;
-      if (pendingTokens) emit({ type: 'TOKEN', token: pendingTokens });
+      if (pendingTokens) {
+        if (pendingTokens.trim()) flushExploration();
+        emit({ type: 'TOKEN', token: pendingTokens });
+      }
       pendingTokens = '';
     };
 
     (async () => {
       const shellRuns: ShellRunSummary[] = [];
       const shellRunById = new Map<string, ShellRunSummary>();
-      const activityRuns = new Map<string, { activities: ShellActivity[]; finished: boolean }>();
+      const activityRuns = new Map<string, { activities: ShellActivity[]; finished: boolean; command?: string; startedAt: number }>();
+      const compactTools = new Map<string, { kind: ToolDisplayKind; command?: string; detail: string; startedAt: number }>();
       const recordActivity = (id: string, phase: 'started' | 'finished', output = '', failed = false) => {
         const run = activityRuns.get(id);
         if (!run || run.finished) return;
+        if (isCompact()) {
+          if (phase === 'started') return;
+          run.finished = true;
+          flushExploration();
+          const command = run.command || run.activities.map(a => a.label).join(' && ');
+          emit({
+            type: 'BASH_CARD_RESULT',
+            id: `${id}-bash`,
+            card: buildBashCard({
+              command,
+              output,
+              failed,
+              durationMs: Math.max(0, Date.now() - run.startedAt),
+              activities: run.activities,
+              language: languageRef.current,
+            }),
+          });
+          return;
+        }
         if (phase === 'finished') run.finished = true;
         const result = shellActivityLines({ id, activities: run.activities, phase, output, failed });
         for (const [index, content] of result.lines.entries()) {
@@ -158,8 +223,16 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
           state.messages,
           {
             takeLiveInputs: liveInput?.drain,
+            takeShellTaskEvents: shellTaskMonitor?.drain,
+            resolveDownloadChoice: shellTaskMonitor?.resolveDownloadChoice,
+            authorizeDownloadStop: shellTaskMonitor?.authorizeDownloadStop,
+            onBackgroundShellTask: shellTaskMonitor ? task => {
+              if (isCurrent() && !abortController.signal.aborted) shellTaskMonitor.watch(task);
+            } : undefined,
+            shellTaskOwner: shellTaskMonitor?.owner,
             onLiveInput(input, submittedAt) {
               flushTokens();
+              flushExploration();
               flushShellSummaries();
               flushToolRunGroup();
               emit({ type: 'LIVE_INPUT_DELIVERED', input, submittedAt });
@@ -167,7 +240,15 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             onShellActivity(event) {
               if (!isCurrent()) return;
               flushTokens();
-              if (!activityRuns.has(event.id)) activityRuns.set(event.id, { activities: event.activities, finished: false });
+              if (!activityRuns.has(event.id)) {
+                const tracked = compactTools.get(event.id);
+                activityRuns.set(event.id, {
+                  activities: event.activities,
+                  finished: false,
+                  command: tracked?.command,
+                  startedAt: tracked?.startedAt ?? Date.now(),
+                });
+              }
               recordActivity(event.id, event.phase, event.output, event.failed);
             },
             onThinkingStart() {
@@ -187,6 +268,61 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             onToolStart(id: string, name: string, detail: string, shellCommand?: string) {
               if (!isCurrent()) return;
               flushTokens();
+              if (isCompact()) {
+                flushShellSummaries();
+                flushToolRunGroup();
+                lastShellRun = null;
+                const command = name === 'shell' ? (shellCommand ?? detail).trim() : undefined;
+                const kind = classifyToolForDisplay(name, command);
+                const startedAt = Date.now();
+                compactTools.set(id, { kind, command, detail, startedAt });
+
+                if (kind === 'explore') {
+                  const actionLabel = name === 'read'
+                    ? `read ${shortPathName(detail) || detail}`
+                    : name === 'shell'
+                      ? compactCommandTitle(command ?? detail)
+                      : `${name} ${detail}`.trim();
+                  if (!exploreBatch) {
+                    exploreBatch = {
+                      reads: 0,
+                      searches: 0,
+                      commands: 0,
+                      startedAt,
+                      currentAction: actionLabel,
+                    };
+                  } else {
+                    exploreBatch.currentAction = actionLabel;
+                  }
+                  emit({ type: 'EXPLORATION_LIVE', exploration: { ...exploreBatch } });
+                  return;
+                }
+
+                if (kind === 'meta-hidden') {
+                  return;
+                }
+
+                flushExploration();
+
+                if (kind === 'milestone-tool') {
+                  return;
+                }
+
+                if (kind === 'bash') {
+                  const cmd = command ?? detail.trim();
+                  const activities = shellActivities(cmd);
+                  if (activities.length) {
+                    activityRuns.set(id, { activities, finished: false, command: cmd, startedAt });
+                  }
+                  emit({ type: 'TOOL_START', id, name: 'Bash', detail: compactCommandTitle(cmd) });
+                  return;
+                }
+
+                emit({ type: 'TOOL_START', id, name, detail });
+                return;
+              }
+
+              flushExploration();
               if (name === 'shell') {
                 flushToolRunGroup();
                 const command = (shellCommand ?? detail).trim();
@@ -194,7 +330,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
                 if (activities.length) {
                   flushShellSummaries();
                   lastShellRun = null;
-                  activityRuns.set(id, { activities, finished: false });
+                  activityRuns.set(id, { activities, finished: false, command, startedAt: Date.now() });
                   emit({ type: 'TOOL_START', id, name, detail });
                   return;
                 }
@@ -210,7 +346,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
                 flushShellSummaries();
                 lastShellRun = null;
                 const normalizedDetail = detail.trim();
-                const groupable = !['write', 'edit', 'task_progress', 'shell_status'].includes(name);
+                const groupable = !['write', 'edit', 'task_progress', 'shell_status', 'agent'].includes(name);
                 if (!groupable) flushToolRunGroup();
                 if (groupable && toolRunGroup && !continuesToolGroup(toolRunGroup, name, normalizedDetail)) {
                   flushToolRunGroup();
@@ -235,6 +371,121 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             },
             onToolDone(id: string, name: string, detail: string, resultContent?: string, fileChange?: FileChange) {
               if (!isCurrent()) return;
+              const compactTracked = compactTools.get(id);
+              if (compactTracked) {
+                compactTools.delete(id);
+                const durationMs = Math.max(0, Date.now() - compactTracked.startedAt);
+                if (compactTracked.kind === 'explore') {
+                  if (!exploreBatch) {
+                    exploreBatch = {
+                      reads: 0,
+                      searches: 0,
+                      commands: 0,
+                      startedAt: compactTracked.startedAt,
+                      currentAction: '',
+                    };
+                  }
+                  if (name === 'read') {
+                    exploreBatch.reads += 1;
+                    if (exploreBatch.reads === 1) exploreBatch.singleFile = shortPathName(detail || compactTracked.detail);
+                  } else if (name === 'glob' || name === 'search') {
+                    exploreBatch.searches += 1;
+                  } else if (name === 'web_search' || name === 'web_fetch' || name === 'tavily_search') {
+                    exploreBatch.web = (exploreBatch.web ?? 0) + 1;
+                  } else if (name === 'shell') {
+                    exploreBatch.commands += 1;
+                  }
+                  emit({ type: 'EXPLORATION_LIVE', exploration: { ...exploreBatch } });
+                  return;
+                }
+
+                if (compactTracked.kind === 'meta-hidden') {
+                  if (name === 'todo_write') {
+                    const todos = getTodos();
+                    emit({ type: 'TODOS', todos });
+                    debugLog('Todo UI synchronized', {
+                      totalCount: todos.length,
+                      inProgressCount: todos.filter(todo => todo.status === 'in_progress').length,
+                      pendingCount: todos.filter(todo => todo.status === 'pending').length,
+                      completedCount: todos.filter(todo => todo.status === 'completed').length,
+                    });
+                  } else if (name === 'update_plan') {
+                    emit({ type: 'PLAN', plan: getPlan() });
+                  }
+                  return;
+                }
+
+                if (compactTracked.kind === 'milestone-tool') {
+                  const parsed = resultContent ? parseTaskProgressResult(resultContent) : null;
+                  if (parsed) {
+                    if (parsed.kind !== 'todo') {
+                      emit({ type: 'MILESTONE_RECORD', id, milestone: parsed });
+                    }
+                  } else if (resultContent) {
+                    emit({
+                      type: 'TOOL_RESULT',
+                      id,
+                      name,
+                      detail,
+                      content: formatToolSummary(name, detail, resultContent, false),
+                      isError: false,
+                    });
+                  }
+                  return;
+                }
+
+                if (compactTracked.kind === 'bash') {
+                  emit({ type: 'TOOL_DONE', id, name: 'Bash', detail: compactCommandTitle(compactTracked.command ?? detail), recordHistory: false });
+                  const activityRun = activityRuns.get(id);
+                  if (!activityRun?.finished) {
+                    emit({
+                      type: 'BASH_CARD_RESULT',
+                      id: `${id}-bash`,
+                      card: buildBashCard({
+                        command: compactTracked.command ?? detail,
+                        output: resultContent || '',
+                        failed: false,
+                        durationMs,
+                        activities: activityRun?.activities,
+                        language: languageRef.current,
+                      }),
+                    });
+                  }
+                  return;
+                }
+
+                if (compactTracked.kind === 'file-change') {
+                  emit({ type: 'TOOL_DONE', id, name, detail, recordHistory: !fileChange });
+                  if (resultContent || fileChange) {
+                    emit({
+                      type: 'TOOL_RESULT',
+                      id,
+                      name,
+                      detail,
+                      content: formatToolSummary(name, detail, resultContent || '', false),
+                      isError: false,
+                      fileChange,
+                    });
+                  }
+                  return;
+                }
+
+                emit({ type: 'TOOL_DONE', id, name, detail, recordHistory: true });
+                if (name === 'goal_complete') emit({ type: 'GOAL_COMPLETE' });
+                if (resultContent && !activityRuns.has(id)) {
+                  emit({
+                    type: 'TOOL_RESULT',
+                    id,
+                    name,
+                    detail,
+                    content: formatToolSummary(name, detail, resultContent, false),
+                    isError: false,
+                    fileChange,
+                  });
+                }
+                return;
+              }
+
               const shellSummary = name === 'shell' ? shellRunById.get(id) : undefined;
               const toolRun = name !== 'shell' ? toolRunById.get(id) : undefined;
               const toolGroup = toolRun?.group;
@@ -280,6 +531,69 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             },
             onToolError(id: string, name: string, error: string) {
               if (!isCurrent()) return;
+              const compactTracked = compactTools.get(id);
+              if (compactTracked) {
+                compactTools.delete(id);
+                const durationMs = Math.max(0, Date.now() - compactTracked.startedAt);
+                recordActivity(id, 'finished', error, true);
+                if (compactTracked.kind === 'explore') {
+                  flushExploration();
+                  if (name === 'shell') {
+                    emit({
+                      type: 'BASH_CARD_RESULT',
+                      id: `${id}-bash-err`,
+                      card: buildBashCard({
+                        command: compactTracked.command ?? compactTracked.detail,
+                        output: error,
+                        failed: true,
+                        durationMs,
+                        language: languageRef.current,
+                      }),
+                    });
+                  } else {
+                    emit({
+                      type: 'TOOL_RESULT',
+                      id,
+                      name,
+                      detail: compactTracked.detail,
+                      content: formatToolSummary(name, compactTracked.detail, error, true),
+                      isError: true,
+                    });
+                  }
+                  return;
+                }
+                if (compactTracked.kind === 'bash') {
+                  emit({ type: 'TOOL_DONE', id, name: 'Bash', detail: compactCommandTitle(compactTracked.command ?? compactTracked.detail), recordHistory: false });
+                  const activityRun = activityRuns.get(id);
+                  if (!activityRun?.finished) {
+                    emit({
+                      type: 'BASH_CARD_RESULT',
+                      id: `${id}-bash-err`,
+                      card: buildBashCard({
+                        command: compactTracked.command ?? compactTracked.detail,
+                        output: error,
+                        failed: true,
+                        durationMs,
+                        activities: activityRun?.activities,
+                        language: languageRef.current,
+                      }),
+                    });
+                  }
+                  return;
+                }
+                emit({ type: 'TOOL_DONE', id, name, detail: compactTracked.detail, recordHistory: false });
+                if (!activityRuns.has(id)) {
+                  emit({
+                    type: 'TOOL_RESULT',
+                    id,
+                    name,
+                    detail: compactTracked.detail,
+                    content: formatToolSummary(name, compactTracked.detail, error, true),
+                    isError: true,
+                  });
+                }
+                return;
+              }
               recordActivity(id, 'finished', error, true);
               const shellSummary = name === 'shell' ? shellRunById.get(id) : undefined;
               const toolRun = name !== 'shell' ? toolRunById.get(id) : undefined;
@@ -311,34 +625,41 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             async onConfirm(info: ConfirmRequestInfo) {
               if (!isCurrent() || abortController.signal.aborted) return 'abort';
               flushTokens();
+              flushExploration();
               return new Promise<string>((resolve) => {
                 confirmResolver = resolve;
                 const kind = info.kind;
+                const options = buildConfirmOptions(kind, {
+                  paths: info.paths,
+                  prefix: info.prefix,
+                  family: info.commandGrant?.family,
+                  canRemember: !!info.shellScope,
+                  canRememberTarget: !!info.rememberMatcher,
+                  argumentCount: info.shellScope?.argv.length,
+                }, info.language);
                 emit({
                   type: 'CONFIRM_PROMPT',
                   prompt: {
                     kind,
                     language: info.language,
                     title: buildConfirmTitle(kind, info.language),
-                    detail: buildConfirmDetail(kind, {
+                    detail: info.planDetails ?? buildConfirmDetail(kind, {
                       paths: info.paths,
-                      command: info.kind === 'external' || info.kind === 'destructive' ? info.description : info.command,
+                      command: info.kind === 'external' || info.kind === 'destructive' || info.kind === 'plan-mcp' ? info.description : info.command,
                       pattern: info.pattern,
+                      downloadProgressPath: info.downloadProgressPath,
                     }, info.language),
                     toolName: info.toolName,
                     description: info.description,
-                    options: buildConfirmOptions(kind, {
-                      paths: info.paths,
-                      prefix: info.prefix,
-                      family: info.commandGrant?.family,
-                      canRemember: !!info.shellScope,
-                      argumentCount: info.shellScope?.argv.length,
-                    }, info.language),
-                    selected: 0,
+                    options,
+                    selected: initialConfirmSelection(kind, options),
                     feedbackMode: false,
                     feedbackText: '',
                     feedbackLabel: info.feedbackLabel,
                     shellScope: info.shellScope,
+                    ...(kind === 'question' && info.questions
+                      ? { questionState: createQuestionPromptState(info.questions) }
+                      : {}),
                   },
                 });
               });
@@ -351,20 +672,12 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
             onNotice(content: string) {
               if (!isCurrent()) return;
               flushTokens();
+              flushExploration();
               emit({ type: 'ADD_SYSTEM_MSG', content });
             },
-            onPlanContextCleared() {
+            onPlanModeChange(mode) {
               if (!isCurrent()) return;
-              flushTokens();
-              flushShellSummaries();
-              flushToolRunGroup();
-              lastShellRun = null;
-              clearTodos();
-              clearPlan();
-              clearTaskProgress();
-              liveInput?.clear();
-              clearBackgroundTasks();
-              emit({ type: 'PLAN_CONTEXT_CLEARED' });
+              onPlanModeChange?.(mode);
             },
             onComplete() {},
             onError(error: Error) {
@@ -375,6 +688,8 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
           state.goal,
           projectPath,
           state.continuingTurn,
+          state.sessionId,
+          String(turnId),
         );
       } catch (error) {
         outcome = abortController.signal.aborted ? 'cancelled' : 'failed';
@@ -387,6 +702,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
         }
       }
       flushTokens();
+      flushExploration();
       flushShellSummaries();
       flushToolRunGroup();
       // A cancelled provider request may never produce a final assistant

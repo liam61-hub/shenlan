@@ -15,6 +15,7 @@ export interface PlanSaveMeta {
   sessionId?: string;
   model?: string;
   cwd?: string;
+  language?: 'en' | 'zh-CN';
 }
 
 export interface SavedPlan {
@@ -48,20 +49,23 @@ function statusMark(status: PlanItem['status']): string {
 
 /** 渲染计划 Markdown */
 export function renderPlanMarkdown(plan: PlanItem[], meta: PlanSaveMeta, timestamp: string): string {
+  const zh = meta.language === 'zh-CN';
   const title = meta.title?.trim() || 'Plan';
   const lines: string[] = [
     `# ${title}`,
     '',
   ];
-  const metaRows: string[] = [`- 生成时间: ${timestamp}`];
-  if (meta.sessionId) metaRows.push(`- 会话: ${meta.sessionId}`);
-  if (meta.model) metaRows.push(`- 模型: ${meta.model}`);
-  if (meta.cwd) metaRows.push(`- 工作目录: ${meta.cwd}`);
+  const metaRows: string[] = [`- ${zh ? '生成时间' : 'Generated'}: ${timestamp}`];
+  if (meta.sessionId) metaRows.push(`- ${zh ? '会话' : 'Session'}: ${meta.sessionId}`);
+  if (meta.model) metaRows.push(`- ${zh ? '模型' : 'Model'}: ${meta.model}`);
+  if (meta.cwd) metaRows.push(`- ${zh ? '工作目录' : 'Working directory'}: ${meta.cwd}`);
   const pending = plan.filter(p => p.status === 'pending').length;
   const inProgress = plan.filter(p => p.status === 'in_progress').length;
   const completed = plan.filter(p => p.status === 'completed').length;
-  metaRows.push(`- 进度: ${completed} 完成 · ${inProgress} 进行中 · ${pending} 待办`);
-  lines.push(...metaRows, '', '## 执行步骤', '');
+  metaRows.push(zh
+    ? `- 进度: ${completed} 完成 · ${inProgress} 进行中 · ${pending} 待办`
+    : `- Progress: ${completed} completed · ${inProgress} in progress · ${pending} pending`);
+  lines.push(...metaRows, '', zh ? '## 执行步骤' : '## Steps', '');
   plan.forEach((item, i) => {
     lines.push(`${i + 1}. ${statusMark(item.status)} ${item.step}`);
   });
@@ -76,7 +80,9 @@ export function renderPlanMarkdown(plan: PlanItem[], meta: PlanSaveMeta, timesta
 export function savePlan(dir: string, meta: PlanSaveMeta = {}): SavedPlan {
   const plan = getPlan();
   if (plan.length === 0) {
-    throw new Error('No plan to save — enter /plan and let the model draft a plan first');
+    throw new Error(meta.language === 'zh-CN'
+      ? '暂无可保存的计划 — 请先进入 /plan 让模型生成计划'
+      : 'No plan to save — enter /plan and let the model draft a plan first');
   }
   const title = sanitizePlanTitle(meta.title || 'plan');
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);

@@ -28,7 +28,7 @@ COMMANDS = {
     "revoked": ["npm test -- second"], "risk": ["chmod 777 nonexistent-fixture.txt"],
     "scopefirst": ["npm test -- scoped"], "scopefresh": ["npm test -- scoped"],
 }
-MODES = (("normal", None), ("accept", "ACCEPT EDITS"), ("plan", "PLAN"), ("bypass", "BYPASS"))
+MODES = (("auto", None), ("bypass", "BYPASS"), ("plan", "PLAN"))
 for mode, _ in MODES:
     COMMANDS[mode + "read"] = [READ, FAIL]
     COMMANDS[mode + "mixed"] = [MIXED]
@@ -153,13 +153,6 @@ def assert_paragraphs(text):
 
 
 def exercise_modes(terminal, server, work):
-    def finish(key, start, mode):
-        done(terminal, key, start)
-        if mode == "plan":
-            terminal.wait_for("要实施这个计划吗？", start)
-            terminal.send(b"5")
-            terminal.wait_for("继续留在计划模式", start)
-
     for mode, label in MODES:
         if label:
             start = len(terminal.raw)
@@ -167,18 +160,27 @@ def exercise_modes(terminal, server, work):
             terminal.wait_for(label, start)
         read_key = mode + "read"
         start = invoke(terminal, read_key)
-        finish(read_key, start, mode)
+        done(terminal, read_key, start)
         read, failed = server.results[read_key]
         check(PROMPT not in terminal.visible(start) and str(work) in read, f"{mode} runs the read-only chain without a prompt")
         check("exited with code 1" in failed and str(work) not in failed, f"{mode} stops after a failed read")
 
         mixed_key = mode + "mixed"
         start = invoke(terminal, mixed_key)
-        if mode in ("normal", "accept"):
+        if mode == "auto":
             deny_with_feedback(terminal, start)
-        finish(mixed_key, start, mode)
-        expected = {"normal": "User feedback:", "accept": "User feedback:", "plan": "Use read, search, glob, or web_fetch", "bypass": str(work)}
+        done(terminal, mixed_key, start)
+        if mode == "plan":
+            terminal.wait_for("要实施这个计划吗？", start)
+            terminal.send(b"\r")
+            terminal.wait_for("继续留在计划模式", start)
+        expected = {"auto": "User feedback:", "plan": "Use read, search, glob, or web_fetch", "bypass": str(work)}
         check(expected[mode] in server.results[mixed_key][0], f"{mode} applies its policy to the entire mixed command")
+
+        if mode == "bypass":
+            start = invoke(terminal, "risk")
+            done(terminal, "risk", start)
+            check("HIGH RISK COMMAND BLOCKED" in server.results["risk"][0], "high-risk commands are blocked in Bypass")
 
 
 def first_session(terminal, server, work, ahead):
@@ -244,8 +246,8 @@ def next_session(terminal, server, work, ahead):
         done(terminal, key, start)
         check("User feedback:" in server.results[key][0], f"{key} returns to manual confirmation")
     start = terminal.submit("/permissions")
-    terminal.wait_for("撤销", start)
-    prefix_id = re.search(r"([0-9a-f-]{36})（prefix）", terminal.visible(start)).group(1)
+    terminal.wait_for("/permissions inspect|revoke", start)
+    prefix_id = re.search(r"([0-9a-f-]{36})\s+project allow\s+shell-prefix", terminal.visible(start)).group(1)
     start = len(terminal.raw)
     terminal.send(("/permissions revoke " + prefix_id).encode())
     terminal.wait_for(prefix_id + "█", start)
@@ -278,10 +280,10 @@ def exercise_grants(root, node, work, source, home, server):
 
     audit_path = work / ".shenlan" / "audit.jsonl"
     audit = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
-    check({"shell-read-only", "shell-manual", "shell-saved"} <= {event["rule"] for event in audit},
+    check({"shell-read-only", "shell-manual", "scoped-rule-allow"} <= {event["rule"] for event in audit},
           "audit distinguishes the three approval paths")
-    saved = [event for event in audit if event["rule"] == "shell-saved"]
-    check(len(saved) == 2 and all(event["grantId"] and event["args"] == "{}" for event in saved),
+    saved = [event for event in audit if event["rule"] == "scoped-rule-allow" and event.get("grantId")]
+    check(len(saved) == 2 and all(event["permissionRuleId"] == event["grantId"] and event["args"] == "{}" for event in saved),
           "saved grant audit entries include grant IDs and redact command arguments")
 
     with captured_terminal(root / "grants-scope-first", *args, []) as terminal:
@@ -321,9 +323,6 @@ def main():
             exercise_grants(root, node, work, source, home, server)
             with captured_terminal(root / "grants-modes", node, work, home, server.server_port, []) as terminal:
                 exercise_modes(terminal, server, work)
-                start = invoke(terminal, "risk")
-                done(terminal, "risk", start)
-                check("HIGH RISK COMMAND BLOCKED" in server.results["risk"][0], "high-risk commands are blocked in Bypass")
                 terminal.exit()
 
             inspect = os.environ.get("SHENLAN_E2E_INSPECT_WORKDIR")

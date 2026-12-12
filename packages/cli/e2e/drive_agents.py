@@ -213,13 +213,11 @@ def main():
         try:
             expect("CLI starts", lambda: shown("❯"))
             expect("empty input shows the English Agents shortcut first", lambda: status_line().startswith("← for agents"))
-            for index, (label, foreground) in enumerate((
-                ("NORMAL", 32), ("ACCEPT EDITS", 36), ("PLAN", 33), ("BYPASS", 31),
-            )):
-                if index:
-                    send(b"\x1b[Z")  # Shift+Tab
-                expect(f"empty input shows the Agents shortcut and ANSI {foreground} for {label}",
-                       lambda: bool(status_line()) and footer_has_color(label, foreground))
+            expect("empty input shows the Agents shortcut and green Auto",
+                   lambda: bool(status_line()) and footer_has_color("AUTO", 32))
+            send(b"\x1b[Z")
+            expect("Shift+Tab enters red Bypass",
+                   lambda: bool(status_line()) and footer_has_color("BYPASS", 31))
             send(b"draft")
             expect("typing hides the Agents shortcut and keeps BYPASS red",
                    lambda: "draft" in frame() and not status_line() and footer_has_color("BYPASS", 31))
@@ -229,8 +227,11 @@ def main():
                    lambda: "❯ █" in frame() and status_line().startswith("← for agents")
                    and footer_has_color("BYPASS", 31))
             send(b"\x1b[Z")
-            expect("Shift+Tab cycles back to green NORMAL",
-                   lambda: bool(status_line()) and footer_has_color("NORMAL", 32))
+            expect("Shift+Tab enters yellow Plan",
+                   lambda: bool(status_line()) and footer_has_color("PLAN", 33))
+            send(b"\x1b[Z")
+            expect("Shift+Tab cycles back to green Auto",
+                   lambda: bool(status_line()) and footer_has_color("AUTO", 32))
             start = len(output)
             send(b"\x1b[D")
             expect("empty Left opens Agents", lambda: shown("No agent tasks yet.", start))
@@ -271,7 +272,7 @@ def main():
                    and "Pending · " + OVERFLOW in frame())
             classification_gates[OVERFLOW].set()
             expect("capacity fallback replaces Pending with Queued",
-                   lambda: "Queued · " + OVERFLOW in frame() and "Pending · " + OVERFLOW not in frame())
+                   lambda: "Queued · " + OVERFLOW[:12] in frame() and "Pending · " + OVERFLOW[:12] not in frame())
             expect("the shared preview fits three rows and includes the latest followup",
                    lambda: "Pending · " + FOLLOWUPS[-1] in frame()
                    and frame().count("Pending · ") == 2 and frame().count("Queued · ") == 1)
@@ -349,13 +350,14 @@ def main():
             submit(CLEAR_MAIN)
             expect("main request is held for clear", lambda: users(main_requests[-1])[-1] == CLEAR_MAIN)
             submit(CLEAR_INPUT)
+            pending_preview = "待处理 · " + CLEAR_INPUT[:12]
             expect("the followup is still pending before clear",
-                   lambda: CLEAR_INPUT in classifications and "待处理 · " + CLEAR_INPUT in frame())
+                   lambda: CLEAR_INPUT in classifications and pending_preview in frame())
             start = len(output)
             submit("/clear")
             classification_gates[CLEAR_INPUT].set()
             expect("context clear removes the pending followup",
-                   lambda: shown("❯ █", start) and CLEAR_INPUT not in frame())
+                   lambda: shown("❯ █", start) and pending_preview not in frame())
             assert all(CLEAR_INPUT not in users(messages) and STOP_INPUT not in users(messages) for messages in main_requests)
             submit("/quit")
             assert wait_exit(pid, drain) == 0, "CLI did not exit cleanly"

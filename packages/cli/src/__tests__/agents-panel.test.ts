@@ -38,4 +38,15 @@ describe('Agents panel', () => {
     expect(rendered).toContain('line break');
     expect(rendered).not.toMatch(/[\x1b\x07]/);
   });
+
+  it('localizes running and completed agent durations', () => {
+    const now = 87_001;
+    const timed = [tasks[0]!, { ...tasks[1]!, endTime: 3_661_001, tokens: 30 }];
+    const english = agentPanelLines(timed, 'en', 100, 10, 0, now).join('\n');
+    const chinese = agentPanelLines(timed, 'zh-CN', 100, 10, 0, now).join('\n');
+    expect(english).toContain('Research (1m 27s)');
+    expect(english).toContain('Read (61m 1s · ↓ 30 tokens)');
+    expect(chinese).toContain('Research (1分27秒)');
+    expect(chinese).toContain('Read (61分1秒 · ↓ 30 tokens)');
+  });
 });

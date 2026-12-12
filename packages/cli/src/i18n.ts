@@ -3,16 +3,28 @@
  * 语言来自 config.language（默认 en）；配置项描述走 core 的 descText。
  */
 import type { Lang } from '@shenlan/core';
+import type { ShellTaskEvent } from './shell-task-monitor.js';
 
 /** 归一化语言取值：非 'zh-CN' 一律按 en（默认语言） */
 export function langOf(language: unknown): Lang {
   return language === 'zh-CN' ? 'zh-CN' : 'en';
 }
 
+export function formatDuration(durationMs: number, language?: Lang): string {
+  const totalSeconds = Math.max(0, Math.floor(durationMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (langOf(language) === 'zh-CN') {
+    return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`;
+  }
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
 export const QUEUE_UI = {
   en: {
     preview: 'Queued',
     pendingPreview: 'Pending',
+    sendNow: (shortcut: string) => `${shortcut} send now`,
     status: (count: number, paused: boolean) => `${count} queued${paused ? ' (paused)' : ''}`,
     compactStatus: (count: number, paused: boolean) => `${count}q${paused ? ' paused' : ''}`,
     empty: 'Queue is empty.',
@@ -23,6 +35,7 @@ export const QUEUE_UI = {
   'zh-CN': {
     preview: '待发送',
     pendingPreview: '待处理',
+    sendNow: (shortcut: string) => `${shortcut} 立即发送`,
     status: (count: number, paused: boolean) => `待发送 ${count} 条${paused ? '（已暂停）' : ''}`,
     compactStatus: (count: number, paused: boolean) => `待发${count}${paused ? '暂停' : ''}`,
     empty: '队列为空。',
@@ -39,11 +52,24 @@ export interface StatusLinePhrase {
 
 export interface StatusLineUiStrings {
   agentsShortcut: StatusLinePhrase;
+  runningAgents: (count: number) => StatusLinePhrase;
 }
 
 export const STATUS_LINE_UI: Record<Lang, StatusLineUiStrings> = {
-  en: { agentsShortcut: { full: '← for agents', compact: '← Agents' } },
-  'zh-CN': { agentsShortcut: { full: '← 查看 Agents', compact: '← Agents' } },
+  en: {
+    agentsShortcut: { full: '← for agents', compact: '← Agents' },
+    runningAgents: count => ({
+      full: `${count} ${count === 1 ? 'agent' : 'agents'} · ↓ to manage`,
+      compact: `${count}a · ↓`,
+    }),
+  },
+  'zh-CN': {
+    agentsShortcut: { full: '← 查看 Agents', compact: '← Agents' },
+    runningAgents: count => ({
+      full: `${count} 个 agent · ↓ 管理`,
+      compact: `${count}a · ↓`,
+    }),
+  },
 };
 
 export interface ReportUiStrings {
@@ -291,6 +317,7 @@ export interface McpUiStrings {
   toolsBack: string;
   serverTitle: (name: string) => string;
   detailToolCount: (n: number) => string;
+  detailError: (reason: string) => string;
   working: string;
   enableBusy: string;
   disableBusy: string;
@@ -337,6 +364,7 @@ export const MCP_UI: Record<Lang, McpUiStrings> = {
     toolsBack: 'Esc to back',
     serverTitle: (name) => `${name} MCP Server`,
     detailToolCount: (n) => `${n} tools`,
+    detailError: (reason) => `✗ error: ${reason}`,
     working: 'working...',
     enableBusy: 'Enabling...', disableBusy: 'Disabling...', connectBusy: 'Reconnecting...',
     enableSuccess: (name, count) => `✔ ${name} enabled (${count} tools)`,
@@ -379,6 +407,7 @@ export const MCP_UI: Record<Lang, McpUiStrings> = {
     toolsBack: 'Esc 返回',
     serverTitle: (name) => `${name} MCP Server`,
     detailToolCount: (n) => `${n} 个工具`,
+    detailError: (reason) => `✗ 错误：${reason}`,
     working: '处理中…',
     enableBusy: '正在启用…', disableBusy: '正在停用…', connectBusy: '正在重连…',
     enableSuccess: (name, count) => `✔ ${name} 已启用（${count} 个工具）`,
@@ -469,6 +498,10 @@ export interface ModelUiStrings {
   effortDefault: string;
   noKey: string;
   noAvailable: string;
+  refreshing: string;
+  refreshed: (count: number) => string;
+  refreshPartial: (succeeded: number, failed: number) => string;
+  refreshFallback: string;
   footer: string;
   hidden: (count: number) => string;
   tags: {
@@ -509,7 +542,11 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     effortDefault: 'Default',
     noKey: 'no key',
     noAvailable: 'No model keys are available. Configure providerKeys or an environment variable.',
-    footer: 'Enter save · s use for this session · Esc cancel',
+    refreshing: 'Refreshing live models from providers…',
+    refreshed: (count) => `Live models updated (${count} available)`,
+    refreshPartial: (succeeded, failed) => `Updated ${succeeded} provider(s); ${failed} offline/failed (showing fallback)`,
+    refreshFallback: 'Offline or provider request failed · showing cached/catalog models',
+    footer: 'Enter save · s use for this session · r refresh · Esc cancel',
     hidden: (count) => `… ${count} not shown`,
     tags: {
       auto: (policy, model) => `automatic · ${policy} · baseline ${model}`,
@@ -536,7 +573,11 @@ export const MODEL_UI: Record<Lang, ModelUiStrings> = {
     effortDefault: 'Default',
     noKey: '无 key',
     noAvailable: '当前没有可用的模型 key：配置 providerKeys 或环境变量后可用',
-    footer: 'Enter 保存 · s 仅本次会话 · Esc 取消',
+    refreshing: '正在从提供商实时拉取开放模型…',
+    refreshed: (count) => `已实时更新模型列表（${count} 个可用）`,
+    refreshPartial: (succeeded, failed) => `已更新 ${succeeded} 个提供商，${failed} 个离线或失败（已回退缓存/目录）`,
+    refreshFallback: '离线或接口拉取失败 · 显示缓存/内置目录模型',
+    footer: 'Enter 保存 · s 仅本次会话 · r 刷新 · Esc 取消',
     hidden: (count) => `… ${count} 个未显示`,
     tags: {
       auto: (policy, model) => `自动路由 · ${policy} · 基线 ${model}`,
@@ -575,6 +616,11 @@ export interface KeysUiStrings {
   connectionOk: string;
   connectionFailed: (reason: string) => string;
   toolVerificationFailed: string;
+  notSet: string;
+  apiKeyEmpty: string;
+  probingModels: string;
+  modelsFound: (count: number) => string;
+  noModelsFound: string;
   modelNameEmpty: string;
   modelChoiceOutOfRange: (count: number) => string;
 }
@@ -608,6 +654,11 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     connectionOk: 'connection ✓',
     connectionFailed: (reason) => `connection ⚠ ${reason}`,
     toolVerificationFailed: 'Tool calling verification failed. Check the key or choose another model.',
+    notSet: '(not configured)',
+    apiKeyEmpty: 'API key cannot be empty',
+    probingModels: 'Discovering provider models...',
+    modelsFound: (count) => `Found ${count} models; pick a number or enter a model name`,
+    noModelsFound: 'Could not fetch model list; enter a model name manually',
     modelNameEmpty: 'Model name cannot be empty',
     modelChoiceOutOfRange: (count) => `Number out of range (1-${count}); or enter a model name`,
   },
@@ -639,6 +690,11 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     connectionOk: '连通性 ✓',
     connectionFailed: (reason) => `连通性 ⚠ ${reason}`,
     toolVerificationFailed: '工具调用验证失败。请检查密钥，或更换模型。',
+    notSet: '(未配置)',
+    apiKeyEmpty: 'API key 不能为空',
+    probingModels: '正在探测厂商模型清单…',
+    modelsFound: (count) => `发现 ${count} 个模型，可按序号选择（或直接输入模型名）`,
+    noModelsFound: '未获取到模型清单，请手动输入模型名',
     modelNameEmpty: '模型名不能为空',
     modelChoiceOutOfRange: (count) => `序号超出范围（1-${count}），或直接输入模型名`,
   },
@@ -907,11 +963,12 @@ export const SLASH_UI: Record<Lang, SlashUiStrings> = {
       '/a': 'View agents or run subtasks in parallel',
       '/skills': 'List installed skills', '/memory': 'Browse local memory (edit, delete, or open)',
       '/config': 'View or change settings (get|set|unset; Tab completes keys)',
-      '/permissions': 'View permissions and project grants; revoke <id>', '/sessions': 'List sessions',
+      '/permissions': 'List and manage scoped permissions', '/sessions': 'List sessions',
       '/status': 'Show current session status', '/plan': 'Plan mode and save plans',
       '/agents': 'View agents or run subtasks in parallel', '/cost': 'Show this session token usage and API calls',
       '/update': 'Check for a Shenlan CLI update',
       '/context': 'Context breakdown and compaction threshold', '/compact': 'Compact context manually',
+      '/verbose': 'Toggle compact/verbose execution output (/verbose [on|off])',
       '/undo': 'Restore the previous snapshot', '/pitfall': 'View, add, or import pitfalls',
       '/trash': 'Manage the snapshot trash', '/temp': 'Show snapshot count', '/audit': 'Session and model audit',
       '/cleanup': 'Remove snapshot files', '/clear': 'Clear the session', '/stop': 'Stop the current task',
@@ -926,11 +983,12 @@ export const SLASH_UI: Record<Lang, SlashUiStrings> = {
       '/goal': '长任务目标模式（/goal <目标>，pause|resume|clear）', '/mcp': '管理 MCP servers',
       '/skills': '列出已安装 skills', '/memory': '查看本地记忆（edit 编辑 / rm 删除 / open 打开目录）',
       '/config': '查看或修改配置（get|set|unset，Tab 补全键路径）',
-      '/permissions': '查看权限模式和项目授权，revoke <id> 可撤销', '/sessions': '列出会话',
+      '/permissions': '查看和管理会话、项目及用户权限', '/sessions': '列出会话',
       '/status': '查看当前会话状态', '/plan': '计划模式与计划落盘',
       '/agents': '查看 Agents 面板或并行运行子任务', '/a': '查看 Agents 面板或并行运行子任务', '/cost': '查看本会话 Token 用量和 API 调用数',
       '/update': '立即检查 shenlan CLI 新版本',
       '/context': '上下文构成与压缩阈值', '/compact': '手动压缩上下文',
+      '/verbose': '切换执行过程输出详略（/verbose [on|off]）',
       '/undo': '撤销快照恢复', '/pitfall': '查看、添加或导入坑记录',
       '/trash': '回收站管理', '/temp': '查看快照数量', '/audit': '会话与模型审计',
       '/cleanup': '清理快照文件', '/clear': '清空会话', '/stop': '停止当前任务',
@@ -960,6 +1018,9 @@ export interface ReplUiStrings {
     pausedNotice: string;
     alreadyActive: string;
     cleared: string;
+    busySet: string;
+    busyResume: string;
+    resumePrompt: (text: string) => string;
   };
   plan: {
     saved: (file: string, steps: number) => string;
@@ -968,6 +1029,10 @@ export interface ReplUiStrings {
     planMode: string;
     implement: string;
     stay: string;
+    unavailable: string;
+    approved: (mode: string) => string;
+    feedback: (text: string) => string;
+    scopeChanged: string;
   };
   memory: {
     auto: (enabled: boolean, file: string) => string;
@@ -984,6 +1049,7 @@ export interface ReplUiStrings {
     globalLocation: string;
     projectLocation: string;
     error: string;
+    unknownError: string;
     deleted: (file: string, scope: string) => string;
     deleteNotFound: (name: string) => string;
   };
@@ -1002,13 +1068,16 @@ export interface ReplUiStrings {
     none: string;
     savedGrantReadError: string;
     savedGrantExecutableChanged: string;
+    autoUnavailable: string;
   };
   notices: {
     pitfallHit: (title: string, hits: number) => string;
     pitfallEscalation: (title: string, hits: number) => string;
     compressionThrash: string;
     contextCompacted: string;
+    contextCleared: string;
     backgroundTask: (success: boolean, goal: string) => string;
+    shellTask: (event: ShellTaskEvent) => string;
     outputBudgetFallback: (maxTokens: number) => string;
     providerFailover: (model: string) => string;
     toolCallTruncatedRetry: (current: number, next: number) => string;
@@ -1023,6 +1092,12 @@ export interface ReplUiStrings {
     repeatedToolsNoProgress: string;
     savedShellGrant: (id: string) => string;
     saveShellGrantFailed: string;
+    permissionSaved: (id: string, scope: string) => string;
+    permissionSaveFailed: string;
+    trustedPlanMcpSaved: (tool: string) => string;
+    trustedPlanMcpFailed: string;
+    preferenceLearned: (scope: 'user' | 'project', id: string, behavior: string) => string;
+    preferenceConflict: (key: string, id: string, behavior: string) => string;
   };
   sessionsNone: string;
   cost: {
@@ -1039,7 +1114,32 @@ export interface ReplUiStrings {
   };
   trash: { emptied: (count: number) => string; items: (count: number) => string; empty: string };
   cleanup: (count: number) => string;
-  agents: { starting: string; error: (reason: string) => string };
+  compact: {
+    busy: string;
+    working: string;
+    none: string;
+    methodLlm: string;
+    methodRule: string;
+    done: (method: string, saved: string) => string;
+    failed: (reason: string) => string;
+  };
+  verbose: {
+    compact: string;
+    verbose: string;
+    usage: string;
+  };
+  agents: {
+    starting: string;
+    error: (reason: string) => string;
+    cannotDecompose: string;
+    splitStarting: (count: number) => string;
+    taskProgress: (id: number, total: number, goal: string, status: string) => string;
+    completedSummary: (successCount: number, total: number, durationMs: number) => string;
+    statusStarted: string;
+    statusRound: (title: string) => string;
+    statusTool: (title: string) => string;
+  };
+  toolsOverflow: (tools: number, bg: number) => string;
   stopped: string;
   checkingPrices: string;
   priceSyncFailed: (reason: string) => string;
@@ -1052,7 +1152,7 @@ export interface ReplUiStrings {
 
 export const REPL_UI: Record<Lang, ReplUiStrings> = {
   en: {
-    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /verbose  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
     queueUsage: '  Usage: /queue [resume|clear]',
     checkingUpdates: '  Checking for updates...',
     updateFailed: (reason) => `  Update check failed: ${reason}`,
@@ -1063,11 +1163,18 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       unsetUsage: '  No goal set. Usage: /goal <verifiable goal>; /goal pause|resume|clear',
       unset: '  No goal set', pausedNotice: '  Goal paused (Esc interrupts an in-flight task; use /goal resume to continue)',
       alreadyActive: '  Goal is already running', cleared: '  Goal cleared',
+      busySet: '  Wait for the active task or queue to finish before setting a goal.',
+      busyResume: '  Wait for the active task or queue to finish before resuming a goal.',
+      resumePrompt: (text) => `Continue goal: ${text}`,
     },
     plan: {
       saved: (file, steps) => `  Plan saved: ${file} (${steps} steps)`,
-      wait: '  Wait for the current task before leaving Plan mode.', normal: '  Mode: NORMAL',
+      wait: '  Wait for the current task before leaving Plan mode.', normal: '  Mode: AUTO',
       planMode: '  PLAN MODE', implement: 'Your plan is ready. Switch to implementation?', stay: 'Staying in PLAN mode',
+      unavailable: '  Plan confirmation did not produce a valid choice. Plan mode is still active.',
+      approved: (mode) => `  Implement plan — mode: ${mode}`,
+      feedback: (text) => `  Plan feedback: ${text}`,
+      scopeChanged: '  The plan scope changed. Plan mode is active while the revised plan awaits approval.',
     },
     memory: {
       auto: (enabled, file) => `  Auto memory: ${enabled ? 'ON' : 'OFF'} (saved to ${file})`,
@@ -1080,6 +1187,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       opened: (name) => `  Opened memory: ${name} (changes apply to the next message)`,
       noMemories: '  No memories', globalLocation: '  Global: ~/.shenlan/memory/ (.md)',
       projectLocation: '  Project: .shenlan/memory/ (.md)', error: '  Error',
+      unknownError: 'unknown error',
       deleted: (file, scope) => `  Memory deleted: ${file} (${scope})`,
       deleteNotFound: (name) => `  Memory not found: ${name}`,
     },
@@ -1088,23 +1196,25 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       revokeMissing: '  Command permission ID not found in this project.',
       revokeFailed: '  Could not revoke the command permission.',
       usage: '  /permissions\n  /permissions revoke <id>',
-      mode: (label, mode, description) => `  Mode: ${label} (${mode} · ${description})`,
-      modeDescription: (mode) => mode === 'default' ? 'writes require confirmation'
-        : mode === 'acceptEdits' ? 'file edits are allowed'
-          : mode === 'bypassPermissions' ? 'all actions are allowed'
-            : mode === 'plan' ? 'read-only planning' : mode,
+      mode: (label, mode, description) => `  Mode: ${mode === 'auto' ? 'Permission Auto' : label} (${mode} · ${description})`,
+      modeDescription: (mode) => mode === 'auto' ? 'safe actions proceed automatically'
+        : mode === 'bypassPermissions' ? 'ordinary permission prompts are skipped'
+          : mode === 'plan' ? 'read-only planning' : mode,
       allow: (values) => `  Config allow: ${values}`, deny: (values) => `  Config deny: ${values}`,
       grant: (id, kind) => `  ${id} (${kind})`, cwd: (value) => `  cwd ${value}`,
       revokeTip: '  Revoke with /permissions revoke <id>', none: '  No saved project command permissions.',
       savedGrantReadError: 'Saved Shell permissions could not be read or validated. Check /permissions.',
       savedGrantExecutableChanged: 'The executable for a saved Shell permission changed. Review it in /permissions.',
+      autoUnavailable: 'Auto could not assess this action. Your confirmation is required.',
     },
     notices: {
       pitfallHit: (title, hits) => `  Pitfall matched: ${title} (hits=${hits})`,
       pitfallEscalation: (title, hits) => `  Pitfall “${title}” matched ${hits} times; consider raising its severity to hard (/pitfall)`,
       compressionThrash: '  Repeated context compaction detected. Start a new session or run /clear.',
       contextCompacted: '  Context compacted. Run /context for details.',
+      contextCleared: 'Context cleared — new session, ready for input',
       backgroundTask: (success, goal) => `${success ? '✓' : '✗'} Background task: ${goal} (${success ? 'completed' : 'failed'})`,
+      shellTask: event => `Background command ${event.id}: ${event.status === 'killed' ? 'cancelled' : event.status}${'exitCode' in event && event.exitCode !== null ? ` (exit ${event.exitCode})` : ''}`,
       outputBudgetFallback: (maxTokens) => `  The endpoint rejected the increased output budget; retried with max_tokens=${maxTokens}.`,
       providerFailover: (model) => `  Primary provider failed; switched to ${model} for a retry.`,
       toolCallTruncatedRetry: (current, next) => `  Tool call was truncated at max_tokens=${current}; increased the output budget to ${next} and retrying.`,
@@ -1119,6 +1229,14 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       repeatedToolsNoProgress: '  Repeated tool calls made no progress for 6 rounds after correction; stopped. Try a different approach or run /clear.',
       savedShellGrant: (id) => `  Saved project Shell permission ${id}`,
       saveShellGrantFailed: '  Could not save or validate the Shell permission. Confirm the command again.',
+      permissionSaved: (id, scope) => `Permission rule saved ${id} (${scope})`,
+      permissionSaveFailed: 'The permission rule could not be saved.',
+      trustedPlanMcpSaved: (tool) => `  Trusted ${tool} as read-only in Plan mode (saved globally)`,
+      trustedPlanMcpFailed: '  Could not save global Plan MCP trust; allowing this call once.',
+      preferenceLearned: (scope, id, behavior) =>
+        `  Learned ${scope} preference (${id}): ${behavior}. Use /memory preferences, /memory correct ${id} <behavior>, or /memory forget ${id} to manage.`,
+      preferenceConflict: (key, id, behavior) =>
+        `  Collaboration preference conflict for ${key} (${id}); kept "${behavior}". Use /memory correct ${id} <behavior> or /memory forget ${id} to update.`,
     },
     sessionsNone: '  None',
     cost: {
@@ -1133,7 +1251,37 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     },
     trash: { emptied: (count) => `  Emptied ${count} files`, items: (count) => `  ${count} items`, empty: '  Empty' },
     cleanup: (count) => `  Cleaned ${count}`,
-    agents: { starting: '  ⬡ Decomposing and running sub-agents...', error: (reason) => `  Agent error: ${reason}` },
+    compact: {
+      busy: '  Agent is running; compact after the task finishes.',
+      working: '  ⬡ working...',
+      none: '  Nothing to compact (no compressible middle section yet).',
+      methodLlm: 'LLM summary',
+      methodRule: 'rule summary',
+      done: (method, saved) => `  Context compacted (${method}, freed ~${saved} tokens). Run /context for details.`,
+      failed: (reason) => `  Compaction failed: ${reason}`,
+    },
+    verbose: {
+      compact: '  Execution output: compact (milestones first, exploration folded). Use /verbose on for full tool logs.',
+      verbose: '  Execution output: verbose (showing every tool call). Use /verbose off to return to compact mode.',
+      usage: '  Usage: /verbose [on|off|compact|verbose]',
+    },
+    agents: {
+      starting: '  ⬡ Decomposing and running sub-agents...',
+      error: (reason) => `  Agent error: ${reason}`,
+      cannotDecompose: 'Task cannot be decomposed — try providing numbered sub-tasks (e.g. "1. Analyze frontend 2. Analyze backend")',
+      splitStarting: (count) => `Split into ${count} sub-tasks; starting them in parallel.`,
+      taskProgress: (id, total, goal, status) => `Task ${id}/${total} · ${goal}: ${status}`,
+      completedSummary: (successCount, total, durationMs) => `## ${successCount}/${total} sub-tasks completed in ${formatDuration(durationMs, 'en')}\n\n`,
+      statusStarted: 'started',
+      statusRound: (title) => `${title} in progress`,
+      statusTool: (title) => `working on ${title}`,
+    },
+    toolsOverflow: (tools, bg) => bg === 0
+      ? `${tools} ${tools === 1 ? 'tool' : 'tools'} running`
+      : `${[
+        tools > 0 ? `${tools} ${tools === 1 ? 'tool' : 'tools'}` : '',
+        bg > 0 ? `${bg} ${bg === 1 ? 'background task' : 'background tasks'}` : '',
+      ].filter(Boolean).join(' / ')} running`,
     stopped: '  Stopped', checkingPrices: '  ⬡ Checking official prices...',
     priceSyncFailed: (reason) => `  Price sync failed: ${reason}`,
     audit: (sessions, model) => `  Sessions: ${sessions}  Model: ${model}`,
@@ -1143,7 +1291,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     config: { mcpError: (reason) => `  MCP error: ${reason}` },
   },
   'zh-CN': {
-    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
+    help: '  /mcp  /skills  /model  /keys  /security  /goal  /memory  /config\n  /permissions  /plan  /agents  /sessions  /status  /cost  /update\n  /context  /compact  /verbose  /undo  /pitfall  /trash  /cleanup  /clear  /stop\n  /queue [resume|clear]  /help  /quit',
     queueUsage: '  用法：/queue [resume|clear]',
     checkingUpdates: '  正在检查更新...',
     updateFailed: (reason) => `  更新检查失败：${reason}`,
@@ -1154,11 +1302,18 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       unsetUsage: '  未设置目标。用法：/goal <可验证目标>；/goal pause|resume|clear',
       unset: '  未设置目标', pausedNotice: '  目标已暂停（在途任务可 Esc 中断，/goal resume 继续）',
       alreadyActive: '  目标已在执行中', cleared: '  目标已清除',
+      busySet: '  当前任务或队列运行中，请等待后再设置目标',
+      busyResume: '  当前任务或队列运行中，请等待后再恢复目标',
+      resumePrompt: (text) => `继续执行目标：${text}`,
     },
     plan: {
       saved: (file, steps) => `  计划已保存：${file}（${steps} 步）`,
-      wait: '  请等待当前任务结束后再退出 Plan 模式。', normal: '  模式：普通',
+      wait: '  请等待当前任务结束后再退出 Plan 模式。', normal: '  模式：AUTO',
       planMode: '  计划模式', implement: '计划已就绪，要切换到实施吗？', stay: '继续留在计划模式',
+      unavailable: '  未收到有效的实施确认，仍留在 Plan 模式。',
+      approved: (mode) => `  实施计划 — 模式：${mode}`,
+      feedback: (text) => `  计划修改意见：${text}`,
+      scopeChanged: '  计划范围有变更，已回到 Plan 模式，等待确认修订后的计划。',
     },
     memory: {
       auto: (enabled, file) => `  自动记忆：${enabled ? '开启' : '关闭'}（已写入 ${file}）`,
@@ -1171,6 +1326,7 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       opened: (name) => `  已打开记忆：${name}（外部编辑后下一条消息生效）`,
       noMemories: '  暂无记忆', globalLocation: '  全局：~/.shenlan/memory/（.md）',
       projectLocation: '  项目：.shenlan/memory/（.md）', error: '  错误',
+      unknownError: '未知错误',
       deleted: (file, scope) => `  已删除记忆：${file}（${scope}）`,
       deleteNotFound: (name) => `  未找到记忆：${name}`,
     },
@@ -1178,23 +1334,25 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       revokeSuccess: (id) => `  已撤销命令权限 ${id}`,
       revokeMissing: '  当前项目未找到该命令权限 ID。', revokeFailed: '  撤销命令权限失败。',
       usage: '  /permissions\n  /permissions revoke <id>',
-      mode: (label, mode, description) => `  模式：${label}（${mode} · ${description}）`,
-      modeDescription: (mode) => mode === 'default' ? '标准（写操作需确认）'
-        : mode === 'acceptEdits' ? '允许编辑'
-          : mode === 'bypassPermissions' ? '全部允许'
-            : mode === 'plan' ? '只读规划' : mode,
+      mode: (label, mode, description) => `  模式：${mode === 'auto' ? '权限 Auto' : label}（${mode} · ${description}）`,
+      modeDescription: (mode) => mode === 'auto' ? '安全操作自动执行'
+        : mode === 'bypassPermissions' ? '跳过普通权限确认'
+          : mode === 'plan' ? '只读规划' : mode,
       allow: (values) => `  配置允许：${values}`, deny: (values) => `  配置拒绝：${values}`,
       grant: (id, kind) => `  ${id}（${kind}）`, cwd: (value) => `  工作目录 ${value}`,
       revokeTip: '  使用 /permissions revoke <id> 撤销', none: '  没有已保存的项目命令权限。',
       savedGrantReadError: '已保存的 Shell 权限无法读取或校验，请检查 /permissions。',
       savedGrantExecutableChanged: '已保存 Shell 权限对应的可执行文件已更改，请在 /permissions 中复核。',
+      autoUnavailable: 'Auto 无法评估此操作，请确认是否执行。',
     },
     notices: {
       pitfallHit: (title, hits) => `  坑记录命中：${title}（命中 ${hits} 次）`,
       pitfallEscalation: (title, hits) => `  坑记录「${title}」已命中 ${hits} 次，可考虑在 /pitfall 中升级为 hard。`,
       compressionThrash: '  检测到上下文反复压缩，请新建会话或运行 /clear。',
       contextCompacted: '  上下文已压缩，运行 /context 查看详情。',
+      contextCleared: '上下文已清空 — 新会话已就绪，可继续输入',
       backgroundTask: (success, goal) => `${success ? '✓' : '✗'} 后台任务：${goal}（${success ? '已完成' : '失败'}）`,
+      shellTask: event => `后台命令 ${event.id}：${{ running: '仍在运行', completed: '已退出', failed: '失败', killed: '已取消' }[event.status]}${'exitCode' in event && event.exitCode !== null ? `（退出码 ${event.exitCode}）` : ''}`,
       outputBudgetFallback: (maxTokens) => `  端点不接受增大的输出预算，已使用 max_tokens=${maxTokens} 重试。`,
       providerFailover: (model) => `  主 provider 失败，已切换到 ${model} 重试。`,
       toolCallTruncatedRetry: (current, next) => `  工具调用在 max_tokens=${current} 时被截断，已将输出预算提高到 ${next} 并重试。`,
@@ -1209,6 +1367,14 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
       repeatedToolsNoProgress: '  重复工具调用在纠正后连续 6 轮没有进展，已停止。请尝试其他方式或运行 /clear。',
       savedShellGrant: (id) => `  已保存项目 Shell 权限 ${id}`,
       saveShellGrantFailed: '  无法保存或校验 Shell 权限，请重新确认命令。',
+      permissionSaved: (id, scope) => `已保存权限规则 ${id}（${scope}）`,
+      permissionSaveFailed: '无法保存权限规则。',
+      trustedPlanMcpSaved: (tool) => `  已将 ${tool} 记住为 Plan 模式只读工具（全局生效）`,
+      trustedPlanMcpFailed: '  无法保存全局 Plan 只读工具配置，本次先临时放行。',
+      preferenceLearned: (scope, id, behavior) =>
+        `  已学习${scope === 'user' ? '全局' : '项目'}偏好 (${id})：${behavior}。可用 /memory preferences、/memory correct ${id} <行为> 或 /memory forget ${id} 管理。`,
+      preferenceConflict: (key, id, behavior) =>
+        `  协作偏好 ${key} (${id}) 存在冲突，已保留“${behavior}”。可用 /memory correct ${id} <行为> 或 /memory forget ${id} 修改。`,
     },
     sessionsNone: '  暂无会话',
     cost: {
@@ -1223,7 +1389,34 @@ export const REPL_UI: Record<Lang, ReplUiStrings> = {
     },
     trash: { emptied: (count) => `  已清空 ${count} 个文件`, items: (count) => `  ${count} 项`, empty: '  回收站为空' },
     cleanup: (count) => `  已清理 ${count} 个快照`,
-    agents: { starting: '  ⬡ 正在拆解并运行子代理...', error: (reason) => `  子代理错误：${reason}` },
+    compact: {
+      busy: '  Agent 运行中，任务结束后再压缩',
+      working: '  ⬡ 压缩中…',
+      none: '  无需压缩（无可压缩中间段，消息太少）',
+      methodLlm: 'LLM 摘要',
+      methodRule: '规则摘要',
+      done: (method, saved) => `  上下文已压缩（${method}，释放 ~${saved} tokens），/context 查看`,
+      failed: (reason) => `  压缩失败: ${reason}`,
+    },
+    verbose: {
+      compact: '  执行过程输出：精简模式（里程碑优先，零散探索折叠）。可用 /verbose on 切回详细输出。',
+      verbose: '  执行过程输出：详细模式（逐条显示工具调用）。可用 /verbose off 切回精简模式。',
+      usage: '  用法：/verbose [on|off|compact|verbose]',
+    },
+    agents: {
+      starting: '  ⬡ 正在拆解并运行子代理...',
+      error: (reason) => `  子代理错误：${reason}`,
+      cannotDecompose: '任务无法拆解 — 请提供编号子任务（例如："1. 分析前端 2. 分析后端"）',
+      splitStarting: (count) => `已拆分为 ${count} 个子任务，开始并发执行。`,
+      taskProgress: (id, total, goal, status) => `任务 ${id}/${total} · ${goal}：${status}`,
+      completedSummary: (successCount, total, durationMs) => `## ${successCount}/${total} 个子任务已完成（耗时 ${formatDuration(durationMs, 'zh-CN')}）\n\n`,
+      statusStarted: '已启动',
+      statusRound: (title) => `${title} 进行中`,
+      statusTool: (title) => `正在处理 ${title}`,
+    },
+    toolsOverflow: (tools, bg) => bg === 0
+      ? `${tools} 个工具运行中`
+      : `${[tools > 0 ? `${tools} 个工具` : '', bg > 0 ? `${bg} 个后台任务` : ''].filter(Boolean).join(' / ')} 运行中`,
     stopped: '  已停止', checkingPrices: '  ⬡ 正在检查官方价格...',
     priceSyncFailed: (reason) => `  价格同步失败：${reason}`,
     audit: (sessions, model) => `  会话：${sessions}  模型：${model}`,
@@ -1252,6 +1445,9 @@ export interface CliUiStrings {
   runUsage: string;
   runFailed: (reason: string) => string;
   resumeRequiresId: string;
+  resumeNotFound: (id: string) => string;
+  resumeMissingProject: (id: string) => string;
+  resumeWrongProject: (id: string, project: string) => string;
   failed: (reason: string) => string;
   updateFailed: (reason: string) => string;
   updateAvailable: (current: string, latest: string, command: string) => string;
@@ -1275,7 +1471,11 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek balance unavailable${hasError ? ` (${error})` : ' (insufficient balance)'}; requests may be rejected with 402. Add funds or use /keys to change the key`,
     lowBalance: (amount, threshold) => `  ⚠ DeepSeek balance is low: ¥${amount} (threshold ¥${threshold})`,
     runUsage: 'Usage: shenlan run <task description>', runFailed: (reason) => `Run failed: ${reason}`,
-    resumeRequiresId: 'Failed: --resume requires a session ID.', failed: (reason) => `Failed: ${reason}`,
+    resumeRequiresId: 'Failed: --resume requires a session ID.',
+    resumeNotFound: (id) => `Cannot resume session "${id}": session ID is invalid or the session file does not exist.`,
+    resumeMissingProject: (id) => `Cannot resume session "${id}": project identity is missing from its metadata.`,
+    resumeWrongProject: (id, project) => `Cannot resume session "${id}": it belongs to another project (${project}).`,
+    failed: (reason) => `Failed: ${reason}`,
     updateFailed: (reason) => `Update check failed: ${reason}`,
     updateAvailable: (current, latest, command) => `✨ Update available: ${current} → ${latest}\nRun: ${command}`,
     upToDate: (version) => `shenlan v${version} is up to date.`,
@@ -1296,7 +1496,11 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek 余额不可用${hasError ? `（${error}）` : '（余额不足）'}——请求可能被 402 拒绝，建议充值或 /keys 更换 key`,
     lowBalance: (amount, threshold) => `  ⚠ DeepSeek 余额偏低：¥${amount}（阈值 ¥${threshold}）`,
     runUsage: '用法：shenlan run <任务描述>', runFailed: (reason) => `任务执行失败：${reason}`,
-    resumeRequiresId: '失败：--resume 缺少会话 ID。', failed: (reason) => `失败：${reason}`,
+    resumeRequiresId: '失败：--resume 缺少会话 ID。',
+    resumeNotFound: (id) => `无法恢复会话 "${id}"：会话 ID 无效或会话文件不存在。`,
+    resumeMissingProject: (id) => `无法恢复会话 "${id}"：元数据缺少项目标识。`,
+    resumeWrongProject: (id, project) => `无法恢复会话 "${id}"：它属于另一个项目（${project}）。`,
+    failed: (reason) => `失败：${reason}`,
     updateFailed: (reason) => `更新检查失败：${reason}`,
     updateAvailable: (current, latest, command) => `✨ 有新版本：${current} → ${latest}\n运行：${command}`,
     upToDate: (version) => `shenlan v${version} 已是最新版本。`,
@@ -1401,9 +1605,53 @@ export const WIZARD_UI: Record<Lang, WizardUiStrings> = {
   },
 };
 
+/** Execution process output strings (compact milestones, exploration batches, Bash cards). */
+export interface ExecutionUiStrings {
+  exploring: string;
+  exploredPrefix: string;
+  readSingle: (file: string) => string;
+  readsCount: (count: number) => string;
+  searchesCount: (count: number) => string;
+  commandsCount: (count: number) => string;
+  webCount: (count: number) => string;
+  currentPrefix: string;
+  moreLines: (count: number) => string;
+  runningInBackground: string;
+  noOutput: string;
+}
+
+export const EXECUTION_UI: Record<Lang, ExecutionUiStrings> = {
+  en: {
+    exploring: 'Exploring',
+    exploredPrefix: 'Explored',
+    readSingle: (file) => `Read ${file}`,
+    readsCount: (count) => `${count} ${count === 1 ? 'file' : 'files'}`,
+    searchesCount: (count) => `${count} ${count === 1 ? 'search' : 'searches'}`,
+    commandsCount: (count) => `${count} ${count === 1 ? 'command' : 'commands'}`,
+    webCount: (count) => `${count} web ${count === 1 ? 'search' : 'searches'}`,
+    currentPrefix: 'now',
+    moreLines: (count) => `… +${count} ${count === 1 ? 'line' : 'lines'}`,
+    runningInBackground: 'running in background',
+    noOutput: '(no output)',
+  },
+  'zh-CN': {
+    exploring: '探索工作区',
+    exploredPrefix: '探索',
+    readSingle: (file) => `读取 ${file}`,
+    readsCount: (count) => `读取 ${count} 个文件`,
+    searchesCount: (count) => `搜索 ${count} 次`,
+    commandsCount: (count) => `只读命令 ${count} 条`,
+    webCount: (count) => `联网搜索 ${count} 次`,
+    currentPrefix: '当前',
+    moreLines: (count) => `… 另有 ${count} 行`,
+    runningInBackground: '后台运行中',
+    noOutput: '（无输出）',
+  },
+};
+
 /** All locale maps are enumerated for the catalog-shape regression check. */
 export const LANGUAGE_CATALOGS: readonly Record<Lang, unknown>[] = [
   QUEUE_UI, STATUS_LINE_UI, REPORT_UI, UI, SKILLS_UI, MCP_UI, MODEL_UI, KEYS_UI,
   SECURITY_UI, SECURITY_COMMAND_UI, ONBOARDING_UI, HELP_UI, SLASH_UI,
-  REPL_UI, CLI_UI, WIZARD_UI,
+  REPL_UI, CLI_UI, WIZARD_UI, EXECUTION_UI,
 ];

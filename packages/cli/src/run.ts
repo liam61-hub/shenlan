@@ -34,6 +34,7 @@ import {
 import { routeModel, getModelContextWindow, isVisionModel, pickVisionModel } from './router.js';
 import { attachInputImages, imageReferences, imageTaskError } from './image-input.js';
 import { computeToolSig, RepeatTracker, LOOP_REPEAT_THRESHOLD } from './loop-detect.js';
+import { gitRoot } from './security.js';
 
 function outputBudgetFor(config: ShenlanConfig, model: string): number {
   return resolveMaxOutputTokens(model, {
@@ -104,6 +105,7 @@ async function executeTools(
   config: ShenlanConfig,
 ): Promise<Message[]> {
   const results: Message[] = [];
+  const project = gitRoot(process.cwd()) || process.cwd();
 
   for (const tc of toolCalls) {
     const toolName = tc.function.name;
@@ -113,7 +115,9 @@ async function executeTools(
       const result = await executeToolCall(toolName, args, {
         permissions: config.permissions,
         cwd: process.cwd(),
+        ruleContext: { project },
         auditEnabled: config.actionSafety?.auditEnabled,
+        memoryAutoSave: config.memory?.autoSave ?? true,
         additionalDecision: readonly
           ? (name) => ['read', 'search'].includes(name) ? 'allow' : 'deny'
           : undefined,
@@ -172,11 +176,14 @@ export async function runTask(
     }
   }
 
+  const projectPath = gitRoot(process.cwd()) || process.cwd();
   const systemPrompt = buildSystemPrompt(process.cwd(), {
     builtinSkillDirs: [BUILTIN_SKILLS_DIR],
     skillDirs: buildSkillScanDirs(process.cwd(), config, [BUILTIN_SKILLS_DIR]),
     memoryAutoSave: config.memory?.autoSave ?? true,
     maxMemoryTokens: config.context?.maxMemoryTokens ?? DEFAULT_MEMORY_TOKEN_BUDGET,
+    projectPath,
+    task,
   });
   messages.push({ role: 'system', content: systemPrompt });
   messages.push({ role: 'user', content: enriched });

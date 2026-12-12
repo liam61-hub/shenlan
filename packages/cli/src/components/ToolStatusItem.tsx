@@ -2,27 +2,37 @@
  * 工具状态行 — spinner + 英文工具名 + 结果
  */
 import { Text, Box, useAnimation } from 'ink';
+import type { Lang } from '@shenlan/core';
 import { Spinner } from './Spinner.js';
 import type { ToolStatus } from '../context.js';
+import { formatDuration } from '../i18n.js';
+import { capLine } from '../streaming.js';
+import { displayWidth } from '../markdown-utils.js';
 
 interface ToolStatusItemProps {
   status: ToolStatus;
+  language: Lang;
+  termWidth?: number;
 }
 
-export function ToolStatusItem({ status }: ToolStatusItemProps) {
-  // Force periodic re-render for live elapsed time (~100ms ticks)
-  useAnimation();
+export function ToolStatusItem({ status, language, termWidth }: ToolStatusItemProps) {
+  const running = status.state === 'running';
+  useAnimation({ interval: 1000, isActive: running });
 
-  const elapsed = status.state === 'running'
-    ? `${((Date.now() - status.startTime) / 1000).toFixed(1)}s`
-    : status.endTime
-      ? `${((status.endTime - status.startTime) / 1000).toFixed(1)}s`
-      : null;
+  const endTime = running ? Date.now() : status.endTime;
+  const elapsed = endTime == null ? null : formatDuration(endTime - status.startTime, language);
+  const elapsedText = elapsed ? ` (${elapsed})` : '';
+  const isBash = status.name === 'Bash';
+  const rawDetail = status.detail ? (isBash ? `(${status.detail})` : ` ${status.detail}`) : '';
+  const maxDetailWidth = termWidth
+    ? Math.max(8, Math.floor(termWidth) - 5 - displayWidth(status.name) - displayWidth(elapsedText))
+    : undefined;
+  const detailText = maxDetailWidth && rawDetail ? capLine(rawDetail, maxDetailWidth) : rawDetail;
 
   return (
     <Box>
       <Text>  </Text>
-      {status.state === 'running' ? (
+      {running ? (
         <Spinner />
       ) : status.state === 'done' ? (
         <Text color="green">✔</Text>
@@ -31,11 +41,11 @@ export function ToolStatusItem({ status }: ToolStatusItemProps) {
       )}
       <Text> </Text>
       <Text bold>{status.name}</Text>
-      {status.detail ? (
-        <Text dimColor> {status.detail}</Text>
+      {detailText ? (
+        <Text dimColor>{detailText}</Text>
       ) : null}
-      {elapsed ? (
-        <Text dimColor> ({elapsed})</Text>
+      {elapsedText ? (
+        <Text dimColor>{elapsedText}</Text>
       ) : null}
     </Box>
   );

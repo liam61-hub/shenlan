@@ -6,16 +6,20 @@
  * 执行复用 runSubTask（240s 时间预算、20 轮上限、AbortSignal 透传）。
  */
 import { registerTool } from './index.js';
-import { getAgentConfig, runSubTask } from './agent.js';
+import { getAgentConfig, runSubTask, createSubTaskReporter } from './agent.js';
 import { setBackgroundRunner, startBackgroundTask } from '../background-tasks.js';
 
 // 模块加载即注册真实执行器（CLI 启动时 setAgentConfig 注入配置/模型）
-setBackgroundRunner((goal, task, signal) => {
+setBackgroundRunner((goal, task, signal, taskId) => {
   const injected = getAgentConfig();
   if (!injected) {
     return Promise.resolve({ goal, summary: 'background agent not configured', success: false });
   }
-  return runSubTask(task, goal, injected.config, injected.model, 20, signal);
+  const reporter = createSubTaskReporter(taskId);
+  return runSubTask(
+    task, goal, injected.config, injected.model, 20, signal,
+    reporter.onProgress, undefined, undefined, undefined, undefined, reporter.onUsage,
+  );
 });
 
 registerTool({

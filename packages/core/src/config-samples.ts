@@ -23,7 +23,7 @@ const SAMPLE_BASE: Record<string, unknown> = {
     lockedModel: null,
   },
   permissions: {
-    mode: 'default',
+    mode: 'auto',
     allow: ['read', 'search'],
     deny: [],
   },
@@ -49,6 +49,9 @@ const SAMPLE_BASE: Record<string, unknown> = {
   },
   updateCheck: {
     enabled: true,
+  },
+  ui: {
+    toolOutput: 'compact',
   },
   tavily: {
     enabled: false,

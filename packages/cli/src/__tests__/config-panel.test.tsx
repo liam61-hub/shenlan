@@ -15,7 +15,7 @@ function makeRows(): ConfigRow[] {
     { key: 'actionSafety.auditEnabled', kind: 'boolean', display: 'true', raw: 'true', source: 'default', description: 'Action-level audit events', secret: false },
     { key: 'agent.maxSteps', kind: 'number', display: '80', raw: '80', source: 'default', description: 'Agent loop max steps', secret: false },
     { key: 'balanceCheck.enabled', kind: 'boolean', display: 'true', raw: 'true', source: 'default', description: 'Check DeepSeek account balance at startup (/user/balance)', secret: false },
-    { key: 'permissions.mode', kind: 'enum', display: 'default', raw: 'default', source: 'default', description: 'Permission mode', allowedValues: ['default', 'acceptEdits', 'bypassPermissions'], secret: false },
+    { key: 'permissions.mode', kind: 'enum', display: 'auto', raw: 'auto', source: 'default', description: 'Permission mode', allowedValues: ['auto', 'bypassPermissions'], secret: false },
     { key: 'providerKeys.deepseek', kind: 'string', display: 'sk-1****7890', raw: 'sk-1234567890', source: 'global', description: 'API key per provider', secret: true },
   ];
 }
@@ -58,7 +58,7 @@ describe('ConfigPanel 渲染 — /config 交互面板', () => {
     expect(plain).toContain('sk-1****7890');
     // 选中行详情：描述 + 允许取值
     expect(plain).toContain('Permission mode');
-    expect(plain).toContain('default / acceptEdits / bypassPermissions');
+    expect(plain).toContain('auto / bypassPermissions');
     // 编辑预填的原始明文绝不出现
     expect(plain).not.toContain('sk-1234567890');
     expect(raw).not.toContain('\x1b[2J');

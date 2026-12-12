@@ -28,6 +28,7 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  mcp?: { server: string; toolName: string };
   annotations?: {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
@@ -97,6 +98,7 @@ export async function registerAllTools(config?: ShenlanConfig): Promise<void> {
     import('./todo.js'),
     import('./task-progress.js'),
     import('./plan.js'),
+    import('./ask-user-question.js'),
     import('./memory.js'),
   ];
   // tavily_search 为可选独立工具（tavily.enabled，默认关闭）；

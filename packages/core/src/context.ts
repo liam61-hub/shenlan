@@ -2,6 +2,12 @@
  * 上下文组装 — system prompt + 记忆 + 工具 schema + 分层规则
  */
 import type { FunctionDef } from './provider.js';
+import {
+  buildCollaborationSection,
+  COLLABORATION_BLOCK_START,
+  COLLABORATION_BLOCK_END,
+  type CollaborationPreference,
+} from './collaboration-memory.js';
 import { buildMemorySection, MEMORY_BLOCK_START, MEMORY_BLOCK_END, type MemoryEntry } from './memory.js';
 import { buildRulesSection } from './rules-loader.js';
 import { loadSkillIndex, buildSkillIndexText, buildSkillScanDirs, type SkillEntry } from './skill-loader.js';
@@ -118,6 +124,7 @@ Assess complexity and choose your approach:
 - **Be honest**: If you don't know something, say so. If a tool fails, report it clearly.
 - **Be structured**: Use lists, tables, and clear formatting for complex information.
 - **Preserve context**: When using tools, process the results and explain what you found — don't just dump raw output.
+- **Infer intended meaning past typos**: When a user message contains obvious typos, homophones, or speech-to-text slips, infer the intended meaning from conversation context and actual codebase files/symbols and answer directly for that meaning. Do not copy user typos into code, identifiers, docs, or commit messages. If genuine ambiguity remains—especially for edits, renames, or destructive actions—briefly state your assumption or ask to clarify before acting.
 - **跟随用户语言**: 用与用户最新一条消息相同的语言回复——中文输入回中文、英文输入回英文、其他语言同理（代码、文件名、命令等术语保持原文）。
 
 ## Safety Rules
@@ -182,6 +189,12 @@ export function buildSystemPrompt(
     memoryAutoSave?: boolean;
     /** 记忆段 token 预算（缺省 DEFAULT_MEMORY_TOKEN_BUDGET） */
     maxMemoryTokens?: number;
+    /** 当前任务描述（用于筛选相关协作偏好） */
+    task?: string;
+    /** 协作偏好关联的项目根目录（缺省使用 cwd） */
+    projectPath?: string;
+    /** 显式传入的协作偏好（缺省从持久化存储读取） */
+    collaborationPreferences?: readonly CollaborationPreference[];
   } = {},
 ): string {
   const localDate = getSystemLocalDate();
@@ -219,6 +232,14 @@ export function buildSystemPrompt(
   });
   if (memSection.text) {
     parts.push(memSection.text);
+  }
+
+  const collabSection = buildCollaborationSection(options.projectPath ?? cwd, {
+    task: options.task,
+    collaborationPreferences: options.collaborationPreferences,
+  });
+  if (collabSection) {
+    parts.push(collabSection);
   }
 
   return parts.join('\n');
@@ -267,6 +288,32 @@ export function refreshMemorySection(
   });
   // 记忆全被删空 → 连块一起去掉（留下的空行无害，记忆段是 prompt 最后一段）
   return systemPrompt.replace(MEMORY_BLOCK_RE, mem.text);
+}
+
+const COLLABORATION_BLOCK_RE = new RegExp(
+  `${COLLABORATION_BLOCK_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${COLLABORATION_BLOCK_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+);
+
+/**
+ * Refresh or append the bounded collaboration preferences section in an existing system prompt.
+ */
+export function refreshCollaborationSection(
+  systemPrompt: string,
+  cwd: string,
+  options: { task?: string; collaborationPreferences?: readonly CollaborationPreference[] } = {},
+): string {
+  const collab = buildCollaborationSection(cwd, options);
+  if (COLLABORATION_BLOCK_RE.test(systemPrompt)) {
+    if (!collab) {
+      return systemPrompt.replace(
+        new RegExp(`\\n?${COLLABORATION_BLOCK_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${COLLABORATION_BLOCK_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+        '',
+      );
+    }
+    return systemPrompt.replace(COLLABORATION_BLOCK_RE, collab);
+  }
+  if (!collab) return systemPrompt;
+  return `${systemPrompt}\n${collab}`;
 }
 
 /**

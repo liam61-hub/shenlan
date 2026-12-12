@@ -45,7 +45,8 @@ function envKeyFor(id: string): string {
 }
 
 /** 构建 /keys 面板条目：内置 provider 行 + 配置派生的自定义行 + custom 入口行 */
-export function buildKeyProviders(config: ShenlanConfig): KeyProviderEntry[] {
+export function buildKeyProviders(config: ShenlanConfig, language: Lang = langOf(config.language)): KeyProviderEntry[] {
+  const notSet = KEYS_UI[langOf(language)].notSet;
   const entries: KeyProviderEntry[] = [];
   // 1. Built-in providers.
   for (const p of PROVIDERS) {
@@ -56,7 +57,7 @@ export function buildKeyProviders(config: ShenlanConfig): KeyProviderEntry[] {
     entries.push({
       id: p.id,
       name: p.name,
-      masked: configured ? maskKey(config.providerKeys![p.id]!) : envSet ? maskKey(envKey) : '(未配置)',
+      masked: configured ? maskKey(config.providerKeys![p.id]!) : envSet ? maskKey(envKey) : notSet,
       configured,
       envSet,
       envVar: p.envVar,
@@ -75,7 +76,7 @@ export function buildKeyProviders(config: ShenlanConfig): KeyProviderEntry[] {
     entries.push({
       id,
       name: id.charAt(0).toUpperCase() + id.slice(1),
-      masked: key ? maskKey(key) : envKey ? maskKey(envKey) : '(未配置)',
+      masked: key ? maskKey(key) : envKey ? maskKey(envKey) : notSet,
       configured: Boolean(key),
       envSet: Boolean(envKey),
       envVar: envVarForProvider(id),
@@ -88,7 +89,7 @@ export function buildKeyProviders(config: ShenlanConfig): KeyProviderEntry[] {
   entries.push({
     id: customDef.id,
     name: customDef.name,
-    masked: '(未配置)',
+    masked: notSet,
     configured: false,
     envSet: false,
     envVar: '',
@@ -102,9 +103,10 @@ export function saveProviderKey(
   apiKey: string,
   scope: ConfigScope,
   cwd = process.cwd(),
+  language: Lang = 'en',
 ): { file: string } {
   const key = apiKey.trim();
-  if (!key) throw new Error('API key 不能为空');
+  if (!key) throw new Error(KEYS_UI[langOf(language)].apiKeyEmpty);
   const patch: Record<string, unknown> = {
     providerKeys: { [provider]: key },
   };
@@ -149,11 +151,13 @@ export function saveCustomProvider(
   input: { baseUrl: string; apiKey: string; model: string; provider?: string },
   scope: ConfigScope,
   cwd = process.cwd(),
+  language: Lang = 'en',
 ): { provider: string; file: string } {
+  const ui = KEYS_UI[langOf(language)];
   const apiKey = input.apiKey.trim();
   const model = input.model.trim();
-  if (!apiKey) throw new Error('API key 不能为空');
-  if (!model) throw new Error('模型名不能为空');
+  if (!apiKey) throw new Error(ui.apiKeyEmpty);
+  if (!model) throw new Error(ui.modelNameEmpty);
   const provider = input.provider?.trim() || detectProvider(model);
   const patch: Record<string, unknown> = {
     providerKeys: { [provider]: apiKey },

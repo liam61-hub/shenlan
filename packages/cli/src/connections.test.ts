@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, resolveModelConfig } from '@shenlan/core';
@@ -131,5 +131,21 @@ describe('named API connection commands', () => {
     const switched = await runConnectionsCommand(['use', 'claude-work', '--global'], projectDir);
     expect(switched.exitCode).toBe(2);
     expect(switched.message).toContain('project scope');
+  });
+
+  it('localizes validation errors and removal notices according to config.language', async () => {
+    mkdirSync(join(tempDir, 'global'), { recursive: true });
+    writeFileSync(join(tempDir, 'global', 'config.json'), JSON.stringify({ language: 'zh-CN' }), 'utf-8');
+    const missing = await runConnectionsCommand(['remove', 'nonexistent'], projectDir);
+    expect(missing.exitCode).toBe(2);
+    expect(missing.message).toContain('未找到连接「nonexistent」');
+    const badId = await runConnectionsCommand(['add', 'bad id!'], projectDir);
+    expect(badId.exitCode).toBe(2);
+    expect(badId.message).toContain('连接 ID');
+
+    await runConnectionsCommand(addArgs, projectDir);
+    const removed = await runConnectionsCommand(['remove', 'claude-work'], projectDir);
+    expect(removed.exitCode).toBe(0);
+    expect(removed.message).toBe('已移除连接「claude-work」。');
   });
 });

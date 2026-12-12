@@ -40,6 +40,8 @@ SHENLAN_E2E_SCRATCH=/tmp/my-e2e python3 packages/cli/e2e/run_e2e.py
 | 脚本 | 覆盖场景 |
 |------|----------|
 | `drive_agents.py` | Empty and nonempty Left, Esc, live follow-up order, automatic assignment, ordinary queue fallback at capacity, continuation after the turn, and Agents panel status and results in a 50×16 PTY |
+| `drive_background_install.py` | An approved background installer exits and wakes an idle session, which checks the installed version and reports it without another user message |
+| `drive_download_monitor.py` | A local HTTP download starts in the background immediately, reports partial-file progress on request, prompts after sustained slow transfer, honors “continue waiting,” then installs and verifies the version from the idle session |
 | `drive_mock.py` | 35 轮长任务、模型粘性、write 权限弹窗（y/Shift+Tab bypass）、退出码、无整屏清空 |
 | `drive_resume.py` | Session save and resume, suspend and resume signals, termination and fatal error diagnostics with session recovery, and `/clear` without terminal clear sequences |
 | `drive_transcript.py` | Live Markdown visibility, OSC 11 light and dark palettes, a tall preview during resize, interruption and replay, frame-height budgets, and native scrollback in 50×16 and 100×30 PTYs |

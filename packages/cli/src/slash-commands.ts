@@ -26,6 +26,7 @@ export const SLASH_COMMANDS = [
   '/update',
   '/context',
   '/compact',
+  '/verbose',
   '/undo',
   '/pitfall',
   '/trash',

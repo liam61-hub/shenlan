@@ -31,7 +31,7 @@ const ALLOWED_NON_ASCII = new Set(['╷', '▘', '▝', '•', '·']);
 
 const testConfig: ShenlanConfig = {
   model: { baseUrl: 'http://localhost', apiKey: 'test', model: 'test', maxTokens: 100 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [],
   mcpServers: [],
 };
@@ -52,7 +52,7 @@ function renderStatusBar(termWidth = 120, background: 'dark' | 'light' = 'dark')
     stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
     const ctx = {
       config: testConfig,
-      mode: 'default',
+      mode: 'auto',
       model: 'deepseek-v4-flash',
       termWidth,
       termHeight: 40,
@@ -148,7 +148,7 @@ describe('StatusBar logo — 紧凑村民头（背景色涂块）', () => {
     expect(raw).toContain('SHENLAN');
     expect(raw).toContain('v0.4.88');
     expect(raw).toContain('deepseek-v4-flash');
-    expect(raw).toContain('NORMAL');
+    expect(raw).toContain('AUTO');
   });
 
   it('uses a subdued cyan-blue logo palette on a light terminal background', () => {

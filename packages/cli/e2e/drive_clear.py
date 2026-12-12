@@ -141,7 +141,7 @@ check("first reply", wait_until("第1次回复。"))
 # 2) /clear：必须发出清屏序列，且确认消息能被 Static 重绘出来
 before = len(out)
 send("/clear")
-check("clear confirmation shown", wait_until("Context cleared — 新会话，输入继续"))
+check("clear confirmation shown", wait_until("Context cleared — new session, ready for input"))
 tail = out[before:]
 # 不发任何清屏/清滚动区序列：旧内容压入滚动区，历史可上滑查看
 check(

@@ -74,6 +74,17 @@ describe('CONFIG_KEYS schema 一致性', () => {
     expect(CONFIG_KEYS['updateCheck.enabled']).toMatchObject({ type: 'boolean', default: true });
   });
 
+  it('ui.toolOutput 已收录（默认 compact，允许 compact/verbose）', () => {
+    expect(CONFIG_KEYS['ui.toolOutput']).toMatchObject({
+      type: 'string',
+      allowedValues: ['compact', 'verbose'],
+      default: 'compact',
+    });
+    expect(parseConfigValue('ui.toolOutput', 'verbose')).toEqual({ ok: true, value: 'verbose' });
+    expect(parseConfigValue('ui.toolOutput', 'compact')).toEqual({ ok: true, value: 'compact' });
+    expect(parseConfigValue('ui.toolOutput', 'loud').ok).toBe(false);
+  });
+
   it('端点与确认短语标记敏感（展示掩码）', () => {
     expect(CONFIG_KEYS['model.baseUrl']).toMatchObject({ type: 'string', secret: true });
     expect(CONFIG_KEYS['actionSafety.confirmPhrase']).toMatchObject({ type: 'string', secret: true });
@@ -95,6 +106,15 @@ describe('CONFIG_KEYS schema 一致性', () => {
       allowedValues: ['en', 'zh-CN'],
       default: 'en',
     });
+  });
+
+  it('permissions.mode only exposes persisted Auto and Bypass values', () => {
+    expect(CONFIG_KEYS['permissions.mode']).toMatchObject({
+      type: 'string',
+      allowedValues: ['auto', 'bypassPermissions'],
+      default: 'auto',
+    });
+    expect(parseConfigValue('permissions.mode', 'plan').ok).toBe(false);
   });
 });
 

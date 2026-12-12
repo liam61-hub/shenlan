@@ -252,14 +252,33 @@ describe('renderMarkdown（MessageItem 渲染器）', () => {
 
   it('collapses repeated paragraph gaps and preserves empty source lines inside code', () => {
     const text = renderToText(<MessageItem role="assistant" content={'\nFirst\n\n\nSecond\n```js\nalpha\n\nbeta\n```\nEnd\n\n'} />);
-    expect(text.replace(/^ +/gm, '').trim()).toBe('First\n\nSecond\njs\nalpha\n\nbeta\nEnd');
+    expect(text.replace(/^ +/gm, '').trim()).toBe('✦ First\n\nSecond\njs\nalpha\n\nbeta\nEnd');
+  });
+
+  it('renders Markdown hr as a short dashed rule distinct from the turn divider', () => {
+    const rows = layoutTranscript('上段\n\n---\n\n下段', 75, false).map(line => line.replace(/\x1b\[[0-9;]*m/gu, ''));
+    const hrLine = rows.find(line => line.includes('┄'));
+    expect(hrLine).toBe('┄'.repeat(24));
+    expect(rows.some(line => line.includes('━') || line.includes('─'))).toBe(false);
+
+    const narrow = layoutTranscript('---', 12, false).map(line => line.replace(/\x1b\[[0-9;]*m/gu, ''));
+    expect(narrow).toEqual(['┄'.repeat(12)]);
   });
 });
 
-describe('formatUserBlock（用户消息青蓝圆点 + 加粗正文）', () => {
-  it('时间分隔线保留一列，消息行不超过安全宽度', () => {
+describe('formatUserBlock（用户消息青蓝提示符 + 加粗正文）', () => {
+  it('轮次分隔线左对齐粗线且保留一列，支持轮次编号，消息行不超过安全宽度', () => {
     // 满宽行会让终端自动换行、多出幻影行 → Ink 行计数错位（Windows/Wave 左移）
-    expect(displayWidth(formatDivider(0, 100))).toBe(99);
+    const plain = formatDivider(0, 100);
+    expect(displayWidth(plain)).toBe(99);
+    expect(plain.startsWith('━━ ')).toBe(true);
+    expect(plain).not.toContain('─');
+
+    const numbered = formatDivider(0, 100, 3);
+    expect(displayWidth(numbered)).toBe(99);
+    expect(numbered).toMatch(/^━━ #3 · \d{2}-\d{2} \d{2}:\d{2} ━+$/u);
+
+    expect(displayWidth(formatDivider(0, 10, 3))).toBeLessThanOrEqual(9);
     expect(displayWidth(formatUserBlock('问题', 100)[0]!)).toBeLessThanOrEqual(99);
   });
 
@@ -268,7 +287,7 @@ describe('formatUserBlock（用户消息青蓝圆点 + 加粗正文）', () => {
 
     expect(lines.every(line => displayWidth(line) <= 11)).toBe(true);
     expect(lines.every(line => !line.includes('\u2800'))).toBe(true);
-    expect(lines[0]?.startsWith('● 第一行')).toBe(true);
+    expect(lines[0]?.startsWith('❯ 第一行')).toBe(true);
     expect(lines.slice(1).every(line => line.startsWith('  '))).toBe(true);
     const content = lines.map(line => line.trim()).join('');
     expect(content).toContain('第一行');
@@ -277,46 +296,102 @@ describe('formatUserBlock（用户消息青蓝圆点 + 加粗正文）', () => {
 
   it('keeps user content beyond the old 120-character limit', () => {
     const lines = formatUserBlock('😀'.repeat(121), 400);
-    const body = lines.join('').replace(/^●\s*/, '').trim();
+    const body = lines.join('').replace(/^❯\s*/, '').trim();
     expect(Array.from(body)).toHaveLength(121);
   });
 
-  it('仅首行显示 cyan 圆点，正文加粗且不输出背景色或行尾填充', () => {
-    const raw = renderToRaw(<MessageItem role="user" content="问题" termWidth={100} />);
-    expect(raw).toContain('\x1b[36m●\x1b[39m');
-    expect(raw).toContain('\x1b[1m 问题\x1b[22m');
+  it('仅首行显示 cyan 提示符与轮次编号线，正文加粗且不输出背景色或行尾填充', () => {
+    const raw = renderToRaw(<MessageItem role="user" content="问题" ts={0} turnNumber={2} termWidth={100} />);
+    expect(raw).toContain('\x1b[36m');
+    expect(raw).toContain('#2 ·');
+    expect(raw).toContain('━');
+    expect(raw).toContain('\x1b[1m\x1b[36m❯\x1b[39m 问题\x1b[22m');
     expect(raw).not.toContain('\x1b[100m');
     expect(raw).not.toContain('\u2800');
   });
 
-  it('多行与自动折行只显示一个圆点，续行保持两个空格缩进', () => {
+  it('多行与自动折行只显示一个提示符，续行保持两个空格缩进', () => {
     const lines = formatUserBlock(`第一行\n${'中'.repeat(10)}`, 12);
 
-    expect(lines.filter(line => line.startsWith('● '))).toHaveLength(1);
+    expect(lines.filter(line => line.startsWith('❯ '))).toHaveLength(1);
     expect(lines.slice(1).every(line => line.startsWith('  '))).toBe(true);
   });
 });
 
 describe('助手消息安全折行', () => {
-  it('完成态 CJK 折行保持统一缩进，且保留终端最后一列', () => {
-    const text = renderToText(
+  it('完成态 CJK 首行带绿色回答锚点、续行统一 2 空格缩进，且保留终端最后一列', () => {
+    const raw = renderToRaw(
       <MessageItem role="assistant" content={'中文'.repeat(12)} termWidth={20} />,
     );
+    expect(raw).toContain('\x1b[32m✦\x1b[39m');
+    const text = raw.replace(/\x1b\[[?0-9;]*[A-Za-z]/g, '');
     const lines = text.split('\n').filter(line => line.includes('中') || line.includes('文'));
 
     expect(lines.length).toBeGreaterThan(1);
-    expect(lines.every(line => line.startsWith('    '))).toBe(true);
+    expect(lines[0]?.startsWith('✦ ')).toBe(true);
+    expect(lines.slice(1).every(line => line.startsWith('  '))).toBe(true);
     expect(lines.every(line => displayWidth(line) <= 19)).toBe(true);
   });
 
-  it('流式冻结行折行后保持统一缩进，不从窗口左侧或末列继续', () => {
+  it('流式冻结续块折行保持统一 2 空格缩进且不重复显示回答锚点', () => {
     const text = renderToText(
-      <MessageItem role="assistant" content={`prefix-${'中'.repeat(12)}-suffix`} termWidth={20} />,
+      <MessageItem role="assistant" content={`prefix-${'中'.repeat(12)}-suffix`} assistantStart={false} termWidth={20} />,
     );
     const lines = text.split('\n').filter(line => line.trim() !== '');
 
     expect(lines.length).toBeGreaterThan(1);
-    expect(lines.every(line => line.startsWith('    '))).toBe(true);
+    expect(lines.every(line => line.startsWith('  '))).toBe(true);
+    expect(text).not.toContain('✦');
     expect(lines.every(line => displayWidth(line) <= 19)).toBe(true);
+  });
+});
+
+describe('精简执行过程卡片（Milestone / BashCard / Exploration）', () => {
+  it('renders milestone stage, completion, and failure markers', () => {
+    const startText = renderToText(
+      <MessageItem role="tool" content="" milestone={{ kind: 'stage', status: 'started', title: 'Implement auth' }} />,
+    );
+    const doneText = renderToText(
+      <MessageItem role="tool" content="" milestone={{ kind: 'stage', status: 'completed', title: 'Implement auth', details: 'all green' }} />,
+    );
+    const failRaw = renderToRaw(
+      <MessageItem role="tool" content="" milestone={{ kind: 'verification', status: 'failed', title: 'Unit tests', details: '2 failed' }} />,
+    );
+    expect(startText).toContain('◆ Implement auth');
+    expect(doneText).toContain('✓ Implement auth (all green)');
+    expect(failRaw).toContain('✗');
+    expect(failRaw).toContain('\u001b[31m');
+  });
+
+  it('renders compact Bash(...) cards with decisive output and truncation notice', () => {
+    const text = renderToText(
+      <MessageItem
+        role="tool"
+        content=""
+        language="en"
+        bashCard={{
+          command: 'npm test',
+          label: 'npm test',
+          outcome: 'done',
+          durationMs: 3200,
+          lines: ['Test Files  12 passed (12)'],
+          extraLines: 4,
+        }}
+      />,
+    );
+    expect(text).toContain('⏺ Bash(npm test) · 3s');
+    expect(text).toContain('⎿ Test Files  12 passed (12)');
+    expect(text).toContain('… +4 lines');
+  });
+
+  it('renders exploration summary in English and Chinese', () => {
+    const enText = renderToText(
+      <MessageItem role="tool" content="" language="en" exploration={{ reads: 3, searches: 2, commands: 1, durationMs: 1200 }} />,
+    );
+    const zhText = renderToText(
+      <MessageItem role="tool" content="" language="zh-CN" exploration={{ reads: 3, searches: 2, commands: 1, durationMs: 1200 }} />,
+    );
+    expect(enText).toContain('• Explored 3 files, 2 searches, 1 command (1s)');
+    expect(zhText).toContain('• 探索：读取 3 个文件，搜索 2 次，只读命令 1 条 (1秒)');
   });
 });

@@ -5,8 +5,9 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeToolCall, prepareReadOnlyShell, type PermissionConfig } from '../index.js';
+import { readOnlyProgram } from '../tools/read-only-shell.js';
 
-const allow: PermissionConfig = { mode: 'default', allow: ['shell'], deny: [] };
+const allow: PermissionConfig = { mode: 'auto', allow: ['shell'], deny: [] };
 let fixture: string;
 let workspace: string;
 
@@ -52,19 +53,37 @@ describe('interactive read-only Shell command validation', () => {
     expect(prepare(command)).toBeDefined();
   });
 
-  it('rejects every compound operator after otherwise valid commands', () => {
+  it('rejects unsafe compound operators and unsafe pipe targets after otherwise valid commands', () => {
     for (const query of ['pwd', 'ls -la', 'rg --files', 'git status --short']) {
-      for (const suffix of [' | head', ' > output', ' && echo text', '; echo text', ' $(pwd)', '\nls', ' ' + String.fromCharCode(96) + 'pwd']) {
+      for (const suffix of [' | sh', ' | tee output', ' | head ../outside', ' > output', ' && echo text', '; echo text', ' $(pwd)', '\nls', ' ' + String.fromCharCode(96) + 'pwd']) {
         expect(prepare(query + suffix)).toBeUndefined();
       }
     }
   });
 
-  it('validates the entire conjunction before authorizing it', () => {
-    for (const tail of ['git pull', 'ls ../outside', 'pwd | grep x', 'pwd > output', 'pwd &&', 'pwd || pwd', '# comment && pwd']) {
+  it('validates the entire conjunction or read-only pipeline before authorizing it', () => {
+    for (const tail of ['git pull', 'ls ../outside', 'pwd | sh', 'pwd |', '| head', 'pwd > output', 'pwd &&', 'pwd || pwd', '# comment && pwd']) {
       expect(prepare('pwd && ' + tail)).toBeUndefined();
     }
     expect(prepare('grep "one && two" "src/two words.txt" && pwd')).toBeDefined();
+    expect(prepare('grep -n "sample\\|other" "src/two words.txt"')).toBeDefined();
+    expect(prepare('grep -n "escaped \\"quote\\"" "src/two words.txt"')).toBeUndefined();
+    expect(prepare('rg -n "sample" src | head -n 5')).toBeDefined();
+    expect(prepare('pwd && rg --files src | wc -l')).toBeDefined();
+    expect(prepare('find src -maxdepth 2 -type f -name "*.txt"')).toBeDefined();
+    expect(prepare('find src -delete')).toBeUndefined();
+    expect(prepare('find src -exec rm {} ";"')).toBeUndefined();
+    expect(prepare('cargo --version', undefined, ['cargo --version'])).toBeDefined();
+    expect(prepare('cargo --version')).toBeUndefined();
+  });
+
+  it('executes verified read-only pipes without invoking a shell', async ({ skip }) => {
+    if (!readOnlyProgram('grep', workspace).file || !readOnlyProgram('head', workspace).file) {
+      skip('grep and head must be available on PATH');
+    }
+    const result = await execute('grep -n sample "src/two words.txt" | head -n 1');
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toContain('sample');
   });
 
   it.each([
@@ -129,7 +148,7 @@ describe('interactive read-only Shell command validation', () => {
     await expect(execute('ls src', undefined, { ...allow, deny: ['shell'] }))
       .resolves.toMatchObject({ status: 'blocked', content: 'Tool denied by policy' });
     await expect(execute('rg "rm -rf" src'))
-      .resolves.toMatchObject({ status: 'failed', content: expect.stringContaining('HIGH RISK COMMAND BLOCKED') });
+      .resolves.toMatchObject({ status: 'blocked', content: 'High-risk Shell action blocked.' });
   });
 });
 

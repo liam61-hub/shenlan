@@ -7,6 +7,7 @@ import { baseState, TuiHarness, LiveTuiHarness, makeTtyStream } from './scrollba
 import type { AppState } from '../context.js';
 import { SLASH_COMMANDS } from '../slash-commands.js';
 import { buildConfirmOptions, buildConfirmTitle } from '../confirm-options.js';
+import { queueSendNowShortcutLabel } from '../queue-shortcut.js';
 
 // Ink 用 chalk 上色；非 TTY 环境下 chalk.level=0 会静默去掉 ANSI 码，
 // 强制 level=1 让「错误行红色」断言可复现。
@@ -36,7 +37,7 @@ async function waitUntil(cond: () => boolean, timeoutMs: number): Promise<void> 
 }
 
 describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
-  it('用户消息使用 cyan 圆点和加粗正文，无背景、无独立 You 标题且无整屏清屏', () => {
+  it('用户消息使用 cyan 提示符、轮次编号粗线和加粗正文，无背景、无独立 You 标题且无整屏清屏', () => {
     const stdout = makeTtyStream('stdout');
     const stdin = makeTtyStream('stdin');
     const chunks: Buffer[] = [];
@@ -50,15 +51,48 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     unmount();
 
     const bytes = Buffer.concat(chunks).toString('utf8');
+    const text = bytes.replace(/\x1b\[[?0-9;]*[A-Za-z]/g, '');
     expect(bytes).not.toContain('\x1b[100m');
     expect(bytes).not.toContain('\x1b[7m');
     expect(bytes).not.toContain('❯ You');
-    expect(bytes).toContain('\x1b[36m●\x1b[39m');
-    expect(bytes).toContain('\x1b[1m 第一行\x1b[22m');
-    expect(countOccurrences(bytes, '●')).toBe(1);
+    expect(text).toMatch(/━━ #1 · \d{2}-\d{2} \d{2}:\d{2} ━+/u);
+    expect(text).toContain('❯ 第一行');
+    expect(bytes).toContain('\x1b[1m\x1b[36m❯\x1b[39m 第一行\x1b[22m');
     expect(countOccurrences(bytes, '第一行')).toBe(1);
     expect(countOccurrences(bytes, '第二行')).toBe(1);
     expect(bytes).not.toContain(CLEAR_TERMINAL);
+  });
+
+  it('多轮问答区分轮次粗线与正文虚线，且每段回答仅在首块显示一次回答锚点', () => {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+
+    const { unmount } = render(tree(baseState({
+      history: [
+        { key: 'u1', role: 'user', content: '第一个问题', ts: 1000 },
+        { key: 'a1-1', role: 'assistant', content: '第一段回答\n\n---\n\n小节一', assistantPosition: 'start' },
+        { key: 'a1-2', role: 'assistant', content: '\n续块内容', assistantPosition: 'continued' },
+        { key: 'u2', role: 'user', content: '第二个问题', ts: 61000 },
+        { key: 'a2', role: 'assistant', content: '第二轮回答', assistantPosition: 'start' },
+      ],
+    })), {
+      stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
+    });
+    unmount();
+
+    const text = Buffer.concat(chunks).toString('utf8').replace(/\x1b\[[?0-9;]*[A-Za-z]/g, '');
+    expect(text).toMatch(/━━ #1 · \d{2}-\d{2} \d{2}:\d{2} ━+/u);
+    expect(text).toMatch(/━━ #2 · \d{2}-\d{2} \d{2}:\d{2} ━+/u);
+    expect(text).toContain('❯ 第一个问题');
+    expect(text).toContain('❯ 第二个问题');
+    expect(text).toContain('✦ 第一段回答');
+    expect(text).toContain('  ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄');
+    expect(text).toContain('  续块内容');
+    expect(text).not.toContain('✦ 续块内容');
+    expect(text).toContain('✦ 第二轮回答');
+    expect(countOccurrences(text, '✦')).toBe(2);
   });
 
   it('非空闲阶段无 tail/运行中工具时持续显示 working，已有内容时由内容覆盖', () => {
@@ -267,7 +301,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).not.toContain(CLEAR_TERMINAL);
     expect(countOccurrences(bytes, 'before')).toBe(1);
     expect(countOccurrences(bytes, 'after')).toBe(1);
-    expect(bytes).toContain('before\n\n    after');
+    expect(bytes).toContain('before\n\n  after');
   });
 
   it('流式行级格式：标题去 #、有序列表保留序号、任务列表渲染 ☐/☑', () => {
@@ -834,7 +868,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     // 模拟 /clear：清空 history + staticEpoch+1（<Static> 重挂载）+ 设置瞬时提示
     app.rerender(tree(baseState({
       staticEpoch: 1,
-      notice: 'Context cleared — 新会话，输入继续',
+      notice: 'Context cleared — new session, ready for input',
     })));
     app.unmount();
 
@@ -842,7 +876,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     // logo 重绘 + 确认提示紧贴输入框（动态区）；/clear 不发清屏序列，
     // 布局测试只验证重绘与提示逻辑
     expect(bytes).toContain('SHENLAN');
-    expect(bytes).toContain('Context cleared — 新会话，输入继续');
+    expect(bytes).toContain('Context cleared — new session, ready for input');
     expect(bytes).not.toContain(CLEAR_TERMINAL);
   });
 
@@ -866,8 +900,8 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).not.toContain('\x1b[?1049h');
     // 联想渲染在输入行下方（对齐 Claude Code），且带命令说明
     expect(bytes.indexOf('/model')).toBeGreaterThan(bytes.indexOf('/m'));
-    // 联想可见时常驻状态行隐藏：最后一次 NORMAL 只来自头部 StatusBar（在列表之前）
-    expect(bytes.lastIndexOf('/memory')).toBeGreaterThan(bytes.lastIndexOf('NORMAL'));
+    // 联想可见时常驻状态行隐藏：最后一次 AUTO 只来自头部 StatusBar（在列表之前）
+    expect(bytes.lastIndexOf('/memory')).toBeGreaterThan(bytes.lastIndexOf('AUTO'));
     expect(bytes).toContain('管理 MCP servers');
     expect(bytes).toContain('/model');
     expect(bytes).toContain('/mcp');
@@ -946,7 +980,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
         { id: 'bg-3', goal: '验证接口', startTime: Date.now() },
       ],
     });
-    const { unmount } = render(tree(state), {
+    const { unmount } = render(tree(state, 'zh-CN'), {
       stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
     });
     unmount();
@@ -959,6 +993,15 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).toContain('+2 个后台任务');
     expect(bytes).not.toContain('⏳ bg: 查资料');
     expect(bytes).not.toContain('⏳ bg: 验证接口');
+
+    const enChunks: Buffer[] = [];
+    const enStdout = makeTtyStream('stdout');
+    enStdout.on('data', (c: Buffer) => enChunks.push(Buffer.from(c)));
+    const enApp = render(tree(state, 'en'), {
+      stdout: enStdout, stdin: makeTtyStream('stdin'), patchConsole: false, exitOnCtrlC: false, interactive: true,
+    });
+    enApp.unmount();
+    expect(Buffer.concat(enChunks).toString('utf8')).toContain('+2 background tasks running');
   });
 
   it('高危双确认弹窗：完整命令 + 命中模式渲染，无清屏序列（§11）', () => {
@@ -1027,7 +1070,7 @@ describe('原生滚动回滚区（<Static> + 有界动态区）', () => {
     expect(bytes).toContain('默认（自动路由）');
     expect(bytes).toContain('qwen3.8-max');
     expect(bytes).toContain('无 key');
-    expect(bytes).toContain('Enter 保存 · s 仅本次会话 · Esc 取消');
+    expect(bytes).toContain('Enter 保存 · s 仅本次会话 · r 刷新 · Esc 取消');
     // 输入区隐藏：面板页脚之后不再出现输入提示符
     const clean = bytes
       .replace(/\x1b\[\?[0-9]+[hl]/g, '')
@@ -1533,5 +1576,64 @@ describe('subtask tree terminal layout', () => {
       expect(bytes).not.toContain(CLEAR_TERMINAL);
       expect(bytes).not.toContain('\x1b[3J');
     }
+  });
+});
+
+describe('queue send-now shortcut rendering and input', () => {
+  const renderQueueBytes = (state: AppState, language: Lang = 'en'): string => {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+    const { unmount } = render(tree(state, language), {
+      stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true,
+    });
+    unmount();
+    return Buffer.concat(chunks).toString('utf8');
+  };
+
+  it('renders the OS-specific shortcut after the queued question in both languages', () => {
+    const label = queueSendNowShortcutLabel();
+    const state = baseState({ activeTurn: 1, phase: 'thinking', queue: ['first waiting', 'second waiting'] });
+    const enPlain = renderQueueBytes(state, 'en').replace(/\x1b\[[?0-9;]*[A-Za-z]/g, '');
+    expect(enPlain).toContain(`Queued · first waiting · ${label} send now`);
+    expect(enPlain).toContain('Queued · second waiting');
+    expect(enPlain).not.toContain(`second waiting · ${label}`);
+
+    const zhPlain = renderQueueBytes(state, 'zh-CN').replace(/\x1b\[[?0-9;]*[A-Za-z]/g, '');
+    expect(zhPlain).toContain(`待发送 · first waiting · ${label} 立即发送`);
+  });
+
+  it('dispatches SEND_NOW on the OS-specific shortcut without leaking characters into input', async () => {
+    const stdout = makeTtyStream('stdout');
+    const stdin = makeTtyStream('stdin');
+    const chunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+    const actions: Array<{ type: string; input?: string }> = [];
+
+    const app = render(
+      React.createElement(LiveTuiHarness, {
+        onAction: a => actions.push(a as { type: string; input?: string }),
+      }),
+      { stdout, stdin, patchConsole: false, exitOnCtrlC: false, interactive: true },
+    );
+    await new Promise(r => setTimeout(r, 50));
+
+    const sendNowSeq = process.platform === 'darwin' ? '\x1b\r' : '\x07';
+
+    // When input is empty and queue is empty, shortcut is a no-op and does not leak 'g'.
+    stdin.write(sendNowSeq);
+    await new Promise(r => setTimeout(r, 40));
+    expect(actions.some(a => a.type === 'SEND_NOW')).toBe(false);
+    expect(Buffer.concat(chunks).toString('utf8')).not.toContain('❯ g');
+
+    // Queue a first turn + waiting item, then submit urgent draft with send-now shortcut.
+    stdin.write('first\r');
+    await waitUntil(() => actions.some(a => a.type === 'SUBMIT_INPUT' && a.input === 'first'), 2000);
+    stdin.write('urgent');
+    await waitUntil(() => Buffer.concat(chunks).toString('utf8').includes('urgent'), 2000);
+    stdin.write(sendNowSeq);
+    await waitUntil(() => actions.some(a => a.type === 'SEND_NOW' && a.input === 'urgent'), 2000);
+    app.unmount();
   });
 });

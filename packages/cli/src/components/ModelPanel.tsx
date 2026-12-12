@@ -88,7 +88,8 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
     : null;
   const modelEntries = panel.models.filter(model => model.kind === 'model');
   const noAvailable = !modelEntries.some(model => model.available);
-  const controlsRows = (effortModel ? 1 : 0) + (noAvailable ? 1 : 0);
+  const statusText = panel.refreshing ? ui.refreshing : panel.refreshNotice;
+  const controlsRows = (effortModel ? 1 : 0) + (noAvailable ? 1 : 0) + (statusText ? 1 : 0);
   const contentBudget = Math.max(1, maxRows - CHROME_ROWS - controlsRows);
   const initialWindow = computePanelWindow(panel.models, panel.selected, contentBudget);
   const rowBudget = Math.max(1, contentBudget - (initialWindow.count < n ? 1 : 0));
@@ -163,6 +164,9 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
       )}
       {noAvailable && (
         <Text dimColor>  {ui.noAvailable}</Text>
+      )}
+      {statusText && (
+        <Text color={panel.refreshing ? 'cyan' : 'yellow'}>  {capLine(statusText, maxWidth)}</Text>
       )}
       <Box height={1} />
       <Text dimColor>  {ui.footer}</Text>

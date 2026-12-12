@@ -78,7 +78,7 @@ export function McpPanelView({ panel }: { panel: McpPanelState }) {
         <Text bold color="cyan">  {ui.serverTitle(s.name)}</Text>
         <Text>  </Text>
         <Text>  {detailLabel(ui.detailStatus)}{s.enabled
-          ? (s.connected ? ui.statusConnectedShort : s.error ? `✗ error: ${capLine(s.error, maxWidth - 24)}` : ui.statusNotConnected)
+          ? (s.connected ? ui.statusConnectedShort : s.error ? ui.detailError(capLine(s.error, maxWidth - 24)) : ui.statusNotConnected)
           : ui.statusDisabled}
         </Text>
         <Text>  {detailLabel(ui.detailCommand)}{capLine(

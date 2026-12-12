@@ -36,6 +36,26 @@ describe('writeFileAtomically', () => {
     expect(readdirSync(dir)).toEqual(['new.txt']);
   });
 
+  it('uses an explicit private mode for newly created files', async () => {
+    const target = join(dir, 'private.json');
+
+    await writeFileAtomically(target, '{}\n', undefined, { mode: 0o600 });
+
+    expect(readFileSync(target, 'utf-8')).toBe('{}\n');
+    if (process.platform !== 'win32') expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it('tightens an existing file when an explicit private mode is requested', async () => {
+    const target = join(dir, 'insecure.json');
+    writeFileSync(target, 'old', 'utf-8');
+    if (process.platform !== 'win32') chmodSync(target, 0o644);
+
+    await writeFileAtomically(target, 'new', undefined, { mode: 0o600 });
+
+    expect(readFileSync(target, 'utf-8')).toBe('new');
+    if (process.platform !== 'win32') expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
   it('refuses to replace content changed since the caller read it', async () => {
     const target = join(dir, 'shared.txt');
     writeFileSync(target, 'original', 'utf-8');

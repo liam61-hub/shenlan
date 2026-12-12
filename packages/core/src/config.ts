@@ -69,7 +69,18 @@ export interface ModelConnection {
 }
 
 /** 权限模式 */
-export type PermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions';
+export type PermissionMode = 'auto' | 'bypassPermissions';
+
+/** Normalize mode values written by older Shenlan versions without changing the source file. */
+export function normalizeLegacyPermissionMode(value: unknown): {
+  mode: PermissionMode;
+  migrated: boolean;
+} {
+  if (value === 'auto' || value === 'bypassPermissions') {
+    return { mode: value, migrated: false };
+  }
+  return { mode: 'auto', migrated: true };
+}
 
 /** 权限配置 */
 export interface PermissionConfig {
@@ -124,6 +135,8 @@ export interface ActionSafetyConfig {
 export interface PlanModeConfig {
   /** Additional interactive read-only commands under the legacy Plan configuration key. */
   readonlyCommands: string[];
+  /** Exact registered MCP tool names trusted for Plan in the user's global config. */
+  trustedReadOnlyMcpTools?: string[];
 }
 
 /** 坑记忆配置（§14 坑防复发） */
@@ -140,6 +153,15 @@ export interface PitfallMemoryConfig {
 export interface ProviderFailoverConfig {
   /** 主 provider 失败（5xx/402/网络超时）时自动切换备用 provider 重试一次 */
   enabled: boolean;
+}
+
+/** 执行过程工具输出详略模式（compact 默认精简 / verbose 逐条明细） */
+export type ToolOutputMode = 'compact' | 'verbose';
+
+/** 终端界面展示配置 */
+export interface UiConfig {
+  /** 任务执行过程输出详略：compact（里程碑优先、折叠零散探索）/ verbose（逐条显示） */
+  toolOutput: ToolOutputMode;
 }
 
 /** 首次引导状态（写全局配置，仅本地） */
@@ -273,6 +295,8 @@ export interface ShenlanConfig {
   memory?: MemoryConfig;
   /** 交互式启动版本检查（非阻塞、24 小时缓存）。 */
   updateCheck?: UpdateCheckConfig;
+  /** 终端界面展示配置（默认 compact：里程碑优先并折叠零散探索） */
+  ui?: UiConfig;
   /** 首次引导状态（欢迎 → 配 key → 快速上手，全局配置） */
   onboarding?: OnboardingConfig;
 }
@@ -688,7 +712,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
     maxTokens: 8192,
   },
   permissions: {
-    mode: 'default',
+    mode: 'auto',
     allow: ['read', 'search'],
     deny: [],
   },
@@ -718,6 +742,9 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
   updateCheck: {
     enabled: true,
   },
+  ui: {
+    toolOutput: 'compact',
+  },
   tavily: {
     enabled: false,
   },
@@ -733,7 +760,9 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
       'git rev-parse', 'git diff --check', 'git diff --name-only',
       'ls', 'pwd', 'echo', 'cat', 'head', 'tail', 'wc',
       'whoami', 'hostname', 'which', 'where',
-      'node --version', 'npm --version', 'python --version',
+      'node --version', 'npm --version', 'pnpm --version', 'yarn --version',
+      'python --version', 'python3 --version', 'cargo --version', 'rustc --version',
+      'go version', 'tsc --version',
     ],
   },
   pitfallMemory: {
@@ -847,7 +876,58 @@ function migrateLegacyBalanceConfig(raw: Record<string, unknown>): Record<string
  * 加载所有配置并合并
  */
 export function loadConfig(cwd?: string): ShenlanConfig {
+  return loadConfigWithNotices(cwd).config;
+}
+
+interface PermissionModeMigrationNotice {
+  scope: 'global' | 'project';
+  legacyMode: 'default' | 'acceptEdits' | 'invalid';
+}
+
+function migratePermissionModeConfig(
+  raw: Record<string, unknown>,
+  scope: PermissionModeMigrationNotice['scope'],
+): { config: Record<string, unknown>; notice?: PermissionModeMigrationNotice } {
+  const rawPermissions = raw.permissions;
+  if (!rawPermissions || typeof rawPermissions !== 'object' || Array.isArray(rawPermissions)) {
+    return { config: raw };
+  }
+  const permissions = rawPermissions as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(permissions, 'mode')) return { config: raw };
+
+  const { mode, migrated } = normalizeLegacyPermissionMode(permissions.mode);
+  if (!migrated) return { config: raw };
+
+  const legacyMode: PermissionModeMigrationNotice['legacyMode'] =
+    permissions.mode === 'default' || permissions.mode === 'acceptEdits'
+      ? permissions.mode
+      : 'invalid';
+  return {
+    config: { ...raw, permissions: { ...permissions, mode } },
+    notice: { scope, legacyMode },
+  };
+}
+
+function describePermissionModeMigration(
+  notice: PermissionModeMigrationNotice,
+  language: Lang | undefined,
+): string {
+  if (language === 'zh-CN') {
+    if (notice.legacyMode === 'invalid') {
+      return `  ⚠ ${notice.scope === 'global' ? '全局' : '项目'}配置中的 permissions.mode 无法识别，已为安全起见改用 Auto。`;
+    }
+    return `  ⚠ 已将${notice.scope === 'global' ? '全局' : '项目'}配置中的旧权限模式 ${notice.legacyMode} 迁移为 Auto。`;
+  }
+  if (notice.legacyMode === 'invalid') {
+    return `  ⚠ Unrecognized permissions.mode in ${notice.scope} config; using Auto for safety.`;
+  }
+  return `  ⚠ Legacy permissions.mode "${notice.legacyMode}" in ${notice.scope} config was migrated to Auto.`;
+}
+
+/** Load merged configuration and return visible notices for in-memory migrations. */
+export function loadConfigWithNotices(cwd?: string): { config: ShenlanConfig; notices: string[] } {
   let config = { ...DEFAULT_CONFIG };
+  const migrationNotices: PermissionModeMigrationNotice[] = [];
 
   // 1. 全局配置 ~/.shenlan/config.json（首次自动创建目录和默认配置）
   const globalPath = globalConfigPath();
@@ -859,7 +939,12 @@ export function loadConfig(cwd?: string): ShenlanConfig {
   }
   const globalConfig = loadJsonFile(globalPath);
   if (globalConfig) {
-    config = deepMerge(config as unknown as Record<string, unknown>, migrateLegacyBalanceConfig(globalConfig)) as unknown as ShenlanConfig;
+    const migratedMode = migratePermissionModeConfig(globalConfig, 'global');
+    if (migratedMode.notice) migrationNotices.push(migratedMode.notice);
+    config = deepMerge(
+      config as unknown as Record<string, unknown>,
+      migrateLegacyBalanceConfig(migratedMode.config),
+    ) as unknown as ShenlanConfig;
   }
 
   // 2. 项目配置 <cwd>/.shenlan/config.json
@@ -877,8 +962,24 @@ export function loadConfig(cwd?: string): ShenlanConfig {
         m.maxTokens === LEGACY_PROJECT_DEFAULT_MODEL.maxTokens) {
       delete projectConfig.model;
     }
-    config = deepMerge(config as unknown as Record<string, unknown>, migrateLegacyBalanceConfig(projectConfig)) as unknown as ShenlanConfig;
+    const migratedMode = migratePermissionModeConfig(projectConfig, 'project');
+    if (migratedMode.notice) migrationNotices.push(migratedMode.notice);
+    config = deepMerge(
+      config as unknown as Record<string, unknown>,
+      migrateLegacyBalanceConfig(migratedMode.config),
+    ) as unknown as ShenlanConfig;
   }
+
+  // Project configuration cannot grant a tool the right to run in Plan.
+  const globalPlan = globalConfig?.planMode as Record<string, unknown> | undefined;
+  const trustedMcp = globalPlan?.trustedReadOnlyMcpTools;
+  config.planMode = {
+    readonlyCommands: config.planMode?.readonlyCommands ?? [],
+    trustedReadOnlyMcpTools: Array.isArray(trustedMcp)
+      ? trustedMcp.filter((name): name is string => typeof name === 'string'
+        && /^mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+$/u.test(name))
+      : [],
+  };
 
   // 3. 环境变量覆盖
   if (process.env.SHENLAN_API_KEY) {
@@ -901,7 +1002,10 @@ export function loadConfig(cwd?: string): ShenlanConfig {
     debugLog('config normalize — model.apiKey → providerKeys (memory only)', { provider });
   }
 
-  return config;
+  return {
+    config,
+    notices: migrationNotices.map(notice => describePermissionModeMigration(notice, config.language)),
+  };
 }
 
 /**
@@ -970,7 +1074,7 @@ export function ensureConfigSampleFiles(filePath: string): void {
 /** 项目默认配置：model 留空（沿用全局/默认模型），避免覆盖用户全局配置 */
 const PROJECT_DEFAULT_CONFIG: Record<string, unknown> = {
   model: { baseUrl: '', apiKey: '', model: '' },
-  permissions: { mode: 'default', allow: ['read', 'search'], deny: [] },
+  permissions: { mode: 'auto', allow: ['read', 'search'], deny: [] },
   skills: [],
   mcpServers: [],
 };
@@ -1056,6 +1160,32 @@ export function updateConfig(
   const merged = mergeConfigPatch(raw, patch as unknown as Record<string, unknown>);
   writeConfigFile(file, merged);
   return { file };
+}
+
+/**
+ * Persist a single MCP tool name as trusted read-only in Plan mode (global config only).
+ * Also updates the live in-memory config so subsequent calls and Plan sub-agents allow it immediately.
+ */
+export function trustPlanReadOnlyMcpTool(toolName: string, config?: ShenlanConfig): string[] {
+  const file = globalConfigPath();
+  const raw = readRawConfig(file) || {};
+  const existingPlan = typeof raw.planMode === 'object' && raw.planMode !== null && !Array.isArray(raw.planMode)
+    ? raw.planMode as Record<string, unknown>
+    : {};
+  const current = Array.isArray(existingPlan.trustedReadOnlyMcpTools)
+    ? existingPlan.trustedReadOnlyMcpTools.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : [];
+  const next = current.includes(toolName) ? current : [...current, toolName];
+  const merged = mergeConfigPatch(raw, { planMode: { trustedReadOnlyMcpTools: next } });
+  writeConfigFile(file, merged);
+  if (config) {
+    config.planMode = {
+      readonlyCommands: config.planMode?.readonlyCommands ?? [...(DEFAULT_CONFIG.planMode?.readonlyCommands ?? [])],
+      ...config.planMode,
+      trustedReadOnlyMcpTools: [...next],
+    };
+  }
+  return next;
 }
 
 /** 向指定作用域配置新增一个 MCP server（同作用域 name 重复时报错） */

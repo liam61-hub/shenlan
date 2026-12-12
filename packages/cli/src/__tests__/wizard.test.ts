@@ -175,7 +175,7 @@ describe('runWizard — 多 provider 配置向导', () => {
     writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
       schemaVersion: 1,
       model: { baseUrl: 'https://custom.example.com', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-      permissions: { mode: 'default', allow: ['read'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read'], deny: [] },
       skills: [],
       mcpServers: [{ name: 'filesystem', transport: 'stdio', command: 'npx' }],
       customField: { keep: 'me' },
@@ -322,7 +322,7 @@ describe('runWizard — 多 provider 配置向导', () => {
     writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
       schemaVersion: 1,
       model: { baseUrl: 'https://custom.example.com', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-      permissions: { mode: 'default', allow: ['read'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read'], deny: [] },
       skills: [],
       mcpServers: [],
       providerKeys: { deepseek: 'sk-ds-existing' },

@@ -2,10 +2,11 @@
  * AppContext — 全局状态类型 + Context
  */
 import { createContext } from 'react';
-import type { ShenlanConfig, Message, TodoItem, PlanItem, McpServerStatus, SkillEntry, Lang, AgentTaskSnapshot, ReasoningEffort } from '@shenlan/core';
+import type { ShenlanConfig, Message, TodoItem, PlanItem, McpServerStatus, SkillEntry, Lang, AgentTaskSnapshot, ReasoningEffort, ToolOutputMode } from '@shenlan/core';
 import type { TranscriptPosition } from './transcript-markdown.js';
-import type { RunMode } from './mode.js';
+import type { PlanHandoffScope, RunMode } from './mode.js';
 import type { FileChange } from './file-change.js';
+import type { BashCard, ExplorationSummary, LiveExplorationState, MilestoneCard } from './execution-output.js';
 import type { KeyProviderEntry } from './keys.js';
 import type { HookStatus } from './security.js';
 import type { ConfigRow } from './commands/config.js';
@@ -37,6 +38,12 @@ export interface HistoryItem {
   toolError?: boolean;
   /** 文件变更卡片（write/edit 成功路径；纯 UI 产物，不写入会话 JSONL） */
   fileChange?: FileChange;
+  /** 里程碑阶段行（task_progress；纯 UI 产物，不写入会话 JSONL） */
+  milestone?: MilestoneCard;
+  /** 关键/有状态/失败命令的紧凑 Bash(...) 卡片（纯 UI 产物，不写入会话 JSONL） */
+  bashCard?: BashCard;
+  /** 折叠后的探索批次单行摘要（纯 UI 产物，不写入会话 JSONL） */
+  exploration?: ExplorationSummary;
   /** 已完成工具步骤（仅 role='tool-step'，写入终端回滚区，不进入会话 JSONL） */
   toolStep?: ToolStepHistory;
   toolStatuses?: ToolStatusSnapshot[];
@@ -70,7 +77,8 @@ export interface BgTaskStatus {
 
 // ===== Confirm prompt =====
 /** 确认弹窗类型：文件编辑 / 命令执行 / 计划实施 */
-export type ConfirmKind = 'edit' | 'create' | 'external' | 'destructive' | 'command' | 'plan' | 'delete' | 'high-risk';
+import type { QuestionPromptState } from './question-prompt.js';
+export type ConfirmKind = 'edit' | 'create' | 'external' | 'destructive' | 'command' | 'plan' | 'plan-mcp' | 'delete' | 'high-risk' | 'question';
 
 export interface ConfirmPrompt {
   kind: ConfirmKind;
@@ -89,15 +97,18 @@ export interface ConfirmPrompt {
   feedbackMode: boolean;
   /** 反馈输入框当前文本 */
   feedbackText: string;
+  planHandoff?: { scope: PlanHandoffScope; revision: number };
   /** 反馈输入模式的自定义提示；缺省用默认文案 */
   feedbackLabel?: string;
   /** 弹窗底部快捷键说明；缺省按 kind 默认 */
   footerHint?: string;
   shellScope?: { cwd: string; file: string; argv: readonly string[] };
-  scopeSelection?: { kind: 'exact' | 'prefix'; argumentCount: number; offset: number };
+  scopeSelection?: { kind: 'exact' | 'prefix'; argumentCount: number; offset: number; scope?: 'session' | 'project' | 'user' };
   detailOffset?: number;
   /** Dedicated pre-submit task isolation prompt; never resolves the agent confirmation promise. */
   taskIsolation?: boolean;
+  /** Interactive multi-question state for `ask_user_question`. */
+  questionState?: QuestionPromptState;
 }
 
 // ===== 管理面板（/mcp、/skills，动态区模态面板，输入框隐藏） =====
@@ -180,6 +191,8 @@ export interface ModelPanelState {
   models: ModelOption[];
   selected: number;
   effortDraft: Record<string, ReasoningEffort | 'default'>;
+  refreshing?: boolean;
+  refreshNotice?: string;
 }
 
 /** /keys 密钥面板状态 */
@@ -282,6 +295,12 @@ export interface AppState {
   bgTasks: BgTaskStatus[];
   agentTasks?: AgentTaskSnapshot[];
   toolOutputs: Map<string, string>;
+  /** 执行过程输出详略模式（compact 默认 / verbose 逐条；会话内可经 /verbose 切换） */
+  toolOutputMode?: ToolOutputMode;
+  /** compact 模式下动态区原地刷新的探索批次状态 */
+  liveExploration?: LiveExplorationState | null;
+  /** 最近一次显式里程碑事件（动态区在无 todos 时兜底展示当前阶段） */
+  currentMilestone?: MilestoneCard | null;
 
   // session 级工具状态（todo_write / update_plan，动态区最小 UI）
   todos: TodoItem[];
@@ -301,6 +320,8 @@ export interface AppState {
   configPanel: ConfigPanelState | null;
   /** Index of the first task visible in the Agents panel. */
   agentsPanel?: number | null;
+  /** Selected running agent index in the footer list underneath InputBox. */
+  footerAgentIndex?: number | null;
   /** 首次引导流程（模态，welcome → keys → tips；Esc 可跳过） */
   onboarding: OnboardingState | null;
 
@@ -326,6 +347,7 @@ export interface AppState {
   continuingTurn?: boolean;
   continuationPaused?: boolean;
   turnStopping: boolean;
+  sendNowPending?: boolean;
   queue: string[];
   queuePaused: boolean;
   compactRequest: CompactRequest | null;
@@ -358,6 +380,10 @@ type TurnEvent =
   | { type: 'TOOL_DONE'; id: string; name: string; detail: string; recordHistory?: boolean }
   | { type: 'TOOL_RESULT'; id: string; name: string; detail: string; content: string; isError: boolean; fileChange?: FileChange }
   | { type: 'TOOL_GROUP_RESULT'; id: string; name: string; detail: string; outcome: 'done' | 'error'; durationMs: number; runs: number; content: string }
+  | { type: 'EXPLORATION_LIVE'; exploration: LiveExplorationState | null }
+  | { type: 'EXPLORATION_FLUSH'; id: string; summary: ExplorationSummary; language?: Lang }
+  | { type: 'MILESTONE_RECORD'; id: string; milestone: MilestoneCard }
+  | { type: 'BASH_CARD_RESULT'; id: string; card: BashCard }
   | { type: 'TODOS'; todos: TodoItem[] }
   | { type: 'PLAN'; plan: PlanItem[] }
   | { type: 'CONFIRM_PROMPT'; prompt: ConfirmPrompt }
@@ -372,17 +398,22 @@ export type AppAction = TurnEvent
   | { type: 'QUEUE_LIVE_INPUT'; input: string }
   | { type: 'CONTINUE_TURN' }
   | { type: 'AGENT_TASKS_UPDATED'; tasks: AgentTaskSnapshot[] }
-  | { type: 'AGENTS_PANEL_OPEN' | 'AGENTS_PANEL_CLOSE' }
+  | { type: 'AGENTS_PANEL_OPEN'; index?: number }
+  | { type: 'AGENTS_PANEL_CLOSE' }
   | { type: 'AGENTS_PANEL_SCROLL'; direction: -1 | 1 }
+  | { type: 'FOOTER_AGENT_SELECT'; index: number | null }
+  | { type: 'FOOTER_AGENT_NAVIGATE'; direction: -1 | 1 }
   | { type: 'START_QUEUED' }
+  | { type: 'SEND_NOW'; input?: string; liveInputs?: readonly string[] }
   | { type: 'QUEUE_SHOW' | 'QUEUE_RESUME' | 'QUEUE_CLEAR'; language: Lang }
   | { type: 'STOP_TURN'; liveInputs?: readonly string[] }
   | { type: 'TURN_EVENT'; turnId: number; event: TurnEvent }
   | { type: 'TURN_FINISHED'; turnId: number; outcome: TurnOutcome; error?: string }
-  | { type: 'COMPACT_START'; focus?: string }
+  | { type: 'COMPACT_START'; focus?: string; language?: Lang }
   | { type: 'COMPACT_FINISHED'; request: CompactRequest; content: string }
   | { type: 'CYCLE_MODE' }
   | { type: 'SET_MODE'; mode: RunMode }
+  | { type: 'SET_TOOL_OUTPUT_MODE'; mode: ToolOutputMode }
   | { type: 'EXIT_APP' }
   | { type: 'THINKING_END' }
   | { type: 'BG_TASK_START'; id: string; goal: string }
@@ -392,6 +423,7 @@ export type AppAction = TurnEvent
   | { type: 'CONFIRM_NAVIGATE'; direction: -1 | 1 }
   | { type: 'CONFIRM_SCOPE'; selection: ConfirmPrompt['scopeSelection'] }
   | { type: 'CONFIRM_DETAIL_OFFSET'; offset: number }
+  | { type: 'CONFIRM_QUESTION'; questionState: QuestionPromptState }
   | { type: 'CONFIRM_FEEDBACK_MODE' }
   | { type: 'CONFIRM_FEEDBACK_INPUT'; text: string }
   | { type: 'MCP_PANEL_OPEN'; servers: McpServerStatus[] }
@@ -405,20 +437,22 @@ export type AppAction = TurnEvent
   | { type: 'SKILLS_PANEL_OPEN'; skills: SkillEntry[] }
   | { type: 'SKILLS_PANEL_SELECT'; index: number }
   | { type: 'SKILLS_PANEL_CLOSE' }
-  | { type: 'MODEL_PANEL_OPEN'; models: ModelOption[] }
+  | { type: 'MODEL_PANEL_OPEN'; models: ModelOption[]; refreshing?: boolean; refreshNotice?: string }
   | { type: 'MODEL_PANEL_SELECT'; index: number }
   | { type: 'MODEL_PANEL_EFFORT'; model: string; effort: ReasoningEffort | 'default' }
+  | { type: 'MODEL_PANEL_REFRESH_START' }
+  | { type: 'MODEL_PANEL_REFRESH_DONE'; models: ModelOption[]; notice?: string }
   | { type: 'MODEL_PANEL_CLOSE' }
   | { type: 'KEYS_PANEL_OPEN'; providers: KeyProviderEntry[] }
   | { type: 'KEYS_PANEL_SELECT'; index: number }
   | { type: 'KEYS_PANEL_INPUT_MODE'; inputMode: boolean; inputText?: string }
   | { type: 'KEYS_PANEL_INPUT'; text: string }
   | { type: 'KEYS_PANEL_SAVED'; provider: string; masked: string; notice: string }
-  | { type: 'KEYS_PANEL_DELETED'; provider: string; notice: string }
+  | { type: 'KEYS_PANEL_DELETED'; provider: string; notice: string; language?: Lang }
   | { type: 'KEYS_PANEL_SCOPE'; scope: 'global' | 'project' }
   | { type: 'KEYS_PANEL_BUSY'; busy: boolean; notice?: string }
   | { type: 'KEYS_PANEL_CUSTOM_STEP'; step: number | null; baseUrl?: string; apiKey?: string }
-  | { type: 'KEYS_PANEL_CUSTOM_PROBE'; pending?: boolean; models?: string[] }
+  | { type: 'KEYS_PANEL_CUSTOM_PROBE'; pending?: boolean; models?: string[]; language?: Lang }
   | { type: 'KEYS_PANEL_REFRESH'; providers: KeyProviderEntry[] }
   | { type: 'KEYS_PANEL_CLOSE' }
   | { type: 'CONFIG_PANEL_OPEN'; rows: ConfigRow[] }
@@ -434,9 +468,9 @@ export type AppAction = TurnEvent
   | { type: 'SECURITY_PANEL_SELECT'; index: number }
   | { type: 'SECURITY_PANEL_UPDATE'; hook?: HookStatus; busy?: boolean; notice?: string }
   | { type: 'SECURITY_PANEL_CLOSE' }
-  | { type: 'GOAL_SET'; text: string }
+  | { type: 'GOAL_SET'; text: string; language?: Lang }
   | { type: 'GOAL_PAUSE' }
-  | { type: 'GOAL_RESUME' }
+  | { type: 'GOAL_RESUME'; language?: Lang }
   | { type: 'GOAL_CLEAR' }
   | { type: 'ONBOARDING_OPEN'; providers: KeyProviderEntry[] }
   | { type: 'ONBOARDING_START' }
@@ -446,7 +480,7 @@ export type AppAction = TurnEvent
   | { type: 'SET_SLASH'; slashSuggestions: SlashSuggestions | null }
   | { type: 'SLASH_SELECT'; index: number }
   | { type: 'CLEAR_CONTEXT' }
-  | { type: 'CLEAR_SESSION' }
+  | { type: 'CLEAR_SESSION'; language: Lang }
   | { type: 'STATIC_RESET' }
   | { type: 'SET_INPUT'; value: string }
   | { type: 'SET_NOTICE'; text: string | null }
@@ -465,6 +499,8 @@ export interface AppContextType {
   dispatch: React.Dispatch<AppAction>;
   /** Pre-submit hook; accepts the draft callback after the input is committed. */
   submitUserInput?: (input: string, onAccepted?: () => void) => void;
+  /** Interrupt the active turn (if any) and immediately send the draft or next queued item. */
+  sendNowInput?: (input?: string, onAccepted?: () => void, onAbort?: () => void) => void;
   resolveTaskIsolation?: (choice: 'keep' | 'isolate' | 'cancel') => void;
   cancelTaskIsolation?: () => void;
 }

@@ -122,12 +122,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         request = json.loads(body)
         messages = response_messages(request)
-        if any("task classifier" in str(message.get("content", "")) for message in messages):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(response_json("general")).encode())
-            return
+        auxiliary = {
+            "task classifier": "general",
+            "Shenlan Auto permission assessor": '{"verdict":"ask"}',
+        }
+        for marker, outcome in auxiliary.items():
+            if any(marker in str(message.get("content", "")) for message in messages if message["role"] == "system"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(response_json(outcome)).encode())
+                return
 
         user = user_messages(messages)[-1]
         self.server.model.record(user, messages)

@@ -20,7 +20,7 @@ import { DISCOVERED_MODEL_LIST_LIMIT } from '../providers.js';
 
 const baseConfig: ShenlanConfig = {
   model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [],
   mcpServers: [],
 };
@@ -268,6 +268,11 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
       expect(resolveModelChoice('2', ['a-model'], 'en')).toEqual({
         error: 'Number out of range (1-1); or enter a model name',
       });
+      expect(buildKeyProviders(baseConfig)[0]!.masked).toBe('(not configured)');
+      expect(buildKeyProviders({ ...baseConfig, language: 'zh-CN' })[0]!.masked).toBe('(未配置)');
+      expect(() => saveProviderKey('deepseek', '  ', 'global', cwd, 'en')).toThrow('API key cannot be empty');
+      expect(() => saveProviderKey('deepseek', '  ', 'global', cwd, 'zh-CN')).toThrow('API key 不能为空');
+      expect(() => saveCustomProvider({ baseUrl: '', apiKey: 'sk-1', model: '  ' }, 'global', cwd, 'en')).toThrow('Model name cannot be empty');
     });
   });
 });

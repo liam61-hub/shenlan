@@ -1,15 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { getAvailableTools, registerAllTools } from '@shenlan/core';
+import { createHash } from 'node:crypto';
+import { getAvailableTools, listCollaborationPreferences, recordPreferenceObservation, registerAllTools } from '@shenlan/core';
 import type { ShenlanConfig } from '@shenlan/core';
 import { globalMemoryDir, projectMemoryDir } from '@shenlan/core';
 import {
   setMemoryAutoSave,
   memoryAutoSave,
+  memoryPreferencesCommand,
   listMemories,
   removeMemory,
   editMemory,
@@ -32,7 +34,7 @@ function fakeSpawnSuccess(): void {
 
 const baseConfig: ShenlanConfig = {
   model: { baseUrl: 'https://x', apiKey: '', model: 'm', maxTokens: 1 },
-  permissions: { mode: 'default', allow: ['read'], deny: [] },
+  permissions: { mode: 'auto', allow: ['read'], deny: [] },
   skills: [],
   mcpServers: [],
 };
@@ -70,7 +72,7 @@ describe('/memory 命令逻辑', () => {
       join(cwd, '.shenlan', 'config.json'),
       JSON.stringify({
         model: { baseUrl: 'https://x', apiKey: '', model: 'm', maxTokens: 1 },
-        permissions: { mode: 'default', allow: ['read'], deny: [] },
+        permissions: { mode: 'auto', allow: ['read'], deny: [] },
         skills: ['/custom/skills'],
         mcpServers: [{ name: 'a', transport: 'stdio', command: 'node' }],
       }),
@@ -149,9 +151,12 @@ describe('/memory 命令逻辑', () => {
 
   it('editMemory 未知名返回清晰 not-found 且不 spawn', async () => {
     fakeSpawnSuccess();
-    const r = await editMemory('missing', cwd);
-    expect(r.opened).toBe(false);
-    expect(r.message).toContain('未找到记忆 "missing"');
+    const en = await editMemory('missing', cwd);
+    expect(en.opened).toBe(false);
+    expect(en.message).toContain('Memory "missing" not found');
+    const zh = await editMemory('missing', cwd, 'zh-CN');
+    expect(zh.opened).toBe(false);
+    expect(zh.message).toContain('未找到记忆 "missing"');
     expect(mockedSpawn).not.toHaveBeenCalled();
   });
 });
@@ -164,5 +169,86 @@ describe('getAvailableTools 的 memory_save 过滤（CLI 视角）', () => {
     const withoutSave = getAvailableTools({ ...baseConfig, memory: { autoSave: false } });
     expect(withoutSave.some((t) => t.name === 'memory_save')).toBe(false);
     expect(withoutSave.length).toBeLessThan(withSave.length);
+  });
+});
+
+describe('/memory collaboration preferences management', () => {
+  let tmp: string;
+  let cwd: string;
+  const realConfigDir = process.env.SHENLAN_CONFIG_DIR;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'shenlan-mem-pref-'));
+    cwd = join(tmp, 'proj');
+    mkdirSync(cwd, { recursive: true });
+    process.env.SHENLAN_CONFIG_DIR = join(tmp, 'global');
+  });
+
+  afterEach(() => {
+    if (realConfigDir === undefined) delete process.env.SHENLAN_CONFIG_DIR;
+    else process.env.SHENLAN_CONFIG_DIR = realConfigDir;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('lists, corrects, and forgets preferences by stable id', async () => {
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+    const saved = await recordPreferenceObservation({
+      key: 'response-language',
+      scope: 'project',
+      project: cwd,
+      condition: 'when replying',
+      behavior: 'Reply in English.',
+      evidenceSummary: 'Explicit user instruction',
+      confidence: 0.96,
+      sessionHash: hash('sess-1'),
+      observationHash: hash('obs-1'),
+      signalKind: 'direct',
+    });
+    const id = saved.preference.id;
+
+    const listed = await memoryPreferencesCommand('preferences', cwd, 'en');
+    expect(listed?.kind).toBe('info');
+    expect(listed?.content).toContain(id);
+    expect(listed?.content).toContain('Reply in English.');
+
+    const corrected = await memoryPreferencesCommand(`correct ${id} Reply in Chinese.`, cwd, 'en');
+    expect(corrected?.kind).toBe('success');
+    expect(corrected?.content).toContain('Reply in Chinese.');
+    expect(listCollaborationPreferences('project', cwd).preferences[0]?.behavior).toBe('Reply in Chinese.');
+
+    const forgotten = await memoryPreferencesCommand(`forget ${id}`, cwd, 'en');
+    expect(forgotten?.kind).toBe('success');
+    expect(listCollaborationPreferences('project', cwd).preferences).toHaveLength(0);
+  });
+
+  it('catches corrupt project store on forget/correct without blocking user preferences', async () => {
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+    const userPref = await recordPreferenceObservation({
+      key: 'response-language',
+      scope: 'user',
+      condition: 'when replying',
+      behavior: 'Reply concisely.',
+      evidenceSummary: 'Explicit user instruction',
+      confidence: 0.96,
+      sessionHash: hash('sess-u'),
+      observationHash: hash('obs-u'),
+      signalKind: 'direct',
+    });
+    const projHash = hash(realpathSync(cwd));
+    const collabRoot = join(process.env.SHENLAN_CONFIG_DIR!, 'collaboration');
+    const projectsRoot = join(collabRoot, 'projects');
+    const projDir = join(projectsRoot, projHash);
+    for (const dir of [process.env.SHENLAN_CONFIG_DIR!, collabRoot, projectsRoot, projDir]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    const corruptFile = join(projDir, 'preferences.json');
+    writeFileSync(corruptFile, '{corrupt', { encoding: 'utf-8', mode: 0o600 });
+
+    const missing = await memoryPreferencesCommand('forget 00000000-0000-4000-8000-000000000000', cwd, 'en');
+    expect(missing?.kind).toBe('error');
+
+    const forgottenUser = await memoryPreferencesCommand(`forget ${userPref.preference.id}`, cwd, 'en');
+    expect(forgottenUser?.kind).toBe('success');
+    expect(listCollaborationPreferences('user').preferences).toHaveLength(0);
   });
 });

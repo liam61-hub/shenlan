@@ -81,7 +81,7 @@ describe('LLM 调用故障转移（repl）', () => {
   });
 
   afterEach(() => {
-    setMode('default');
+    setMode('auto');
     vi.restoreAllMocks();
     try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   });

@@ -19,6 +19,7 @@ describe('assistant identity in system prompts', () => {
   it('introduces Shenlan and follows the user’s language in new sessions', () => {
     const prompt = buildSystemPrompt(process.cwd(), { skills: [], memories: [] });
     expect(prompt.startsWith(`You are Shenlan, a professional AI coding assistant running as a CLI agent. ${nameRule}`)).toBe(true);
+    expect(prompt).toContain('Infer intended meaning past typos');
   });
 
   it('replaces only the opening identity in each shipped legacy prompt', () => {

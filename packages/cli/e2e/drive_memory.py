@@ -95,6 +95,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         record_request(SCRATCH + "/memory-payloads.jsonl", body)
         # 路由分类器调用（非流式、system 提示含 "task classifier"）：不消耗脚本序号，
         # 直接回枚举值 —— 否则 mock 脚本会与真实请求序列错位（每个用户轮次都会多一次分类调用）。
+        if b"Shenlan collaboration preference classifier" in body:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response_json('{"kind":"none"}')).encode())
+            return
         if b"task relevance classifier" in body or b"task classifier" in body:
             content = "related" if b"task relevance classifier" in body else "general"
             self.send_response(200)

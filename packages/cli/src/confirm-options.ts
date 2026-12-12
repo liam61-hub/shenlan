@@ -10,6 +10,10 @@ import type { ConfirmKind, ConfirmOption } from './context.js';
 import { capLine } from './streaming.js';
 import type { Lang } from '@shenlan/core';
 
+export function initialConfirmSelection(kind: ConfirmKind, options: readonly ConfirmOption[]): number {
+  return kind === 'plan' ? Math.max(0, options.findIndex(option => option.value === 'deny')) : 0;
+}
+
 /** 命令前缀在选项标签中的最大显示宽度 */
 const PREFIX_MAX_WIDTH = 50;
 
@@ -22,7 +26,9 @@ export function buildConfirmTitle(kind: ConfirmKind, language: Lang = 'en'): str
       case 'destructive': return '要执行这个破坏性操作吗？';
       case 'command': return '要运行这条命令吗？';
       case 'plan': return '要实施这个计划吗？';
+      case 'plan-mcp': return 'Plan 模式下要运行这个只读 MCP 工具吗？';
       case 'delete': return '要删除这条记忆吗？';
+      case 'question': return '请确认以下问题';
       case 'high-risk': return '⚠️ 高危命令：请输入确认短语';
     }
   }
@@ -36,40 +42,61 @@ export function buildConfirmTitle(kind: ConfirmKind, language: Lang = 'en'): str
       return 'Would you like to run the following command?';
     case 'plan':
       return 'Implement this plan?';
+    case 'plan-mcp':
+      return 'Allow this MCP tool in read-only Plan mode?';
     case 'delete':
       return 'Delete this memory?';
+    case 'question':
+      return 'Please confirm:';
     case 'high-risk':
       return '⚠️ High-risk command — enter the confirmation phrase';
   }
 }
 
 /** 详情行：edit=每个文件一行（✎ 前缀由渲染层加），command=命令原文 */
-export function buildConfirmDetail(kind: ConfirmKind, info: { paths?: string[]; command?: string; pattern?: string }, language: Lang = 'en'): string[] {
+export function buildConfirmDetail(kind: ConfirmKind, info: {
+  paths?: string[];
+  command?: string;
+  pattern?: string;
+  downloadProgressPath?: string;
+}, language: Lang = 'en'): string[] {
   if (kind === 'edit' || kind === 'create') return info.paths?.length ? info.paths : [info.command ?? ''];
   if (kind === 'high-risk') {
     const lines = [info.command ?? ''];
     if (info.pattern) lines.push(`${language === 'zh-CN' ? '命中规则' : 'Matched pattern'}  ${info.pattern}`);
     return lines;
   }
-  if (kind === 'command' || kind === 'external' || kind === 'destructive') return [info.command ?? ''];
+  if (kind === 'command' || kind === 'external' || kind === 'destructive' || kind === 'plan-mcp') {
+    const downloadPath = info.downloadProgressPath
+      ? `${language === 'zh-CN' ? '下载进度文件（只读取大小元数据）' : 'Download progress file (read-only size metadata)'}: ${info.downloadProgressPath}`
+      : undefined;
+    return [downloadPath, info.command ?? ''].filter((line): line is string => line !== undefined);
+  }
   return [];
 }
 
 export function buildConfirmOptions(
   kind: ConfirmKind,
-  info: { paths?: string[]; prefix?: string; family?: boolean; canRemember?: boolean; argumentCount?: number } = {},
+  info: { paths?: string[]; prefix?: string; family?: boolean; canRemember?: boolean; argumentCount?: number; canRememberTarget?: boolean } = {},
   language: Lang = 'en',
 ): ConfirmOption[] {
   const zh = language === 'zh-CN';
   if (kind === 'plan') {
     return [
-      { label: zh ? '切换到 Normal 并实施' : 'Switch to Normal and implement', key: '1', value: 'allow' },
-      { label: zh ? '切换到 Accept Edits 并实施' : 'Switch to Accept Edits and implement', key: '2', value: 'allow_edit' },
-      { label: zh ? '切换到 Bypass 并实施' : 'Switch to Bypass and implement', key: '3', value: 'allow_bypass' },
-      { label: zh ? '清空上下文后用 Normal 实施' : 'Clear context and implement in Normal', key: '4', value: 'allow_clear' },
-      { label: zh ? '留在 Plan 模式' : 'Stay in Plan mode', key: '5', value: 'deny' },
+      { label: zh ? '使用 Auto 实施' : 'Implement with Auto', key: '1', value: 'allow' },
+      { label: zh ? '使用 Bypass 实施' : 'Implement with Bypass', key: '2', value: 'allow_bypass' },
+      { label: zh ? '告诉我需要修改什么' : 'Tell me what to change', key: '3', value: 'feedback' },
+      { label: zh ? '留在 Plan 模式' : 'Stay in Plan mode', key: '4', value: 'deny' },
     ];
   }
+  if (kind === 'plan-mcp') {
+    return [
+      { label: zh ? '仅本次在 Plan 模式下允许' : 'Allow once in Plan mode', key: 'y', value: 'allow' },
+      { label: zh ? '记住为 Plan 只读工具（全局生效）' : 'Trust as read-only in Plan mode (save globally)', key: 't', value: 'trust_plan_mcp' },
+      { label: zh ? '拒绝并说明原因' : 'No, and tell me what to do differently', key: 'esc', value: 'feedback' },
+    ];
+  }
+  if (kind === 'question') return [];
   if (kind === 'delete') {
     return [
       { label: zh ? '删除这条记忆' : 'Yes, delete this memory', key: 'y', value: 'allow' },
@@ -100,14 +127,20 @@ export function buildConfirmOptions(
     { label: zh ? '仅本次允许' : 'Allow once', key: 'y', value: 'allow' },
     { label: zh ? '拒绝并说明原因' : 'No, and tell me what to do differently', key: 'esc', value: 'feedback' },
   ];
+  const rememberTarget = info.canRememberTarget ? [
+    { label: zh ? '为当前项目记住此权限' : 'Remember for this project', key: 'r', value: 'remember:project:target' },
+    { label: zh ? '为当前用户记住此权限' : 'Remember for this user', key: 'u', value: 'remember:user:target' },
+  ] : [];
   if (kind === 'external') return [
     { label: zh ? '仅本次允许' : 'Allow once', key: 'y', value: 'allow' },
-    { label: zh ? '本会话允许此工具' : 'Allow this tool for this session', key: 'a', value: 'allow_session' },
+    { label: zh ? '本会话允许此工具' : 'Allow this tool for this session', key: 'a', value: info.canRememberTarget ? 'remember:session:target' : 'allow_session' },
+    ...rememberTarget,
     { label: zh ? '拒绝并说明原因' : 'No, and tell me what to do differently', key: 'esc', value: 'feedback' },
   ];
   return [
     { label: zh ? (kind === 'create' ? '仅本次创建' : '仅本次修改') : 'Yes, proceed once', key: 'y', value: 'allow' },
-    { label: zh ? '本会话允许此路径' : 'Allow this path for this session', key: 'a', value: 'allow_paths' },
+    { label: zh ? '本会话允许此路径' : 'Allow this path for this session', key: 'a', value: info.canRememberTarget ? 'remember:session:target' : 'allow_paths' },
+    ...rememberTarget,
     { label: zh ? '拒绝并说明原因' : 'No, and tell me what to do differently', key: 'esc', value: 'feedback' },
   ];
 }

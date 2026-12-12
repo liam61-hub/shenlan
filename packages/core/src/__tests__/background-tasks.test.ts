@@ -15,6 +15,8 @@ import {
   hasPendingInjections,
   listAgentTasks,
   trackAgentTask,
+  updateAgentTaskProgress,
+  cancelAgentTask,
 } from '../background-tasks.js';
 import type { AgentTaskEvent, BackgroundRunner, BackgroundEvent } from '../background-tasks.js';
 import type { SubTaskResult } from '../tools/agent.js';
@@ -273,5 +275,48 @@ describe('后台任务事件监听（UI 驱动）', () => {
     setBackgroundListener(null);
     startBackgroundTask('g3', 't', undefined, { maxBackground: 1 });
     expect(events).toHaveLength(0);
+  });
+
+  it('tracks foreground agent origin, accumulates progress tokens, and cancels a single task by ID', async () => {
+    const bgEvents: BackgroundEvent[] = [];
+    const agentEvents: AgentTaskEvent[] = [];
+    setBackgroundListener((ev) => bgEvents.push(ev));
+    setAgentTaskListener((ev) => agentEvents.push(ev));
+
+    let settleA!: (r: SubTaskResult) => void;
+    let settleB!: (r: SubTaskResult) => void;
+    const taskA = trackAgentTask('Explore A', 'inspect A', (signal, taskId) => {
+      updateAgentTaskProgress(taskId, { tokensDelta: 1200, detail: 'read' });
+      updateAgentTaskProgress(taskId, { tokensDelta: 300, detail: 'search' });
+      return new Promise((resolve) => {
+        settleA = resolve;
+        signal.addEventListener('abort', () => resolve({ goal: 'Explore A', summary: 'Aborted', status: 'cancelled', success: false }));
+      });
+    }, 'agent');
+    const taskB = trackAgentTask('Explore B', 'inspect B', () => new Promise((resolve) => {
+      settleB = resolve;
+    }), 'agent');
+
+    expect(listRunningBackgroundTasks()).toEqual([]);
+    expect(listAgentTasks()).toHaveLength(2);
+    const snapA = listAgentTasks().find(t => t.goal === 'Explore A')!;
+    expect(snapA).toMatchObject({ origin: 'agent', status: 'running', tokens: 1500, detail: 'search' });
+
+    // abortAllBackgroundTasks leaves foreground 'agent' tasks running
+    abortAllBackgroundTasks();
+    expect(listAgentTasks().every(t => t.status === 'running')).toBe(true);
+
+    // cancelAgentTask aborts only the targeted task
+    expect(cancelAgentTask(snapA.taskId)).toBe(true);
+    expect(cancelAgentTask('nonexistent')).toBe(false);
+    expect(await taskA).toMatchObject({ status: 'cancelled', success: false });
+    expect(listAgentTasks().find(t => t.goal === 'Explore B')?.status).toBe('running');
+
+    settleB({ goal: 'Explore B', summary: 'done B', status: 'completed', success: true });
+    expect(await taskB).toMatchObject({ status: 'completed', success: true });
+    expect(cancelAgentTask(snapA.taskId)).toBe(false);
+    expect(bgEvents).toEqual([]);
+    expect(agentEvents.some(e => e.type === 'progress' && e.taskId === snapA.taskId)).toBe(true);
+    expect(hasPendingInjections()).toBe(false);
   });
 });

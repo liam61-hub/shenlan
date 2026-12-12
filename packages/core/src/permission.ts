@@ -2,8 +2,7 @@
  * 权限决策 — 三态模式 + 规则引擎
  *
  * 模式：
- *   - default: 写操作需确认，读操作自动允许
- *   - acceptEdits: 编辑操作自动允许，其他需确认
+ *   - auto: 明确安全的读操作自动允许，其他交由后续 Auto 评估或确认
  *   - bypassPermissions: 全部自动允许
  */
 import type { PermissionConfig, PermissionMode } from './config.js';
@@ -54,18 +53,11 @@ export function decidePermission(
       // 全部允许，但高风险工具仍需确认
       return HIGH_RISK_TOOLS.has(toolName) ? 'needs_confirmation' : 'allow';
 
-    case 'acceptEdits':
-      // 编辑操作自动允许
-      if (toolName === 'write' || toolName === 'edit') return 'allow';
-      if (READ_TOOLS.has(toolName) || annotations?.readOnlyHint) return 'allow';
-      // shell 仍需确认
-      return 'needs_confirmation';
-
-    case 'default':
+    case 'auto':
     default:
       // 读操作自动允许，写操作需确认
       if (READ_TOOLS.has(toolName)) return 'allow';
-      if (annotations?.readOnlyHint) return 'allow';
+      if (!toolName.startsWith('mcp__') && annotations?.readOnlyHint) return 'allow';
       return 'needs_confirmation';
   }
 }
@@ -79,16 +71,19 @@ export function needsConfirmation(
   return decidePermission(toolName, config, annotations) !== 'allow';
 }
 
+/** Decide whether a model-proposed memory_save call can run automatically. */
+export function memorySaveDecision(autoSave = true): PermissionDecision {
+  return autoSave ? 'allow' : 'needs_confirmation';
+}
+
 /**
  * 获取权限模式的可读描述
  */
 export function describePermissionMode(mode: PermissionMode): string {
   switch (mode) {
+    case 'auto':
+      return '自动处理安全操作；不确定时请求确认';
     case 'bypassPermissions':
       return '全部允许';
-    case 'acceptEdits':
-      return '允许编辑';
-    case 'default':
-      return '标准（写操作需确认）';
   }
 }

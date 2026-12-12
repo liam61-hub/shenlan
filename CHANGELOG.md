@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1] — 2026-12-12
+
+- Add configurable OpenAI-compatible, Anthropic, and Gemini connections, native search, reasoning controls, and the OpenAI Responses API.
+- Add scoped permissions, guided Plan handoff, interactive clarification prompts, collaboration preferences, read-only shell workflows, and background task progress.
+- Improve model selection, execution summaries, terminal transcripts, permission prompts, search output, and download safety.
+
 ## [0.6.0] — 2026-12-01
 
 - Add `/status` to show the current session's model, permissions, context estimate, and token usage.

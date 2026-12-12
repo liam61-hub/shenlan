@@ -14,7 +14,7 @@ import { formatPricesReport } from './prices.js';
 
 const config = {
   model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-  permissions: { mode: 'default', allow: [], deny: [] },
+  permissions: { mode: 'auto', allow: [], deny: [] },
   skills: [],
   mcpServers: [],
 } as ShenlanConfig;

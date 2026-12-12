@@ -6,6 +6,7 @@ import { STATUS_LINE_UI, type StatusLinePhrase } from './i18n.js';
 export interface StatusLineOptions {
   agents?: StatusLinePhrase;
   queue?: StatusLinePhrase;
+  runningAgents?: StatusLinePhrase;
 }
 
 interface StatusLine {
@@ -38,25 +39,38 @@ export function buildStatusLine(
   const fits = (beforeMode: string, afterMode = '') => displayWidth(beforeMode + label + afterMode) <= width;
   const ellipsis: StatusLine = { beforeMode: '…', modeLabel: null, afterMode: '' };
   const fullPrefix = options.agents ? `${options.agents.full} · ${modelPrefix}` : modelPrefix;
-  const fullSuffix = options.queue ? ` · ${options.queue.full}` : '';
+  const fullSuffix = [
+    options.runningAgents?.full,
+    options.queue?.full,
+  ].filter(Boolean).map(text => ` · ${text}`).join('');
   const cwdBudget = width - displayWidth(`${fullPrefix}${label} · ${fullSuffix}`);
 
   if (cwdBudget > 1) return withMode(fullPrefix, ` · ${fitTail(cwd, cwdBudget)}${fullSuffix}`);
-  if (!options.agents && !options.queue) return ellipsis;
+  if (!options.agents && !options.queue && !options.runningAgents) return ellipsis;
   if (fits(fullPrefix, fullSuffix)) return withMode(fullPrefix, fullSuffix);
 
+  const compactSuffix = [
+    options.runningAgents?.compact,
+    options.queue?.compact,
+  ].filter(Boolean).map(text => ` · ${text}`).join('');
   const compactPrefix = options.agents ? `${options.agents.compact} · ${modelPrefix}` : modelPrefix;
-  const compactSuffix = options.queue ? ` · ${options.queue.compact}` : '';
   if (fits(compactPrefix, compactSuffix)) return withMode(compactPrefix, compactSuffix);
 
+  const inlineSuffix = [
+    options.runningAgents?.compact,
+    options.queue?.compact,
+  ].filter(Boolean).map(text => ` ${text}`).join('');
   const inlinePrefix = options.agents ? `${options.agents.compact} ${modelPrefix}` : modelPrefix;
-  const inlineSuffix = options.queue ? ` ${options.queue.compact}` : '';
   if (fits(inlinePrefix, inlineSuffix)) return withMode(inlinePrefix, inlineSuffix);
 
   if (options.agents && fits(compactPrefix)) return withMode(compactPrefix);
 
-  // The queue count remains useful when the terminal is too narrow for both hints.
+  // Running agents / queue remain useful when the terminal is too narrow for all hints.
   if (fits(modelPrefix, inlineSuffix)) return withMode(modelPrefix, inlineSuffix);
+  if (options.runningAgents) {
+    const onlyAgents = ` ${options.runningAgents.compact}`;
+    if (fits(modelPrefix, onlyAgents)) return withMode(modelPrefix, onlyAgents);
+  }
   return fits(modelPrefix) ? withMode(modelPrefix) : ellipsis;
 }
 

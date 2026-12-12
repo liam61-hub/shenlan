@@ -2,7 +2,7 @@
  * StatusBar — Claude Code 风格的头部（村民头 logo）
  *
  *   ╷╷╷╷╷╷   SHENLAN v0.4.90
- *   █•██•█   deepseek-v4-flash · NORMAL · master
+ *   █•██•█   deepseek-v4-flash · AUTO · master
  *   ▘▘  ▝▝   /Users/edy/work/code/shenlan
  *
  * 画法沿用 Claude Code CLI（v2.1.272，PTY 抓帧比对）：

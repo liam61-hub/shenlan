@@ -7,9 +7,10 @@ export type BackgroundRunner = (
   goal: string,
   task: string,
   signal: AbortSignal,
+  taskId: string,
 ) => Promise<BackgroundResult>;
 
-export type AgentTaskOrigin = 'auto' | 'background_agent' | 'agents';
+export type AgentTaskOrigin = 'auto' | 'background_agent' | 'agents' | 'agent';
 
 export interface AgentTaskSnapshot {
   taskId: string;
@@ -18,6 +19,8 @@ export interface AgentTaskSnapshot {
   origin: AgentTaskOrigin;
   status: 'running' | 'done' | 'failed';
   summary?: string;
+  detail?: string;
+  tokens?: number;
   startTime: number;
   endTime?: number;
 }
@@ -46,6 +49,7 @@ export interface BackgroundEvent {
 export type AgentTaskEvent =
   | { type: 'clear' }
   | { type: 'start'; taskId: string; goal: string; origin: AgentTaskOrigin }
+  | { type: 'progress'; taskId: string; tokens?: number; detail?: string }
   | { type: 'done' | 'failed'; taskId: string; goal: string; origin: AgentTaskOrigin; summary: string; success: boolean };
 
 type BackgroundListener = (ev: BackgroundEvent) => void;
@@ -72,8 +76,12 @@ export function setAgentTaskListener(l: AgentTaskListener | null): void {
   agentTaskListener = l;
 }
 
+function isForegroundOrigin(origin: AgentTaskOrigin): boolean {
+  return origin === 'agents' || origin === 'agent';
+}
+
 function emit(ev: AgentTaskEvent): void {
-  if (ev.type !== 'clear' && ev.origin !== 'agents' && backgroundListener) {
+  if (ev.type !== 'clear' && ev.type !== 'progress' && !isForegroundOrigin(ev.origin) && backgroundListener) {
     const { origin: _origin, ...backgroundEvent } = ev;
     const record = tasks.get(ev.taskId);
     try {
@@ -94,7 +102,7 @@ export function listAgentTasks(): AgentTaskSnapshot[] {
 }
 
 function isRunningBackgroundTask({ snapshot }: AgentTaskRecord): boolean {
-  return snapshot.origin !== 'agents' && snapshot.status === 'running';
+  return !isForegroundOrigin(snapshot.origin) && snapshot.status === 'running';
 }
 
 export function listRunningBackgroundTasks(): Array<{ taskId: string; goal: string; startTime: number }> {
@@ -146,7 +154,7 @@ export function startBackgroundTask(
   const { taskId } = record.snapshot;
   let result: Promise<BackgroundResult>;
   try {
-    result = run(goal, task, record.controller.signal);
+    result = run(goal, task, record.controller.signal, taskId);
   } catch (error) {
     if (tasks.get(taskId) === record) tasks.delete(taskId);
     throw error;
@@ -159,22 +167,53 @@ export function startBackgroundTask(
   return { taskId };
 }
 
-/** Observes a foreground /agents task while preserving the caller's result. */
+/** Observes a foreground /agents or agent tool task while preserving the caller's result. */
 export async function trackAgentTask(
   goal: string,
   task: string,
-  run: (signal: AbortSignal) => Promise<SubTaskResult>,
+  run: (signal: AbortSignal, taskId: string) => Promise<SubTaskResult>,
+  origin: Extract<AgentTaskOrigin, 'agents' | 'agent'> = 'agents',
 ): Promise<SubTaskResult> {
-  const record = createTask(goal, task, 'agents');
+  const record = createTask(goal, task, origin);
+  const { taskId } = record.snapshot;
   emitStart(record);
   try {
-    const result = await run(record.controller.signal);
+    const result = await run(record.controller.signal, taskId);
     finish(record, result);
     return result;
   } catch (error) {
     finish(record, { goal, success: false, summary: 'agent task error' });
     throw error;
   }
+}
+
+/** Updates token usage and current activity detail for a running agent task. */
+export function updateAgentTaskProgress(
+  taskId: string,
+  patch: { tokensDelta?: number; detail?: string },
+): void {
+  const record = tasks.get(taskId);
+  if (!record || record.snapshot.status !== 'running') return;
+  let changed = false;
+  if (typeof patch.tokensDelta === 'number' && Number.isFinite(patch.tokensDelta) && patch.tokensDelta > 0) {
+    record.snapshot.tokens = (record.snapshot.tokens ?? 0) + patch.tokensDelta;
+    changed = true;
+  }
+  if (patch.detail !== undefined && patch.detail !== record.snapshot.detail) {
+    record.snapshot.detail = patch.detail;
+    changed = true;
+  }
+  if (changed) {
+    emit({ type: 'progress', taskId, tokens: record.snapshot.tokens, detail: record.snapshot.detail });
+  }
+}
+
+/** Requests cancellation for any running agent task by ID. */
+export function cancelAgentTask(taskId: string): boolean {
+  const record = tasks.get(taskId);
+  if (!record || record.snapshot.status !== 'running') return false;
+  record.controller.abort();
+  return true;
 }
 
 function finish(record: AgentTaskRecord, result: BackgroundResult): void {
@@ -193,7 +232,7 @@ function finish(record: AgentTaskRecord, result: BackgroundResult): void {
   const oldest = finishedIds.length > MAX_FINISHED_TASKS ? finishedIds.shift() : undefined;
   if (oldest !== undefined) tasks.delete(oldest);
 
-  if (origin !== 'agents') {
+  if (!isForegroundOrigin(origin)) {
     pendingInjections.push({ taskId, goal, task, summary, success });
   }
   emit({ type: status, taskId, goal, origin, summary, success });

@@ -36,7 +36,7 @@ describe('config 写操作（作用域 + 原子写）', () => {
   it('updateConfig 写项目作用域并保留其他字段', () => {
     writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
       model: { baseUrl: 'https://x', apiKey: '', model: 'm', maxTokens: 1 },
-      permissions: { mode: 'default', allow: ['read'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read'], deny: [] },
       mcpServers: [],
     }));
 

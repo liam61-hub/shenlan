@@ -3,10 +3,11 @@
  *
  * 拆解任务 → 并发执行子任务 → 合并结果
  */
-import type { ShenlanConfig } from '@shenlan/core';
-import { runSubTask, trackAgentTask } from '@shenlan/core';
+import type { Lang, ShenlanConfig } from '@shenlan/core';
+import { createSubTaskReporter, runSubTask, trackAgentTask } from '@shenlan/core';
 import type { SubTaskProgress } from '@shenlan/core';
 import { getEffectiveModel } from './router.js';
+import { REPL_UI, langOf } from './i18n.js';
 
 interface SubTask {
   id: number;
@@ -46,9 +47,10 @@ export async function runAgents(
   config: ShenlanConfig,
   onProgress?: (message: string) => void,
 ): Promise<string> {
+  const ui = REPL_UI[langOf(config.language)].agents;
   const subtasks = decomposeTask(task);
   if (subtasks.length <= 1) {
-    return 'Task cannot be decomposed — try providing numbered sub-tasks (e.g. "1. Analyze frontend 2. Analyze backend")';
+    return ui.cannotDecompose;
   }
 
   // 子 agent 跟随实际生效模型（sticky 路由优先），保证 qwen 环境下不打到 deepseek 端点
@@ -56,23 +58,32 @@ export async function runAgents(
   const startTime = Date.now();
 
   // 并发执行
-  onProgress?.(`Split into ${subtasks.length} sub-tasks; starting them in parallel.`);
-  const results = await Promise.all(subtasks.map((s) => trackAgentTask(s.goal, s.input, signal => runSubTask(
-    s.input,
-    s.goal,
-    config,
-    model,
-    20,
-    signal,
-    (progress: SubTaskProgress) => {
-      if (!signal.aborted) onProgress?.(`Task ${s.id}/${subtasks.length} · ${s.goal}: ${progressText(progress)}`);
-    },
-  ))));
+  onProgress?.(ui.splitStarting(subtasks.length));
+  const results = await Promise.all(subtasks.map((s) => trackAgentTask(s.goal, s.input, (signal, taskId) => {
+    const reporter = createSubTaskReporter(taskId);
+    return runSubTask(
+      s.input,
+      s.goal,
+      config,
+      model,
+      20,
+      signal,
+      (progress: SubTaskProgress) => {
+        reporter.onProgress(progress);
+        if (!signal.aborted) onProgress?.(ui.taskProgress(s.id, subtasks.length, s.goal, progressText(progress, langOf(config.language))));
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      reporter.onUsage,
+    );
+  })));
 
-  const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+  const durationMs = Date.now() - startTime;
   const successCount = results.filter(r => r.success).length;
 
-  let output = `## ${successCount}/${results.length} sub-tasks completed in ${elapsed}s\n\n`;
+  let output = ui.completedSummary(successCount, results.length, durationMs);
 
   for (const r of results) {
     const icon = r.success ? '✓' : '✗';
@@ -82,11 +93,12 @@ export async function runAgents(
   return output;
 }
 
-function progressText(progress: SubTaskProgress): string {
+function progressText(progress: SubTaskProgress, language: Lang): string {
+  const ui = REPL_UI[language].agents;
   switch (progress.kind) {
-    case 'started': return 'started';
-    case 'round': return `${progress.title} in progress`;
-    case 'tool': return `working on ${progress.title}`;
+    case 'started': return ui.statusStarted;
+    case 'round': return ui.statusRound(progress.title);
+    case 'tool': return ui.statusTool(progress.title);
     case 'stage': return progress.title;
   }
 }

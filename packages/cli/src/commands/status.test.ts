@@ -9,7 +9,7 @@ function reportInput(overrides: Partial<StatusReportInput> = {}): StatusReportIn
     model: 'deepseek-v4-flash',
     provider: 'DeepSeek',
     routing: 'auto',
-    mode: 'default',
+    mode: 'auto',
     cwd: '/workspace/shenlan',
     sessionId: 'session-123',
     messages,
@@ -25,7 +25,7 @@ describe('buildStatusReport', () => {
     expect(lines).toContain('  Model: deepseek-v4-flash');
     expect(lines).toContain('  Provider: DeepSeek');
     expect(lines).toContain('  Routing: auto');
-    expect(lines).toContain('  Permission mode: default');
+    expect(lines).toContain('  Permission mode: auto');
     expect(lines).toContain('  Workspace: /workspace/shenlan');
     expect(lines).toContain('  Session ID: session-123');
     expect(lines.find(line => line.startsWith('  Context: '))).toMatch(/\/ 64 tokens \(\d+% estimated\)$/);

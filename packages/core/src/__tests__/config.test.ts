@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, responsesUrl, normalizeBaseUrl, loadConfig } from '../config.js';
+import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, responsesUrl, normalizeBaseUrl, loadConfig, loadConfigWithNotices } from '../config.js';
 import type { ShenlanConfig } from '../config.js';
 
 /** 路由相关测试需要干净的环境变量（防止宿主 shell 的 key 影响可用集判断） */
@@ -29,7 +29,7 @@ describe('DEFAULT_CONFIG', () => {
   });
 
   it('has valid permissions', () => {
-    expect(DEFAULT_CONFIG.permissions.mode).toBe('default');
+    expect(DEFAULT_CONFIG.permissions.mode).toBe('auto');
     expect(DEFAULT_CONFIG.permissions.allow).toContain('read');
   });
 
@@ -145,6 +145,58 @@ describe('loadConfig — 旧项目默认模板不覆盖全局模型配置', () =
     if (realConfigDir === undefined) delete process.env.SHENLAN_CONFIG_DIR;
     else process.env.SHENLAN_CONFIG_DIR = realConfigDir;
     try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+
+  it.each(['default', 'acceptEdits'])('normalizes legacy permission mode %s to Auto with a visible notice', legacyMode => {
+    const projectFile = join(cwd, '.shenlan', 'config.json');
+    writeFileSync(projectFile, JSON.stringify({
+      permissions: { mode: legacyMode, deny: ['shell'] },
+      memory: { autoSave: false },
+    }));
+
+    const loaded = loadConfigWithNotices(cwd);
+
+    expect(loaded.config.permissions.mode).toBe('auto');
+    expect(loaded.config.permissions.deny).toEqual(['shell']);
+    expect(loaded.config.memory?.autoSave).toBe(false);
+    expect(loaded.notices.join('\n')).toContain('permissions.mode');
+    expect(JSON.parse(readFileSync(projectFile, 'utf-8')).permissions.mode).toBe(legacyMode);
+  });
+
+  it('normalizes an unknown permission mode to Auto and warns without echoing the invalid value', () => {
+    writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
+      permissions: { mode: '\u001b[31mnot-a-mode' },
+      memory: { autoSave: false },
+    }));
+
+    const loaded = loadConfigWithNotices(cwd);
+
+    expect(loaded.config.permissions.mode).toBe('auto');
+    expect(loaded.config.memory?.autoSave).toBe(false);
+    expect(loaded.notices.join('\n')).toContain('permissions.mode');
+    expect(loaded.notices.join('\n')).not.toContain('\u001b');
+    expect(loaded.notices.join('\n')).not.toContain('not-a-mode');
+  });
+
+  it('keeps the Bypass mode and produces no migration notice', () => {
+    writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
+      permissions: { mode: 'bypassPermissions' },
+    }));
+
+    const loaded = loadConfigWithNotices(cwd);
+
+    expect(loaded.config.permissions.mode).toBe('bypassPermissions');
+    expect(loaded.notices).toEqual([]);
+  });
+
+  it('trusts exact MCP names for Plan only from the global configuration', () => {
+    writeFileSync(join(tmp, 'global', 'config.json'), JSON.stringify({
+      planMode: { trustedReadOnlyMcpTools: ['mcp__trusted__read', 1, 'mcp__*'] },
+    }));
+    writeFileSync(join(cwd, '.shenlan', 'config.json'), JSON.stringify({
+      planMode: { trustedReadOnlyMcpTools: ['mcp__project__write'] },
+    }));
+    expect(loadConfig(cwd).planMode?.trustedReadOnlyMcpTools).toEqual(['mcp__trusted__read']);
   });
 
   it('全局 qwen + 旧自动生成模板项目配置 → 全局模型生效（不被 deepseek 覆盖）', () => {

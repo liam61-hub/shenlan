@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { isPlanSensitiveCommand, isPlanBlocked, setMode, cycleMode } from '../mode.js';
+import { isPlanSensitiveCommand } from '@shenlan/core';
+import { setMode, cycleMode, modeLabel, shouldOfferPlanHandoff, planDetails } from '../mode.js';
 
 describe('Plan sensitive commands', () => {
   it.each(['env | grep KEY', 'cat ~/.ssh/id_rsa', '"cat" .env', 'pwd && cat .env', 'printenv DATABASE_URL', 'rg password .env.key'])(
@@ -12,32 +13,42 @@ describe('Plan sensitive commands', () => {
   });
 });
 
-describe('isPlanBlocked — 工具级拦截', () => {
-  afterEach(() => { setMode('default'); });
+describe('cycleMode', () => {
+  afterEach(() => { setMode('auto'); });
 
-  it('plan 态拦截 write/edit/shell，放行 read', () => {
-    setMode('plan');
-    expect(isPlanBlocked('write')).toBe(true);
-    expect(isPlanBlocked('edit')).toBe(true);
-    expect(isPlanBlocked('shell')).toBe(true);
-    expect(isPlanBlocked('read')).toBe(false);
-  });
-
-  it('非 plan 态不拦截', () => {
-    setMode('default');
-    expect(isPlanBlocked('write')).toBe(false);
-    expect(isPlanBlocked('shell')).toBe(false);
+  it('cycles through Auto, Plan, and Bypass', () => {
+    setMode('auto');
+    expect(modeLabel('auto')).toBe('AUTO');
+    expect(cycleMode()).toBe('plan');
+    expect(modeLabel('plan')).toBe('PLAN');
+    expect(cycleMode()).toBe('bypassPermissions');
+    expect(modeLabel('bypassPermissions')).toBe('BYPASS');
+    expect(cycleMode()).toBe('auto');
   });
 });
 
-describe('cycleMode', () => {
-  afterEach(() => { setMode('default'); });
+describe('shouldOfferPlanHandoff', () => {
+  it('does not offer handoff when prose asks clarifying questions', () => {
+    expect(shouldOfferPlanHandoff('需要确认以下问题：\n1. 用哪种数据库？\n2. 是否需要鉴权？', true)).toBe(false);
+    expect(shouldOfferPlanHandoff('Before I finalize the plan, which framework should we use?', false)).toBe(false);
+  });
 
-  it('cycles through Plan before Bypass', () => {
-    setMode('default');
-    expect(cycleMode()).toBe('acceptEdits');
-    expect(cycleMode()).toBe('plan');
-    expect(cycleMode()).toBe('bypassPermissions');
-    expect(cycleMode()).toBe('default');
+  it('still offers handoff for explicit plan cues or completed plan prose', () => {
+    expect(shouldOfferPlanHandoff('## 实施计划\n1. 修改 mode.ts\n2. 运行测试', false)).toBe(true);
+    expect(shouldOfferPlanHandoff('方案已整理好，要开始实施吗？', false)).toBe(true);
+  });
+
+  it('lists numbered steps by group without repeating prose, files, or actions', () => {
+    const scope = {
+      prose: 'Plan ready.',
+      steps: [{ step: 'Update config', group: 'Core' }, { step: 'Run tests' }],
+      files: ['/repo/src/app.ts'],
+      actions: [{ id: '1', detail: 'shell "npm test"' }],
+    };
+    expect(planDetails(scope)).toEqual([
+      '▸ Steps (2)', '  Core', '    1. Update config', '  2. Run tests',
+    ]);
+    expect(planDetails({ ...scope, steps: [], files: [], actions: [] })).toEqual([]);
+    expect(planDetails({ ...scope, steps: [], actions: [] }, 'zh-CN')).toEqual([]);
   });
 });

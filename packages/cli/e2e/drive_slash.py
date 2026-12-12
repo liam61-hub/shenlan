@@ -169,7 +169,7 @@ drain(1.0)
 send("/permissions")
 check(
     "permissions mode line",
-    wait_until("模式：NORMAL（default · 标准（写操作需确认））"),
+    wait_until("模式：权限 Auto（auto · 安全操作自动执行）"),
 )
 check("permissions allow line", wait_until("配置允许：read, search"))
 check("permissions deny line", wait_until("配置拒绝：无"))
@@ -198,7 +198,7 @@ check("status report has one info marker", status_output.count("ℹ") == 1)
 status_text = " ".join(plain_terminal_text(out).split())
 check("status model", "模型: deepseek-v4-flash" in status_text)
 check("status provider", "提供商: DeepSeek" in status_text)
-check("status permission mode", "权限模式: default" in status_text)
+check("status permission mode", "权限模式: auto" in status_text)
 check("status context estimate", "上下文：~" in status_text)
 check(
     "status reports mock usage",

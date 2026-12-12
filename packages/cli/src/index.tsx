@@ -3,12 +3,15 @@
  * shenlan CLI — Ink-based full-screen TUI
  */
 import { render } from 'ink';
-import { loadConfig, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt } from '@shenlan/core';
+import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
 import { runWizard } from './wizard.js';
 import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
 import { App } from './app.js';
-import { setMode } from './mode.js';
+import { interactivePermissions } from './repl.js';
+import { currentPlanPolicy, getApprovedPlan, planActionInScope, setMode } from './mode.js';
+import { permissionContext } from './commands/permissions.js';
+import { setAgentActionRestriction, setAgentPermissions, setAgentPlanPolicy, setAgentRuleContext } from '@shenlan/core';
 import { installSuspendHandlers } from './signals.js';
 import { detectLightBackground, setLightBackground } from './terminal-background.js';
 import type { Lang, Message, Session } from '@shenlan/core';
@@ -143,11 +146,12 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   const projectPath = gitRoot(process.cwd()) || resolve(process.cwd());
   let resumedSession: Session | null = null;
   if (options.resumeId) {
+    const resumeUi = CLI_UI[langOf(readConfigLanguage(projectPath))];
     resumedSession = loadSession(options.resumeId);
-    if (!resumedSession) throw new Error(`Cannot resume session "${options.resumeId}": session ID is invalid or the session file does not exist.`);
-    if (!resumedSession.projectPath) throw new Error(`Cannot resume session "${options.resumeId}": project identity is missing from its metadata.`);
+    if (!resumedSession) throw new Error(resumeUi.resumeNotFound(options.resumeId));
+    if (!resumedSession.projectPath) throw new Error(resumeUi.resumeMissingProject(options.resumeId));
     if (!sameProjectPath(resumedSession.projectPath, projectPath)) {
-      throw new Error(`Cannot resume session "${options.resumeId}": it belongs to another project (${resumedSession.projectPath}).`);
+      throw new Error(resumeUi.resumeWrongProject(options.resumeId, resumedSession.projectPath));
     }
   }
 
@@ -155,12 +159,21 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   ensureProjectConfigFiles(process.cwd());
   // .env 加载（项目 cwd/.env + 全局 ~/.shenlan/.env），先于配置合并与引导判断
   loadDotEnvFiles(process.cwd());
-  const config = loadConfig();
+  const { config, notices } = loadConfigWithNotices();
   const language = langOf(config.language);
+  for (const notice of notices) console.log(notice);
   // 恢复持久化的路由策略 / 手动锁定模型（/model 写入全局配置）
   initRoutingFromConfig(config);
   // 启动时用配置里的权限模式初始化运行时模式（此后 Shift+Tab 切换即时生效）
   setMode(config.permissions.mode);
+  setAgentPermissions(interactivePermissions);
+  setAgentActionRestriction((agentConfig) => {
+    const approved = getApprovedPlan();
+    if (!approved) return;
+    return (name, args, cwd, shell, destructive) => planActionInScope(approved, name, args, cwd, shell, destructive, agentConfig);
+  });
+  setAgentPlanPolicy(currentPlanPolicy);
+  setAgentRuleContext(() => permissionContext(projectPath));
   await registerAllTools();
 
   // 首次引导判定：无任何 provider key 且引导未完成（fresh user）

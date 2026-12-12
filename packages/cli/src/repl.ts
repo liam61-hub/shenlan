@@ -14,7 +14,10 @@ import type { ShenlanConfig, Message, TokenUsage, FunctionDef, Lang } from '@she
 import {
   chatStream,
   buildSystemPrompt,
+  memorySaveDecision,
+  refreshCollaborationSection,
   refreshMemorySection,
+  recordPreferenceObservation,
   globalMemoryDir,
   projectMemoryDir,
   discoverRuleFiles,
@@ -24,6 +27,10 @@ import {
   getAvailableTools,
   getTool,
   executeToolCall,
+  formatDownloadProgress,
+  createDownloadProgressPathApproval,
+  resolveDownloadProgressConfirmationPath,
+  hasRemoteDownloadPathRedirect,
   debugLog,
   estimateTotalTokens,
   compressMessagesV2,
@@ -31,8 +38,11 @@ import {
   loadSkillIndex,
   loadSkillContent,
   buildSkillScanDirs,
-  decidePermission,
   needsConfirmation,
+  scopedToolPermission,
+  canonicalizePermissionPath,
+  isPathSafe,
+  isProtectedPath,
   prepareReadOnlyShell,
   canExecuteReadOnlyShell,
   prepareShellCommand,
@@ -43,22 +53,30 @@ import {
   resolveModelProvider,
   resolveBaseUrl,
   expandHome,
-  ERR_CODES,
   recordUsage,
   formatApiError,
   registerGoalComplete,
   unregisterGoalComplete,
   registerExitPlanModeTool,
   unregisterExitPlanModeTool,
+  ASK_USER_QUESTION_TOOL,
+  parseUserQuestions,
+  type UserQuestion,
   getSessionCost,
   getTodos,
   getPlan,
   consumePendingInjections,
   runSubTask,
+  createSubTaskReporter,
   startBackgroundTask,
   abortAllBackgroundTasks,
   isHighRiskCommand,
+  isPlanToolAllowed,
+  isPlanInteractiveVisibleTool,
+  isPlanSensitiveCommand,
+  trustPlanReadOnlyMcpTool,
   recordAuditEvent,
+  checkHardPitfall,
   loadPitfalls,
   incrementPitfallHits,
   globalPitfallPath,
@@ -73,16 +91,31 @@ import {
 } from '@shenlan/core';
 import { routeModelSticky, getModelContextWindow, getEffectiveModel, consumeRouteDegradedNotice, findFailoverTarget, isVisionModel } from './router.js';
 import { requestAuxiliary } from './auxiliary-request.js';
+import { classifyPreferenceSignal } from './collaboration-learning.js';
+import { assessToolAction, type AssessmentResult } from './permission-assessment.js';
 import { attachInputImages, hasImageParts, imageReferences, imageTaskError } from './image-input.js';
-import { isPlanBlocked, isPlanSensitiveCommand, getMode } from './mode.js';
+import {
+  clearPlanHandoff, currentPlanPolicy,
+  getMode, implementationMode, modeRevision, planDetails,
+  planScopeIsCurrent,
+  presentPlan, setMode, shouldOfferPlanHandoff, type PlanHandoffScope,
+} from './mode.js';
 import { ProgressCheck, PROGRESS_CHECK_MESSAGE } from './progress-check.js';
 import { shellActivities, type ShellActivityEvent } from './shell-activity.js';
-import type { PermissionConfig, PermissionMode, PreparedShellCommand, ToolExecutionOptions } from '@shenlan/core';
+import {
+  isShellTaskMessage,
+  SHELL_TASK_MESSAGE_NAME,
+  type DownloadChoice,
+  type DownloadStopDecision,
+  type ShellTaskEvent,
+} from './shell-task-monitor.js';
+import type { DownloadProgressPathApproval, PermissionConfig, PermissionMatcher, PermissionMode, PreparedShellCommand, ToolExecutionOptions } from '@shenlan/core';
 import { buildFileChange } from './file-change.js';
 import type { FileChange } from './file-change.js';
 import { commandGrant, commandMatchesGrant, type CommandGrant } from './approval-policy.js';
 import { langOf, REPL_UI } from './i18n.js';
 import { matchShellGrant, saveShellGrant } from './shell-grants.js';
+import { permissionContext, rememberPermission, resetPermissionSession } from './commands/permissions.js';
 import {
   computeToolSig,
   RepeatTracker,
@@ -125,6 +158,11 @@ export function resetCompressionState(): void {
 
 export interface AgentCallbacks {
   onShellActivity?: (event: ShellActivityEvent) => void;
+  onBackgroundShellTask?: ToolExecutionOptions['onBackgroundShellTask'];
+  takeShellTaskEvents?: () => ShellTaskEvent[];
+  shellTaskOwner?: () => object;
+  resolveDownloadChoice?: (taskId: string, choice: DownloadChoice, choiceId: string) => boolean;
+  authorizeDownloadStop?: (taskId: string, selectedTaskId?: string) => Promise<DownloadStopDecision>;
   onToken: (token: string) => void;
   onThinkingStart?: () => void;
   onThinkingEnd?: () => void;
@@ -136,7 +174,7 @@ export interface AgentCallbacks {
   onConfirm: (info: ConfirmRequestInfo) => Promise<string>;
   onComplete: (usage?: TokenUsage) => void;
   onError: (error: Error) => void;
-  onPlanContextCleared?: () => void;
+  onPlanModeChange?: (mode: PermissionMode | 'plan') => void;
   onCost?: (model: string, promptTokens: number, completionTokens: number) => void;
   /** 每轮路由后的实际生效模型（sticky 优先），供 UI 状态行/头部同步显示 */
   onModel?: (model: string) => void;
@@ -150,7 +188,7 @@ export type TurnOutcome = 'completed' | 'failed' | 'cancelled';
 export interface ConfirmRequestInfo {
   toolName: string;
   description: string;
-  kind: 'edit' | 'create' | 'external' | 'destructive' | 'command' | 'high-risk' | 'plan';
+  kind: 'edit' | 'create' | 'external' | 'destructive' | 'command' | 'high-risk' | 'plan' | 'plan-mcp' | 'question';
   language: Lang;
   /** 文件操作涉及的文件绝对路径（write/edit） */
   paths: string[];
@@ -160,10 +198,60 @@ export interface ConfirmRequestInfo {
   prefix: string;
   commandGrant?: CommandGrant;
   shellScope?: PreparedShellCommand;
+  rememberMatcher?: PermissionMatcher;
+  planDetails?: string[];
+  questions?: UserQuestion[];
   /** high-risk 专用：命中的高危模式 */
   pattern?: string;
   /** high-risk 专用：反馈输入框提示（输入确认短语） */
   feedbackLabel?: string;
+  /** Exact file path approved for read-only download size telemetry. */
+  downloadProgressPath?: string;
+}
+
+interface ExplicitDownloadChoice {
+  eventId: string;
+  choice: DownloadChoice | undefined;
+  choiceId: string;
+  userMessage: Message;
+}
+
+const resolvedDownloadChoiceMessages = new WeakSet<Message>();
+
+function latestDownloadChoice(messages: Message[]): ExplicitDownloadChoice | undefined {
+  const prompts: Array<{ eventId: string; index: number }> = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
+    if (!isShellTaskMessage(message)) continue;
+    const match = messageTextOf(message).match(/Download choice for (bg-[a-zA-Z0-9-]+):/u);
+    if (match?.[1]) prompts.push({ eventId: match[1], index });
+  }
+  if (prompts.length === 0) return;
+  let userMessage: Message | undefined;
+  let userIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const candidate = messages[index]!;
+    if (candidate.role === 'user' && !isShellTaskMessage(candidate)
+      && prompts.some(prompt => prompt.index < index)) {
+      userMessage = candidate;
+      userIndex = index;
+      break;
+    }
+  }
+  if (!userMessage) return;
+  const submitted = messageTextOf(userMessage).trim();
+  const taskId = submitted.match(/(?:^|\s)(bg-[a-zA-Z0-9-]+)(?=$|\s|[。！？，,.!?])/u)?.[1];
+  const choiceId = `${userMessage.submittedAt ?? userIndex}:${submitted}`;
+  if (!taskId || !prompts.some(prompt => prompt.eventId === taskId && prompt.index < userIndex)) {
+    return { eventId: prompts.at(-1)!.eventId, choice: undefined, choiceId, userMessage };
+  }
+  const text = submitted.replace(taskId, '').trim().replace(/[.!。！?？]+$/u, '').toLowerCase();
+  const choice: DownloadChoice | undefined = [
+    'continue waiting', 'keep waiting', 'continue in the background', '继续等待', '继续在后台等待',
+  ].includes(text) ? 'continue' : [
+    'stop and download manually', 'stop this job and download manually', '停止并手动下载', '停止任务并手动下载',
+  ].includes(text) ? 'manual' : undefined;
+  return { eventId: taskId, choice, choiceId, userMessage };
 }
 
 /** goal 运行参数（/goal 模式；status 非 active 时不进入 goal 逻辑） */
@@ -173,6 +261,27 @@ export interface GoalRunParam {
 }
 
 const GOAL_BLOCK_RE = /<!-- shenlan-goal -->[\s\S]*?<!-- \/shenlan-goal -->/;
+
+const PLAN_MODE_SYSTEM_BLOCK = [
+  '## [PLAN MODE — READ-ONLY]',
+  'You are currently in read-only Plan mode. Do not modify files or run mutating commands; use read-only tools (`read`, `search`, `glob`, verified read-only `shell`, and read-only `agent` sub-agents) to research first.',
+  '',
+  'Follow a strict two-stage workflow when planning:',
+  '1. **Explore & Clarify**: Inspect the codebase and docs first so you only ask about decisions that cannot be verified from the repo. If key requirements, scope, ordering, or design trade-offs remain ambiguous and would change the plan, call `ask_user_question` **before** drafting the final plan. Keep any text before `ask_user_question` brief (1–2 sentences of context at most)—do **not** output a full plan in the same turn as `ask_user_question`.',
+  '2. **Finalize Plan & Handoff**: Once all open decisions are settled (or if there are none), present the complete, self-contained plan in structured Markdown with **zero unresolved questions** at the end, and call `exit_plan_mode` (passing exact `write_files`).',
+  '',
+  'Never use `ask_user_question` to ask "should I start implementing?" or "which step should we run first?"—`exit_plan_mode` is the implementation approval handoff. For ordinary read-only Q&A that does not call for a plan, answer directly without calling `exit_plan_mode`.',
+].join('\n');
+
+/** Append ephemeral Plan mode instructions to the system message copy sent to the LLM. */
+function withPlanModePrompt(messages: Message[], active: boolean): Message[] {
+  if (!active) return messages;
+  const sysIdx = messages.findIndex((m) => m.role === 'system');
+  if (sysIdx < 0) return messages;
+  const sys = messages[sysIdx]!;
+  const updated: Message = { ...sys, content: `${messageTextOf(sys).trim()}\n\n${PLAN_MODE_SYSTEM_BLOCK}` };
+  return messages.map((m, i) => (i === sysIdx ? updated : m));
+}
 
 /** 注入/移除 system 消息中的 goal 段落（<!-- shenlan-goal --> 标记，随会话 JSONL 持久化） */
 function applyGoalBlock(messages: Message[], goalText: string | null): void {
@@ -193,6 +302,7 @@ const sessionAllowedPaths = new Set<string>();
 const sessionAllowedCommands: Array<{ grant: CommandGrant; scope: PreparedShellCommand }> = [];
 
 export function clearSessionApprovals(): void {
+  resetPermissionSession();
   sessionAllow.clear();
   sessionDeny.clear();
   sessionAllowedPaths.clear();
@@ -229,40 +339,6 @@ export function injectFileRefs(message: string, cwd: string): string {
     } catch { /* skip */ }
   }
   return enriched;
-}
-
-/**
- * 坑记忆动作前检查（写入动作前扫描 hard 坑，§14）。
- * 结构化判定（pitfall-store 解析 severity 字段）；兼容旧格式：
- * 无 trigger 字段的条目以「正文包含命令/路径」匹配（原行为）。
- * 拦截命中时 hits+1（反馈闭环）。
- */
-function checkPitfalls(toolName: string, args: Record<string, unknown>): string | null {
-  if (!['write', 'edit', 'shell'].includes(toolName)) return null;
-  const entries = loadPitfalls(process.cwd());
-  if (entries.length === 0) return null;
-  const cmd = (args.command as string) || '';
-  const fp = (args.file_path as string) || '';
-  const triggers = [cmd, fp, toolName].filter(Boolean);
-
-  for (const entry of entries) {
-    if (entry.severity !== 'hard') continue;
-    const entryTriggers = entry.trigger.split(/[,，]/).map(t => t.trim()).filter(t => t.length > 2);
-    const structuredHit = entryTriggers.find(t =>
-      triggers.some(trigger => trigger.toLowerCase().includes(t.toLowerCase())));
-    // 旧格式兼容：正文包含命令/路径（原 checkPitfalls 行为）
-    const legacyHit = triggers.find(t =>
-      t.length > 2 && entry.body.toLowerCase().includes(t.toLowerCase()));
-    const hitKeyword = structuredHit || legacyHit;
-    if (hitKeyword) {
-      const file = entry.source === 'project'
-        ? join(process.cwd(), '.shenlan', 'pitfalls.md')
-        : globalPitfallPath();
-      incrementPitfallHits(file, entry.title);
-      return `${ERR_CODES.HIGH_RISK_BLOCKED}: ${hitKeyword} — blocked by pitfall hard constraint`;
-    }
-  }
-  return null;
 }
 
 /**
@@ -345,9 +421,16 @@ function describeAction(toolName: string, args: Record<string, unknown>): string
   return toolName;
 }
 
+/** 用户在计划确认面板选择「告诉我需要修改什么」后回灌给模型的消息。 */
+function planFeedbackMessage(feedback: string): string {
+  return 'Plan not approved. The user wants changes to the plan: ' + feedback
+    + '\nRevise the plan (still in Plan mode), present it again, then request the handoff again.';
+}
+
 /** 构建权限确认请求信息 */
 function buildConfirmInfo(
   toolName: string, args: Record<string, unknown>, language: Lang, shellScope?: PreparedShellCommand,
+  downloadProgressPath?: string,
 ): ConfirmRequestInfo {
   const command = toolName === 'shell' ? String(args.command || '') : '';
   const filePath = (args.file_path as string) || '';
@@ -369,6 +452,7 @@ function buildConfirmInfo(
     prefix: grant?.label || '',
     commandGrant: grant,
     shellScope,
+    ...(downloadProgressPath ? { downloadProgressPath } : {}),
   };
 }
 
@@ -478,9 +562,10 @@ function recordAudit(
   rule: string,
   result: 'allowed' | 'denied' | 'blocked',
   config: ShenlanConfig,
+  permissionRuleId?: string,
 ): void {
   recordAuditEvent(
-    { tool: toolName, args, rule, result },
+    { tool: toolName, args, rule, result, ...(permissionRuleId ? { permissionRuleId } : {}) },
     process.cwd(),
     config.actionSafety?.auditEnabled ?? true,
   );
@@ -488,7 +573,7 @@ function recordAudit(
 
 /**
  * 权限判断的生效模式：运行时模式优先（Shift+Tab 切换立即生效），
- * plan 态的写拦截由 isPlanBlocked 单独负责，权限语义沿用配置。
+ * The Plan capability gate is independent from the configured execution mode.
  */
 function effectivePermissionMode(config: ShenlanConfig): PermissionMode {
   const runtime = getMode();
@@ -502,7 +587,7 @@ function effectivePermissions(config: ShenlanConfig): PermissionConfig {
   return { ...config.permissions, mode };
 }
 
-function interactivePermissions(config: ShenlanConfig): PermissionConfig {
+export function interactivePermissions(config: ShenlanConfig): PermissionConfig {
   const permissions = effectivePermissions(config);
   return sessionDeny.size
     ? { ...permissions, deny: [...new Set([...permissions.deny, ...sessionDeny])] }
@@ -510,27 +595,25 @@ function interactivePermissions(config: ShenlanConfig): PermissionConfig {
 }
 
 const MAIN_AGENT_TOOLS = new Set([
-  'agent', 'background_agent', 'exit_plan_mode', 'goal_complete', 'todo_write', 'update_plan', 'task_progress',
+  'agent', 'background_agent', 'exit_plan_mode', 'ask_user_question', 'goal_complete', 'todo_write', 'update_plan', 'task_progress',
 ]);
 
 /** Reuse the subtask executor without transferring interactive approvals. */
 export function launchLiveBackgroundTask(input: string, config: ShenlanConfig, model: string, projectPath: string): void {
-  const childConfig = { ...config, permissions: interactivePermissions(config) };
-  const planAtLaunch = getMode() === 'plan';
+  const planAtLaunch = currentPlanPolicy(config);
   const available = new Set(getInteractiveTools(config).map(tool => tool.name));
   const goal = input.replace(/\s+/g, ' ').slice(0, 100);
-  startBackgroundTask(goal, input, (label, task, signal) => runSubTask(
-    task, label, childConfig, model, 20, signal, undefined, (tool, args) => {
-      if (!available.has(tool) || MAIN_AGENT_TOOLS.has(tool)) return 'deny';
-      if (isPlanBlocked(tool) || planAtLaunch && ['write', 'edit', 'shell'].includes(tool)) return 'deny';
-      if (tool === 'shell') {
-        const command = typeof args.command === 'string' ? args.command : '';
-        if (isHighRiskCommand(command, prepareShellCommand(args, process.cwd(), projectPath))) return 'deny';
-      }
-      return checkPitfalls(tool, args) ? 'deny'
-        : decidePermission(tool, interactivePermissions(config), getTool(tool)?.annotations);
-    },
-  ), { maxBackground: config.agent?.maxBackground ?? 3, origin: 'auto' });
+  startBackgroundTask(goal, input, (label, task, signal, taskId) => {
+    const reporter = createSubTaskReporter(taskId);
+    return runSubTask(
+      task, label, config, model, 20, signal, reporter.onProgress,
+      tool => available.has(tool) && !MAIN_AGENT_TOOLS.has(tool) ? 'allow' : 'deny',
+      () => currentPlanPolicy(config) ?? planAtLaunch,
+      permissionContext(projectPath),
+      interactivePermissions,
+      reporter.onUsage,
+    );
+  }, { maxBackground: config.agent?.maxBackground ?? 3, origin: 'auto' });
 }
 
 function permissionsForToolCall(
@@ -553,21 +636,31 @@ function allowTool(permissions: PermissionConfig, toolName: string): PermissionC
 }
 
 function getInteractiveTools(config: ShenlanConfig): FunctionDef[] {
-  return getAvailableTools(config).map(tool => tool.name === 'shell' ? {
-    ...tool,
-    description: 'Shell captures both stdout and stderr. Omit 2>&1 when reading tool output. ' +
-      'Use a standalone command for actions that need approval, such as git pull --ff-only, so the user can remember it. ' +
-      tool.description + ' Before choosing a command, consider its purpose and side effects. ' +
-      'Prefer read for file contents, search for text, glob for paths, and web_fetch for web pages. ' +
-      'Use a single supported query when a shell is needed, such as pwd, ls, rg --files, ' +
-      'git status --short --branch, git diff --stat, git log -1 --oneline, or git remote -v. ' +
-      'Supported queries can be joined with &&. Split pipelines into separate tool calls. Build, test, and project scripts can run project code.',
-  } : tool);
+  const planPolicy = currentPlanPolicy(config);
+  return getAvailableTools(config)
+    .filter((tool) => !planPolicy || isPlanInteractiveVisibleTool(
+      tool.name,
+      planPolicy,
+      getTool(tool.name)?.annotations?.destructiveHint === true,
+    ))
+    .map(tool => tool.name === 'shell' ? {
+      ...tool,
+      description: 'Shell captures both stdout and stderr. Omit 2>&1 when reading tool output. ' +
+        'Use a standalone command for actions that need approval, such as git pull --ff-only, so the user can remember it. ' +
+        tool.description + ' Before choosing a command, consider its purpose and side effects. ' +
+        'Prefer read for file contents, search for text, glob for paths, and web_fetch for web pages. ' +
+        'Use a single supported query when a shell is needed, such as pwd, ls, rg --files, ' +
+        'git status --short --branch, git diff --stat, git log -1 --oneline, or git remote -v. ' +
+        'Supported queries can be joined with &&. Split pipelines into separate tool calls. Build, test, and project scripts can run project code.',
+    } : tool);
 }
 
 export function getToolDetail(toolName: string, argsStr: string): string {
   try {
     const args = JSON.parse(argsStr || '{}');
+    if (toolName === ASK_USER_QUESTION_TOOL && Array.isArray(args.questions)) {
+      return `${args.questions.length} question(s)`;
+    }
     if (toolName === 'agent' && args.goal) return String(args.goal).slice(0, 80);
     if (toolName === 'shell' && args.command) return String(args.command).slice(0, 100);
     if (args.file_path) return args.file_path.slice(0, 80);
@@ -705,7 +798,50 @@ function enrichUserInput(input: string, config: ShenlanConfig): string {
   return content ? enriched + '\n\n--- Skill loaded ---\n' + content : enriched;
 }
 
-export async function runAgentLoop(
+async function learnCollaborationPreference(
+  config: ShenlanConfig,
+  messages: Message[],
+  model: string,
+  project: string,
+  sessionId: string,
+  turnId: string,
+  text: string,
+  callbacks: AgentCallbacks,
+  signal?: AbortSignal,
+): Promise<void> {
+  const canLearn = () => getMode() !== 'plan' && config.memory?.autoSave !== false && !signal?.aborted;
+  if (!canLearn()) return;
+  const revision = modeRevision();
+  try {
+    const observation = await classifyPreferenceSignal({
+      config, model, project, sessionId, turnId, text, signal,
+    });
+    if (!observation || !canLearn() || modeRevision() !== revision) return;
+    const result = await recordPreferenceObservation(observation);
+    const notices = REPL_UI[langOf(config.language)].notices;
+    if (result.status === 'promoted') {
+      callbacks.onNotice?.(notices.preferenceLearned(result.preference.scope, result.preference.id, result.preference.behavior));
+    } else if (result.status === 'conflict') {
+      callbacks.onNotice?.(notices.preferenceConflict(result.preference.key, result.preference.id, result.preference.behavior));
+    }
+    if (result.status === 'promoted' || (result.status === 'recorded' && result.preference.status === 'active')) {
+      const sys = messages.find((m) => m.role === 'system');
+      if (sys && typeof sys.content === 'string') {
+        sys.content = refreshCollaborationSection(sys.content, project, { task: text });
+      }
+    }
+  } catch (error) {
+    debugLog('Collaboration preference learning failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export async function runAgentLoop(...args: Parameters<typeof runTurn>): Promise<TurnOutcome> {
+  return await runTurn(...args);
+}
+
+async function runTurn(
   _input: string,           // deprecated — last user msg is already in messages
   config: ShenlanConfig,
   messages: Message[],
@@ -714,6 +850,8 @@ export async function runAgentLoop(
   goal?: GoalRunParam | null,
   projectPath = process.cwd(),
   continuing = false,
+  sessionId = 'interactive',
+  turnId?: string,
 ): Promise<TurnOutcome> {
   const language = langOf(config.language);
   const replUi = REPL_UI[language];
@@ -727,9 +865,10 @@ export async function runAgentLoop(
   if (cancelled()) return 'cancelled';
   // Last user message is already pushed to messages by the caller/reducer
   // Extract it for file refs / skill resolution
-  const userMsgs = messages.filter(m => m.role === 'user');
+  const userMsgs = messages.filter(m => m.role === 'user' && !isShellTaskMessage(m));
   const lastInput = userMsgs.length > 0 ? messageTextOf(userMsgs[userMsgs.length - 1]!) : _input;
   const confirmLanguage = language;
+  const ruleContext = permissionContext(projectPath);
   const imageRefs = continuing ? [] : imageReferences(lastInput);
   const requiresVision = imageRefs.length > 0 || hasImageParts(messages);
   const stickyModel = await routeModelSticky(lastInput, config, signal, requiresVision);
@@ -758,8 +897,15 @@ export async function runAgentLoop(
       skillDirs: buildSkillScanDirs(process.cwd(), config, [BUILTIN_SKILLS_DIR]),
       memoryAutoSave: config.memory?.autoSave ?? true,
       maxMemoryTokens: config.context?.maxMemoryTokens ?? DEFAULT_MEMORY_TOKEN_BUDGET,
+      projectPath,
+      task: lastInput,
     });
     messages.unshift({ role: 'system', content: systemPrompt });
+  } else {
+    const sys = messages.find((m) => m.role === 'system');
+    if (sys && typeof sys.content === 'string') {
+      sys.content = refreshCollaborationSection(sys.content, projectPath, { task: lastInput });
+    }
   }
 
   // Clean up incomplete tool_calls from a previously aborted run.
@@ -777,14 +923,12 @@ export async function runAgentLoop(
   if (getMode() === 'plan') registerExitPlanModeTool();
   else unregisterExitPlanModeTool();
 
-  let tools = getInteractiveTools(config);
   const degradedNotice = consumeRouteDegradedNotice();
   if (imageRefs.length > 0 && !attachInputImages(messages, finalInput, stickyModel, process.cwd(), imageRefs)) {
     callbacks.onError(new Error(imageTaskError(config.language, true)));
     return 'failed';
   }
   callbacks.onModel?.(stickyModel);
-  const originalRequest = [...messages].reverse().find(message => message.role === 'user')?.content;
   if (degradedNotice) callbacks.onNotice?.(degradedNotice);
   // 交互式普通任务与 /goal 均持续运行到模型完成、用户中断或安全检测停止。
   // agent.maxSteps 只保留给 headless run；交互式长任务依赖自动压缩和显式安全护栏。
@@ -813,11 +957,14 @@ export async function runAgentLoop(
   /** 空回复兜底：同一轮运行内只自动重试一次 */
   let emptyReplyRetried = false;
   let planHandoffRequested = false;
+  let planUpdatedThisTurn = false;
+  let planActionBlockedThisTurn = false;
   const progressCheck = new ProgressCheck({
     todo_write: getTodos().some(item => item.status !== 'completed'),
     update_plan: getPlan().some(item => item.status !== 'completed'),
   });
   const backgroundActivities = new Map<string, import('./shell-activity.js').ShellActivity[]>();
+  let selectedManualDownloadTaskId: string | undefined;
   /** 截断升级值（finish_reason=length 时逐级抬高输出预算，上限为模型 cap） */
   let maxTokensOverride: number | undefined;
   /** 截断续写次数（有正文但被 length 截断时，追加“继续”让它接着写） */
@@ -844,28 +991,51 @@ export async function runAgentLoop(
   let thrashStopped = false;
   /** goal 模式：模型已调用 goal_complete，下一轮无工具调用即收尾 */
   let goalAchieved = false;
-  let lastPlanText = '';
-  const beginPlanImplementation = (clearContext: boolean) => {
-    const instruction = 'Implement the plan using the permission mode I selected.';
+  const beginPlanImplementation = ({ mode }: { mode: PermissionMode; scope: PlanHandoffScope }) => {
+    setMode(mode);
+    clearPlanHandoff();
     unregisterExitPlanModeTool();
-    if (clearContext) {
-      const previousPlan = [...messages].reverse().find(message => message.role === 'assistant' && messageTextOf(message).trim());
-      const plan = lastPlanText || (previousPlan && messageTextOf(previousPlan)) || getPlan().map(item => `- ${item.step}`).join('\n');
-      const system = messages.find(message => message.role === 'system')!;
-      const request = [instruction, `Original request:\n${finalInput}`, plan && `Approved plan:\n${plan}`]
-        .filter(Boolean).join('\n\n');
-      const content = Array.isArray(originalRequest)
-        ? [{ type: 'text' as const, text: request }, ...originalRequest.filter(part => part.type !== 'text')]
-        : request;
-      messages.splice(0, messages.length, system, { role: 'user', content });
-      goalMode = false;
-      applyGoalBlock(messages, null);
-      unregisterGoalComplete();
-      callbacks.onPlanContextCleared?.();
-    } else {
-      messages.push({ role: 'user', content: instruction });
+    messages.push({
+      role: 'user',
+      content: 'Implement the approved plan using the selected permission mode.',
+    });
+    callbacks.onPlanModeChange?.(mode);
+    callbacks.onNotice?.(replUi.plan.approved(mode === 'auto' ? 'AUTO' : 'BYPASS'));
+  };
+  const confirmPlanImplementation = async (
+    prose: string, targets?: Pick<PlanHandoffScope, 'files' | 'actions'>,
+  ): Promise<{ mode: PermissionMode; scope: PlanHandoffScope } | { feedback: string } | undefined> => {
+    // Keep the approval bound to the same mode and the steps visible when the prompt opened.
+    const revision = modeRevision();
+    let scope = presentPlan(prose, targets);
+    if (!scope.prose && !scope.steps.length && !scope.files.length && !scope.actions.length) scope = presentPlan(lastInput);
+    let choice: unknown;
+    try {
+      choice = await callbacks.onConfirm?.({
+        ...buildConfirmInfo('exit_plan_mode', {}, confirmLanguage),
+        planDetails: planDetails(scope, confirmLanguage),
+        feedbackLabel: confirmLanguage === 'zh-CN' ? '请说明需要如何修改计划：' : 'Tell me what to change in the plan:',
+      });
+    } catch {
+      choice = undefined;
     }
-    tools = getInteractiveTools(config);
+    if (cancelled() || choice === 'abort') return;
+    if (getMode() === 'plan' && modeRevision() === revision && planScopeIsCurrent(scope)) {
+      const mode = implementationMode(choice);
+      if (mode) return { mode, scope };
+      if (typeof choice === 'string' && choice.startsWith('deny_feedback:')) {
+        const feedback = choice.slice('deny_feedback:'.length).trim();
+        if (feedback) {
+          callbacks.onNotice?.(replUi.plan.feedback(feedback));
+          return { feedback };
+        }
+      }
+      if (choice === 'deny' || (typeof choice === 'string' && choice.startsWith('deny_feedback:'))) {
+        callbacks.onNotice?.(replUi.plan.stay);
+        return;
+      }
+    }
+    callbacks.onNotice?.(replUi.plan.unavailable);
   };
   const callAndRecordUsage = async (model: string, maxTokens: number) => {
     // Drain only between requests, after the previous request and its tools finish.
@@ -883,7 +1053,25 @@ export async function runAgentLoop(
       }
     }
 
-    for (const input of callbacks.takeLiveInputs?.() ?? []) {
+    for (const event of callbacks.takeShellTaskEvents?.() ?? []) {
+      const notice = replUi.notices.shellTask(event);
+      let instruction: string;
+      if (event.status === 'running') {
+        const progress = event.progress ? `${formatDownloadProgress(event.progress)}. ` : '';
+        instruction = event.attention
+          ? `${progress}Download choice for ${event.id}: Ask whether to continue waiting for ${event.id} or stop ${event.id} and download manually. Require the user to include the exact task ID in the choice. Accept only "continue waiting ${event.id}" or "stop and download manually ${event.id}" (Chinese: "继续等待 ${event.id}" or "停止并手动下载 ${event.id}"). Keep the job running while waiting for the user's choice. Stop only after a matching explicit manual choice. If they choose manual download, stop this job and use web_search or web_fetch to find and verify the vendor's official download page before sharing a link. If you cannot verify the source, say so.`
+          : `${progress}Check ${event.id} using shell_status. If it is still running, report any useful progress and return control to the user.`;
+      } else if (event.status === 'completed') {
+        instruction = `Check the final output of ${event.id}. For an installation, verify the installed app or CLI before reporting success.`;
+      } else {
+        instruction = `Report the ${event.status} outcome of ${event.id}. Check the final output when useful. Wait for the user before retrying.`;
+      }
+      messages.push({ role: 'user', name: SHELL_TASK_MESSAGE_NAME, content: `${notice}\nRuntime event for the existing request. ${instruction}` });
+      if (event.status === 'running') callbacks.onNotice?.(notice);
+    }
+
+    const liveInputs = callbacks.takeLiveInputs?.() ?? [];
+    for (const input of liveInputs) {
       const submittedAt = Date.now();
       messages.push({ role: 'user', content: enrichUserInput(input, config), submittedAt });
       callbacks.onLiveInput?.(input, submittedAt);
@@ -892,11 +1080,13 @@ export async function runAgentLoop(
     // 新一轮 LLM 请求开始：通知 UI 进入 thinking（显示 spinner）
     callbacks.onThinkingStart?.();
 
+    const requestMessages = withPlanModePrompt(messages, getMode() === 'plan');
+    const requestTools = getInteractiveTools(config);
     const result = await llmCallOnce(
       model,
       config,
-      messages,
-      tools.length > 0 ? tools : undefined,
+      requestMessages,
+      requestTools.length > 0 ? requestTools : undefined,
       callbacks,
       signal,
       maxTokens,
@@ -1020,6 +1210,7 @@ export async function runAgentLoop(
     // Keep API-reported token usage and call counts for /cost.
     debugLog('Agent Loop — assistant message received', {
       round,
+      mode: getMode(),
       contentLen: (assistantMsg.content || '').length,
       hasToolCalls: !!(assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0),
       toolCallsCount: assistantMsg.tool_calls?.length || 0,
@@ -1029,6 +1220,19 @@ export async function runAgentLoop(
 
     const content = messageTextOf(assistantMsg);
     const toolCalls = assistantMsg.tool_calls || [];
+    const downloadChoice = latestDownloadChoice(messages);
+    if (downloadChoice && !resolvedDownloadChoiceMessages.has(downloadChoice.userMessage)) {
+      resolvedDownloadChoiceMessages.add(downloadChoice.userMessage);
+      const previousSelection = selectedManualDownloadTaskId;
+      selectedManualDownloadTaskId = undefined;
+      if (previousSelection) {
+        callbacks.resolveDownloadChoice?.(previousSelection, 'continue', `superseded:${downloadChoice.choiceId}`);
+      }
+      if (downloadChoice.choice
+        && callbacks.resolveDownloadChoice?.(downloadChoice.eventId, downloadChoice.choice, downloadChoice.choiceId)) {
+        if (downloadChoice.choice === 'manual') selectedManualDownloadTaskId = downloadChoice.eventId;
+      }
+    }
     if (endedEarly || finishReason === 'content_filter') {
       if (content) messages.push({ role: 'assistant', content });
       const reason = endedEarly
@@ -1037,7 +1241,6 @@ export async function runAgentLoop(
       callbacks.onError(new Error(reason));
       return 'failed';
     }
-    if (getMode() === 'plan' && content) lastPlanText = content;
 
     // ── 截断（finish_reason=length）与空回复的根治处理 ─────────────────────────
     // 输出额度由「推理 + 正文」共享：推理过长 → 正文被截断/为空。
@@ -1150,17 +1353,19 @@ export async function runAgentLoop(
 
     if (toolCalls.length === 0) {
       // Models can finish a plan in prose without calling exit_plan_mode.
-      // Offer the same explicit handoff instead of silently ending the Plan turn.
-      if (getMode() === 'plan' && content && !planHandoffRequested) {
+      // Offer the explicit handoff only when the turn actually produced an actionable plan.
+      if (getMode() === 'plan' && content && !planHandoffRequested
+        && shouldOfferPlanHandoff(content, planUpdatedThisTurn || planActionBlockedThisTurn)) {
         planHandoffRequested = true;
-        const decision = await callbacks.onConfirm(buildConfirmInfo('exit_plan_mode', {}, confirmLanguage));
+        const handoff = await confirmPlanImplementation(content);
         if (cancelled()) return 'cancelled';
-        if (decision === 'abort') {
-          callbacks.onError(new Error(replUi.stopped.trim()));
-          return 'cancelled';
+        if (handoff && 'feedback' in handoff) {
+          planHandoffRequested = false;
+          messages.push({ role: 'user', content: planFeedbackMessage(handoff.feedback) });
+          continue;
         }
-        if (decision.startsWith('allow') && getMode() !== 'plan') {
-          beginPlanImplementation(decision === 'allow_clear');
+        if (handoff) {
+          beginPlanImplementation(handoff);
           continue;
         }
         callbacks.onComplete(usage);
@@ -1171,17 +1376,148 @@ export async function runAgentLoop(
         messages.push({ role: 'user', content: '继续执行当前目标；若已完成请调用 goal_complete(reason)。' });
         continue;
       }
+      await learnCollaborationPreference(
+        config, messages, stickyModel, projectPath, sessionId,
+        turnId ?? String(userMsgs.length), lastInput, callbacks, signal,
+      );
       callbacks.onComplete(usage);
       return 'completed';
     }
 
-    // Execute tool calls
+    // Execute tool calls (contiguous agent calls execute concurrently)
     let editWriteSucceeded = false;
     let toolResultChanged = false;
-    for (const tc of toolCalls) {
+    type PendingAgentBatchItem =
+      | { kind: 'settled'; message: Message }
+      | {
+          kind: 'run';
+          tc: (typeof toolCalls)[number];
+          toolName: string;
+          args: Record<string, unknown>;
+          rawArgs: unknown;
+          sig: string;
+          matchedPathRules: typeof pathsRules;
+          execOptions: ToolExecutionOptions;
+        };
+    const parallelAgentBatch: PendingAgentBatchItem[] = [];
+    const applyToolOutcome = (
+      tc: (typeof toolCalls)[number],
+      toolName: string,
+      args: Record<string, unknown>,
+      sig: string,
+      matchedPathRules: typeof pathsRules,
+      result: Awaited<ReturnType<typeof executeToolCall>>,
+      existedBefore = false,
+      originalContent?: string,
+    ): { outMessages: Message[]; outcomeChanged: boolean; executedSuccess: boolean } => {
+      if (!currentPlanPolicy(config) && result.status === 'failed') {
+        recordPitfallHitOnError(result, config, callbacks);
+      }
+      if (toolName === 'update_plan' && result.status === 'executed' && !result.isError
+        && getPlan().some(item => item.status !== 'completed')) {
+        planUpdatedThisTurn = true;
+      }
+      if ((toolName === 'write' || toolName === 'edit') && !result.isError) {
+        editWriteSucceeded = true;
+      }
+      const outcomeChanged = outcomeTracker.changed(sig, !result.isError, result.content);
+      let content = result.content;
+      if (matchedPathRules.length > 0) {
+        for (const r of matchedPathRules) injectedPathRules.add(r.path);
+        const ruleText = matchedPathRules
+          .map((r) => `[路径规则 ${r.label} (${r.level})]\n${r.content}`)
+          .join('\n\n');
+        content = `${ruleText}\n\n${content}`;
+      }
+      if (content.length > toolOutputLimitChars && currentPlanPolicy(config)) {
+        content = content.slice(0, toolOutputLimitChars) + '\n[Tool output truncated in Plan mode.]';
+      } else if (content.length > toolOutputLimitChars) {
+        const refDetail = getToolDetail(toolName, tc.function.arguments);
+        const { refId, summary } = storeRef(
+          content,
+          `Tool ${[toolName, refDetail].filter(Boolean).join(' ')} output (${content.length} chars)`,
+        );
+        content = `[Ref:${refId}] ${summary}`;
+      }
+      const outMessages = toolResultToMessages({
+        toolName,
+        toolCallId: tc.id,
+        content,
+        images: result.images,
+        modelVision: isVisionModel(stickyModel, config),
+      });
+      const executedSuccess = !result.isError && result.status === 'executed';
+      if (result.isError) {
+        callbacks.onToolError(tc.id, toolName, content);
+      } else {
+        const doneDetail = getToolDetail(toolName, tc.function.arguments);
+        let fileChange: FileChange | undefined;
+        if (toolName === 'write' || toolName === 'edit') {
+          try {
+            fileChange = buildFileChange(toolName, args, existedBefore, originalContent) ?? undefined;
+          } catch { /* 安全保险：卡片构建失败 → 无卡片 */ }
+        }
+        callbacks.onToolDone(tc.id, toolName, doneDetail, content, fileChange);
+      }
+      return { outMessages, outcomeChanged, executedSuccess };
+    };
+    const flushParallelAgentBatch = async (): Promise<'ok' | 'cancelled'> => {
+      if (parallelAgentBatch.length === 0) return 'ok';
+      const batch = parallelAgentBatch.splice(0);
+      const outcomes = await Promise.all(batch.map(async (item) => {
+        if (item.kind === 'settled') {
+          return { outMessages: [item.message] as Message[], observe: undefined as undefined | { toolName: string; args: Record<string, unknown>; executedSuccess: boolean; outcomeChanged: boolean } };
+        }
+        try {
+          const result = await executeToolCall(item.toolName, item.rawArgs, item.execOptions);
+          if (cancelled()) return null;
+          const applied = applyToolOutcome(item.tc, item.toolName, item.args, item.sig, item.matchedPathRules, result);
+          return {
+            outMessages: applied.outMessages,
+            observe: {
+              toolName: item.toolName,
+              args: item.args,
+              executedSuccess: applied.executedSuccess,
+              outcomeChanged: applied.outcomeChanged,
+            },
+          };
+        } catch (err) {
+          if (cancelled()) return null;
+          const errorMsg = `${(err as Error).message}`;
+          const outcomeChanged = outcomeTracker.changed(item.sig, false, errorMsg);
+          callbacks.onToolError(item.tc.id, item.toolName, errorMsg);
+          return {
+            outMessages: [{ role: 'tool', content: errorMsg, tool_call_id: item.tc.id, name: item.toolName } as Message],
+            observe: { toolName: item.toolName, args: item.args, executedSuccess: false, outcomeChanged },
+          };
+        }
+      }));
+      if (cancelled() || outcomes.some(o => o === null)) return 'cancelled';
+      for (const entry of outcomes) {
+        if (!entry) continue;
+        messages.push(...entry.outMessages);
+        if (entry.observe) {
+          if (entry.observe.outcomeChanged) toolResultChanged = true;
+          progressCheck.observe(entry.observe.toolName, entry.observe.args, entry.observe.executedSuccess);
+        }
+      }
+      return 'ok';
+    };
+    for (const [toolIndex, tc] of toolCalls.entries()) {
       if (cancelled()) return 'cancelled';
 
       const toolName = tc.function.name;
+      const inAgentBatch = toolName === 'agent'
+        && (parallelAgentBatch.length > 0 || toolCalls[toolIndex + 1]?.function.name === 'agent');
+      const isLastInAgentBatch = inAgentBatch && toolCalls[toolIndex + 1]?.function.name !== 'agent';
+      const recordRejectedTool = async (message: Message): Promise<'ok' | 'cancelled'> => {
+        if (!inAgentBatch) {
+          messages.push(message);
+          return 'ok';
+        }
+        parallelAgentBatch.push({ kind: 'settled', message });
+        return isLastInAgentBatch ? flushParallelAgentBatch() : 'ok';
+      };
       const tool = getTool(toolName);
       let args: Record<string, unknown> = {};
       let rawArgs: unknown;
@@ -1205,10 +1541,132 @@ export async function runAgentLoop(
 
       const workspace = process.cwd();
       const basePermissions = interactivePermissions(config);
+      if (toolName === ASK_USER_QUESTION_TOOL) {
+        const parsed = parseUserQuestions(rawArgs);
+        if ('error' in parsed) {
+          messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: parsed.error });
+          callbacks.onToolError(tc.id, toolName, parsed.error);
+          continue;
+        }
+        if (basePermissions.deny.includes(toolName) || !callbacks.onConfirm) {
+          const reason = 'Interactive user prompt is unavailable in this execution context.';
+          messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: reason });
+          callbacks.onToolError(tc.id, toolName, reason);
+          continue;
+        }
+        let choice: unknown;
+        try {
+          choice = await callbacks.onConfirm({
+            language: confirmLanguage,
+            toolName,
+            description: parsed.questions.map(q => q.header).join(', '),
+            kind: 'question',
+            paths: [],
+            command: '',
+            prefix: '',
+            questions: parsed.questions,
+          });
+        } catch {
+          choice = undefined;
+        }
+        if (cancelled() || choice === 'abort') return 'cancelled';
+        if (typeof choice === 'string' && choice.startsWith('answers:')) {
+          const payload = choice.slice('answers:'.length);
+          const planHint = getMode() === 'plan'
+            ? '\n\n[PLAN MODE] Incorporate these decisions. If no key ambiguities remain, present the finalized plan with no unresolved questions and call exit_plan_mode.'
+            : '';
+          const resultText = `User answers:\n${payload}${planHint}`;
+          messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: resultText });
+          callbacks.onToolDone(tc.id, toolName, detail);
+          toolResultChanged = true;
+          continue;
+        }
+        const declined = 'User declined to answer the questions.';
+        messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: declined });
+        callbacks.onToolDone(tc.id, toolName, detail);
+        continue;
+      }
+      if (toolName === 'exit_plan_mode') {
+        const files: Array<string | undefined> = Array.isArray(args.write_files) ? args.write_files.map(file =>
+          typeof file === 'string' && file.trim() ? canonicalizePermissionPath(expandHome(file), workspace) : undefined) : [];
+        const eligible = getMode() === 'plan' && !planHandoffRequested
+          && !basePermissions.deny.includes(toolName) && rawArgs !== null
+          && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+          && Object.keys(args).every(key => key === 'write_files')
+          && (args.write_files === undefined || (Array.isArray(args.write_files) && files.every(file => file !== undefined)));
+        if (!eligible) {
+          const reason = 'Request the Plan handoff once per Plan turn. Supply only an optional list of exact write_files paths.';
+          messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: reason });
+          callbacks.onToolError(tc.id, toolName, reason);
+          continue;
+        }
+        planHandoffRequested = true;
+        const handoff = await confirmPlanImplementation(content, {
+          files: files.flatMap(file => file === undefined ? [] : [file]), actions: [],
+        });
+        if (cancelled()) return 'cancelled';
+        const feedback = handoff && 'feedback' in handoff ? handoff.feedback : undefined;
+        const mode = handoff && 'mode' in handoff ? handoff : undefined;
+        const outcome = mode ? 'Plan implementation approved.'
+          : feedback !== undefined ? planFeedbackMessage(feedback)
+          : 'Plan implementation was not approved.';
+        messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: outcome });
+        for (const pending of toolCalls.slice(toolIndex + 1)) {
+          messages.push({
+            role: 'tool', name: pending.function.name, tool_call_id: pending.id,
+            content: 'This tool call was deferred until after the Plan handoff. Request it again if needed.',
+          });
+        }
+        callbacks.onToolDone(tc.id, toolName, outcome);
+        recordAudit(toolName, {}, 'plan-handoff', mode ? 'allowed' : 'denied', config);
+        if (mode) {
+          beginPlanImplementation(mode);
+          continue rounds;
+        }
+        if (feedback !== undefined) {
+          planHandoffRequested = false;
+          continue rounds;
+        }
+        callbacks.onComplete(usage);
+        return 'completed';
+      }
       const command = typeof args.command === 'string' ? args.command : '';
       const shellArgsValid = toolName !== 'shell' || !!tool && validateToolArguments(tool.inputSchema, rawArgs).valid;
+      let downloadCommandDirectory: string | undefined;
+      let downloadProgressPath: string | undefined;
+      if (toolName === 'shell' && args.download_progress !== undefined && shellArgsValid) {
+        downloadCommandDirectory = resolve(workspace, typeof args.cwd === 'string' ? args.cwd : '.');
+        if (hasRemoteDownloadPathRedirect(downloadCommandDirectory)) {
+          const reason = 'Download progress was blocked because the command directory resolves through a remote path.';
+          messages.push({ role: 'tool', content: reason, tool_call_id: tc.id, name: toolName });
+          callbacks.onToolError(tc.id, toolName, reason);
+          recordAudit(toolName, args, 'download-path-confirmation', 'blocked', config);
+          continue;
+        }
+        downloadProgressPath = resolveDownloadProgressConfirmationPath(args.download_progress, downloadCommandDirectory);
+        if (!downloadProgressPath) {
+          const reason = 'Download progress was blocked because its file path is invalid or protected.';
+          messages.push({ role: 'tool', content: reason, tool_call_id: tc.id, name: toolName });
+          callbacks.onToolError(tc.id, toolName, reason);
+          recordAudit(toolName, args, 'download-path-confirmation', 'blocked', config);
+          continue;
+        }
+      }
       const preparedCommand = toolName === 'shell' && shellArgsValid ? prepareShellCommand(args, workspace, projectPath) : undefined;
       const highRiskHit = toolName === 'shell' ? isHighRiskCommand(command, preparedCommand) : null;
+      if (args.download_progress !== undefined && downloadCommandDirectory) {
+        downloadProgressPath = resolveDownloadProgressConfirmationPath(
+          args.download_progress, preparedCommand?.cwd ?? downloadCommandDirectory,
+        );
+        if (!downloadProgressPath) {
+          const reason = 'Download progress was blocked because its resolved file path is invalid or protected.';
+          messages.push({ role: 'tool', content: reason, tool_call_id: tc.id, name: toolName });
+          callbacks.onToolError(tc.id, toolName, reason);
+          recordAudit(toolName, args, 'download-path-confirmation', 'blocked', config);
+          continue;
+        }
+      }
+      let downloadProgressPathApproval: DownloadProgressPathApproval | undefined;
       // Denials take precedence over both prompts and read-only authorization.
       if (!tool || basePermissions.deny.includes(toolName) || !shellArgsValid) {
         if (highRiskHit) recordAudit(toolName, args, 'high-risk', 'blocked', config);
@@ -1216,22 +1674,26 @@ export async function runAgentLoop(
           permissions: basePermissions,
           cwd: workspace,
           auditEnabled: config.actionSafety?.auditEnabled,
+          memoryAutoSave: config.memory?.autoSave ?? true,
           signal,
         });
         if (cancelled()) return 'cancelled';
-        messages.push({
+        callbacks.onToolError(tc.id, toolName, result.content);
+        if (await recordRejectedTool({
           role: 'tool',
           content: result.content,
           tool_call_id: tc.id,
           name: toolName,
-        });
-        callbacks.onToolError(tc.id, toolName, result.content);
+        }) === 'cancelled') return 'cancelled';
         continue;
       }
 
       let approvedThisCall = false;
+      let planMcpApprovedOnce = false;
+      let rememberedRuleId: string | undefined;
 
-      const planMode = getMode() === 'plan';
+      const planPolicy = currentPlanPolicy(config);
+      const planMode = planPolicy !== undefined;
       const sensitiveInPlan = toolName === 'shell' && planMode && isPlanSensitiveCommand(command);
       const readOnlyCandidate = toolName === 'shell' && !sensitiveInPlan && !highRiskHit
         ? prepareReadOnlyShell(args, workspace, config.planMode?.readonlyCommands)
@@ -1239,24 +1701,105 @@ export async function runAgentLoop(
       const readOnlyShell = readOnlyCandidate && await canExecuteReadOnlyShell(readOnlyCandidate, args, workspace, signal)
         ? readOnlyCandidate : undefined;
       if (cancelled()) return 'cancelled';
-      if (isPlanBlocked(toolName) && !readOnlyShell) {
-        const blockReason = toolName === 'shell'
-          ? (sensitiveInPlan ? 'Sensitive shell command denied. ' : 'Shell command could not be verified as read-only. ') +
-            'Use read, search, glob, or web_fetch, or retry with supported read-only commands joined by &&.'
-          : 'Tool "' + toolName + '" blocked in read-only plan mode.';
-        messages.push({
-          role: 'tool',
-          content: '[PLAN MODE] ' + blockReason,
-          tool_call_id: tc.id,
-          name: toolName,
+      const scoped = scopedToolPermission(tool, args, workspace, ruleContext);
+      if (planPolicy
+        && !isPlanToolAllowed(toolName, args, workspace, planPolicy, readOnlyShell, tool.annotations?.destructiveHint)) {
+        const canPromptPlanMcp = toolName.startsWith('mcp__')
+          && !tool.annotations?.destructiveHint
+          && !basePermissions.deny.includes(toolName)
+          && scoped.status !== 'error'
+          && !(scoped.status === 'matched' && scoped.effect === 'deny');
+        if (canPromptPlanMcp) {
+          const mcpConfirm = {
+            ...buildConfirmInfo(toolName, args, confirmLanguage),
+            kind: 'plan-mcp' as const,
+          };
+          const mcpResult = await callbacks.onConfirm(mcpConfirm);
+          if (cancelled() || mcpResult === 'abort') return 'cancelled';
+          if (mcpResult === 'trust_plan_mcp') {
+            try {
+              trustPlanReadOnlyMcpTool(toolName, config);
+              callbacks.onNotice?.(replUi.notices.trustedPlanMcpSaved(toolName));
+            } catch {
+              callbacks.onNotice?.(replUi.notices.trustedPlanMcpFailed);
+            }
+            planMcpApprovedOnce = true;
+            approvedThisCall = true;
+          } else if (mcpResult === 'allow') {
+            planMcpApprovedOnce = true;
+            approvedThisCall = true;
+          } else if (mcpResult.startsWith('deny_feedback:')) {
+            const feedback = mcpResult.slice('deny_feedback:'.length);
+            callbacks.onToolError(tc.id, toolName, 'denied (user feedback)');
+            recordAudit(toolName, args, 'plan-mode', 'denied', config);
+            if (await recordRejectedTool({
+              role: 'tool',
+              content: `Tool execution denied by user in Plan mode. User feedback: ${feedback}`,
+              tool_call_id: tc.id,
+              name: toolName,
+            }) === 'cancelled') return 'cancelled';
+            continue;
+          } else {
+            planActionBlockedThisTurn = true;
+            callbacks.onToolError(tc.id, toolName, 'blocked (plan mode)');
+            recordAudit(toolName, args, 'plan-mode', 'blocked', config);
+            if (await recordRejectedTool({
+              role: 'tool',
+              content: `[PLAN MODE] Tool "${toolName}" blocked in read-only plan mode.`,
+              tool_call_id: tc.id,
+              name: toolName,
+            }) === 'cancelled') return 'cancelled';
+            continue;
+          }
+        } else {
+          planActionBlockedThisTurn = true;
+          const blockReason = toolName === 'shell'
+            ? (sensitiveInPlan ? 'Sensitive shell command denied. ' : 'Shell command could not be verified as read-only. ') +
+              'Use read, search, glob, or web_fetch, or retry with supported read-only commands joined by && or |.'
+            : 'Tool "' + toolName + '" blocked in read-only plan mode.';
+          callbacks.onToolError(tc.id, toolName, 'blocked (plan mode)');
+          recordAudit(toolName, args, highRiskHit ? 'high-risk' : 'plan-mode', 'blocked', config);
+          if (await recordRejectedTool({
+            role: 'tool',
+            content: '[PLAN MODE] ' + blockReason,
+            tool_call_id: tc.id,
+            name: toolName,
+          }) === 'cancelled') return 'cancelled';
+          continue;
+        }
+      }
+
+      if (scoped.status === 'error' || (scoped.status === 'matched' && scoped.effect === 'deny')) {
+        const result = await executeToolCall(toolName, rawArgs, {
+          permissions: basePermissions, cwd: workspace, ruleContext,
+          planPolicy: () => {
+          const active = currentPlanPolicy(config);
+          if (!active || !planMcpApprovedOnce) return active;
+          return {
+            ...active,
+            trustedMcpTools: [...new Set([...(active.trustedMcpTools ?? []), toolName])],
+          };
+        }, readOnlyShell,
+          auditEnabled: config.actionSafety?.auditEnabled, signal,
+          // A rule changed while resolving this call. Require a fresh proposal.
+          additionalDecision: () => 'deny',
         });
-        callbacks.onToolError(tc.id, toolName, 'blocked (plan mode)');
-        recordAudit(toolName, args, highRiskHit ? 'high-risk' : 'plan-mode', 'blocked', config);
+        callbacks.onToolError(tc.id, toolName, result.content);
+        if (await recordRejectedTool({ role: 'tool', name: toolName, tool_call_id: tc.id, content: result.content }) === 'cancelled') return 'cancelled';
+        continue;
+      }
+
+      const pitfallBlock = currentPlanPolicy(config) ? null : checkHardPitfall(toolName, args, workspace);
+      if (pitfallBlock) {
+        callbacks.onToolError(tc.id, toolName, 'blocked (pitfall hard constraint)');
+        recordAudit(toolName, args, 'pitfall', 'blocked', config);
+        if (await recordRejectedTool({ role: 'tool', content: pitfallBlock, tool_call_id: tc.id, name: toolName }) === 'cancelled') return 'cancelled';
         continue;
       }
 
       // 高危命令预检（§11：独立于权限模式与 bypass；默认 deny 硬拦截，
       // actionSafety.highRiskActions=confirm 时输入确认短语放行一次）
+      let highRiskConfirmed = false;
       if (highRiskHit) {
         const safety = config.actionSafety ?? { highRiskActions: 'deny' as const, confirmPhrase: 'yes', protectedPaths: [], auditEnabled: true };
         if (safety.highRiskActions === 'confirm') {
@@ -1281,6 +1824,7 @@ export async function runAgentLoop(
             continue;
           }
           // 短语正确：放行一次，继续走后续权限门
+          highRiskConfirmed = true;
           recordAudit(toolName, args, 'high-risk', 'allowed', config);
         } else {
           messages.push({
@@ -1297,7 +1841,7 @@ export async function runAgentLoop(
 
       let shellApproval: ToolExecutionOptions['shellApproval'];
       let scope: PreparedShellCommand | undefined;
-      if (toolName === 'shell' && !readOnlyShell && !planMode && !highRiskHit
+      if (toolName === 'shell' && scoped.status === 'no-match' && !readOnlyShell && !planMode && !highRiskHit
         && needsConfirmation(toolName, basePermissions, tool.annotations)) {
         scope = preparedCommand;
         const prepared = scope;
@@ -1314,13 +1858,77 @@ export async function runAgentLoop(
         }
       }
 
-      const permissions = permissionsForToolCall(toolName, args, basePermissions, !!(readOnlyShell || shellApproval));
-      // Plan handoff requires an explicit choice regardless of grants.
-      if (toolName === 'exit_plan_mode' || needsConfirmation(toolName, permissions, tool.annotations)) {
-        const confirmInfo = buildConfirmInfo(toolName, args, confirmLanguage, scope);
-        if (toolName === 'exit_plan_mode') planHandoffRequested = true;
+      let permissions = permissionsForToolCall(toolName, args, basePermissions, !!(readOnlyShell || shellApproval));
+      const selectedDownloadStop = toolName === 'shell_kill'
+        && typeof args.id === 'string' && args.id === selectedManualDownloadTaskId;
+      if (selectedDownloadStop) permissions = allowTool(permissions, toolName);
+      let assessment: AssessmentResult | undefined;
+      const scopedAsk = scoped.status === 'matched' && scoped.effect === 'ask';
+      const scopedAllow = scoped.status === 'matched' && scoped.effect === 'allow' && !tool.annotations?.destructiveHint;
+      const unresolved = needsConfirmation(toolName, permissions, tool.annotations)
+        || (toolName === 'memory_save' && memorySaveDecision(config.memory?.autoSave ?? true) !== 'allow');
+      if (!planMode && permissions.mode === 'auto' && scoped.status === 'no-match' && unresolved && !highRiskHit
+        && (toolName === 'write' || toolName === 'edit') && validateToolArguments(tool.inputSchema, rawArgs).valid) {
+        assessment = await assessToolAction({
+          config, model: stickyModel, task: lastInput, toolName, args, project: projectPath, cwd: workspace, signal,
+        });
+        if (cancelled()) return 'cancelled';
+        if (assessment.source === 'classifier-unavailable') callbacks.onNotice?.(replUi.permissions.autoUnavailable);
+      }
+      if (assessment?.effect === 'deny') {
+        const reason = 'Auto permission assessment denied this action.';
+        messages.push({ role: 'tool', name: toolName, tool_call_id: tc.id, content: reason });
+        callbacks.onToolError(tc.id, toolName, reason);
+        recordAudit(toolName, args, assessment.source, 'blocked', config);
+        continue;
+      }
+      if ((!planMode && (scopedAsk || (unresolved && !scopedAllow && assessment?.effect !== 'allow')))
+        || !!downloadProgressPath) {
+        const confirmInfo = buildConfirmInfo(
+          toolName, args, confirmLanguage, scope, downloadProgressPath,
+        );
+        if (!scopedAsk && !downloadProgressPath && !tool.annotations?.destructiveHint && toolName !== 'memory_save') {
+          if ((toolName === 'write' || toolName === 'edit') && typeof args.file_path === 'string') {
+            const path = canonicalizePermissionPath(expandHome(args.file_path), workspace);
+            if (path && isPathSafe(path).safe && !isProtectedPath(path).blocked) {
+              confirmInfo.rememberMatcher = { kind: 'path', toolName, path };
+            }
+          } else if (tool.mcp) {
+            confirmInfo.rememberMatcher = { kind: 'mcp', ...tool.mcp };
+          }
+        }
         let result = await callbacks.onConfirm(confirmInfo);
         if (cancelled()) return 'cancelled';
+        const remembered = /^remember:(session|project|user):(exact|prefix:([1-9][0-9]*)|target)$/u.exec(result);
+        if (remembered) {
+          const [, savedScope, kind, argumentCount] = remembered;
+          let matcher: PermissionMatcher | undefined;
+          if (kind === 'target') {
+            matcher = confirmInfo.rememberMatcher;
+            if (matcher?.kind === 'path' && (typeof args.file_path !== 'string'
+              || canonicalizePermissionPath(expandHome(args.file_path), workspace) !== matcher.path)) matcher = undefined;
+          } else if (!downloadProgressPath && scope && verifyShellCommand(scope, args, workspace)) {
+            const details = { cwd: scope.cwd, executable: scope.file, identity: scope.identity };
+            const count = Number(argumentCount);
+            if (kind === 'exact') matcher = { kind: 'shell-exact', ...details, argv: [...scope.argv] };
+            else if (count <= scope.argv.length) matcher = { kind: 'shell-prefix', ...details, argvPrefix: scope.argv.slice(0, count) };
+          }
+          try {
+            if (!matcher || (savedScope !== 'session' && savedScope !== 'project' && savedScope !== 'user')) {
+              throw new Error('Invalid remembered rule');
+            }
+            const rule = await rememberPermission(savedScope, matcher, projectPath);
+            rememberedRuleId = rule.id;
+            callbacks.onNotice?.(replUi.notices.permissionSaved(rule.id, savedScope));
+            // Recheck the stored rule and the approved target in the executor.
+            if (scope) shellApproval = { source: 'manual', command: scope };
+            result = 'allow';
+          } catch {
+            callbacks.onNotice?.(replUi.notices.permissionSaveFailed);
+            result = await callbacks.onConfirm(buildConfirmInfo(toolName, args, confirmLanguage, undefined, downloadProgressPath));
+            if (result !== 'allow' && result !== 'abort' && !result.startsWith('deny')) result = 'deny';
+          }
+        }
         if (result === 'remember_exact' || result.startsWith('remember_prefix:') || result === 'allow_prefix') {
           const prefixLength = result.startsWith('remember_prefix:') ? Number(result.slice('remember_prefix:'.length)) : undefined;
           try {
@@ -1336,7 +1944,9 @@ export async function runAgentLoop(
             }
           } catch {
             callbacks.onNotice?.(replUi.notices.saveShellGrantFailed);
-            result = await callbacks.onConfirm(buildConfirmInfo(toolName, args, confirmLanguage));
+            result = await callbacks.onConfirm(buildConfirmInfo(
+              toolName, args, confirmLanguage, undefined, downloadProgressPath,
+            ));
             if (result !== 'allow' && result !== 'abort' && !result.startsWith('deny')) result = 'deny';
           }
         }
@@ -1349,11 +1959,6 @@ export async function runAgentLoop(
           return 'cancelled';
         }
 
-        if (toolName === 'exit_plan_mode' && result === 'allow_clear' && getMode() !== 'plan') {
-          beginPlanImplementation(true);
-          continue rounds;
-        }
-
         if (result === 'allow_session' && confirmInfo.kind === 'external') sessionAllow.add(toolName);
         if (result === 'deny_session') sessionDeny.add(toolName);
         if (result === 'allow_paths') {
@@ -1363,28 +1968,34 @@ export async function runAgentLoop(
         // 把用户的指导反馈给模型，让它调整行为后继续。
         if (result.startsWith('deny_feedback:')) {
           const feedback = result.slice('deny_feedback:'.length).trim();
-          messages.push({
+          callbacks.onToolError(tc.id, toolName, 'denied (user feedback)');
+          recordAudit(toolName, args, scopedAsk ? 'scoped-rule-ask' : toolName === 'shell' ? 'shell-manual' : 'confirm',
+            'denied', config, scopedAsk ? scoped.ruleId : undefined);
+          if (await recordRejectedTool({
             role: 'tool',
             content: feedback
               ? `Permission denied. User feedback: ${feedback}`
               : 'Permission denied',
             tool_call_id: tc.id,
             name: toolName,
-          });
-          callbacks.onToolError(tc.id, toolName, 'denied (user feedback)');
-          recordAudit(toolName, args, toolName === 'shell' ? 'shell-manual' : 'confirm', 'denied', config);
+          }) === 'cancelled') return 'cancelled';
           continue;
         }
 
-        if (result.startsWith('deny') || result === 'deny_session') {
-          messages.push({
+        const approved = result === 'allow'
+          || (result === 'allow_session' && confirmInfo.kind === 'external')
+          || (result === 'allow_paths' && (confirmInfo.kind === 'create' || confirmInfo.kind === 'edit'))
+          || ((result === 'allow_prefix' || result === 'remember_exact' || result.startsWith('remember_prefix:')) && !!shellApproval);
+        if (!approved) {
+          callbacks.onToolError(tc.id, toolName, `denied (${result})`);
+          recordAudit(toolName, args, scopedAsk ? 'scoped-rule-ask' : toolName === 'shell' ? 'shell-manual' : 'confirm',
+            'denied', config, scopedAsk ? scoped.ruleId : undefined);
+          if (await recordRejectedTool({
             role: 'tool',
             content: `Permission denied: ${result}`,
             tool_call_id: tc.id,
             name: toolName,
-          });
-          callbacks.onToolError(tc.id, toolName, `denied (${result})`);
-          recordAudit(toolName, args, toolName === 'shell' ? 'shell-manual' : 'confirm', 'denied', config);
+          }) === 'cancelled') return 'cancelled';
           continue;
         }
         // 确认放行（allow / allow_session / allow_paths / allow_prefix）
@@ -1392,15 +2003,36 @@ export async function runAgentLoop(
         if (toolName === 'shell') shellApproval ??= { source: 'manual' };
       }
 
-      // Pitfall check before destructive actions
-      const pitfallBlock = checkPitfalls(toolName, args);
-      if (pitfallBlock) {
-        messages.push({
-          role: 'tool', content: pitfallBlock, tool_call_id: tc.id, name: toolName,
-        });
-        callbacks.onToolError(tc.id, toolName, 'blocked (pitfall hard constraint)');
-        recordAudit(toolName, args, 'pitfall', 'blocked', config);
-        continue;
+      if (toolName === 'shell' && args.download_progress !== undefined && downloadCommandDirectory) {
+        downloadProgressPathApproval = createDownloadProgressPathApproval(
+          args.download_progress, preparedCommand?.cwd ?? downloadCommandDirectory,
+        );
+        if (!downloadProgressPathApproval) {
+          const reason = 'Download progress was blocked because its file path could not be safely pinned after confirmation.';
+          messages.push({ role: 'tool', content: reason, tool_call_id: tc.id, name: toolName });
+          callbacks.onToolError(tc.id, toolName, reason);
+          recordAudit(toolName, args, 'download-path-confirmation', 'blocked', config);
+          continue;
+        }
+        if (downloadProgressPathApproval.path !== downloadProgressPath) {
+          const canonicalConfirmation = await callbacks.onConfirm(buildConfirmInfo(
+            toolName, args, confirmLanguage, scope, downloadProgressPathApproval.path,
+          ));
+          if (cancelled()) return 'cancelled';
+          if (canonicalConfirmation === 'abort') {
+            cleanIncompleteToolCalls(messages);
+            callbacks.onError(new Error(replUi.stopped.trim()));
+            return 'cancelled';
+          }
+          if (canonicalConfirmation !== 'allow') {
+            const reason = `Permission denied: ${canonicalConfirmation}`;
+            messages.push({ role: 'tool', content: reason, tool_call_id: tc.id, name: toolName });
+            callbacks.onToolError(tc.id, toolName, reason);
+            recordAudit(toolName, args, 'download-path-confirmation', 'denied', config);
+            continue;
+          }
+          downloadProgressPath = downloadProgressPathApproval.path;
+        }
       }
 
       // C3 paths: 条件规则（pre-tool 判定）：本轮触及文件命中 paths 声明时，
@@ -1430,18 +2062,52 @@ export async function runAgentLoop(
 
       const activities = toolName === 'shell' ? shellActivities(String(args.command || ''))
         : toolName === 'shell_status' ? backgroundActivities.get(String(args.id || '')) ?? [] : [];
-      try {
-        const sig = computeToolSig(toolName, tc.function.arguments);
-        if (activities.length && toolName === 'shell') callbacks.onShellActivity?.({ id: tc.id, activities, phase: 'started' });
-        const result = await executeToolCall(toolName, rawArgs, {
-          permissions: approvedThisCall ? allowTool(permissions, toolName) : permissions,
-          cwd: workspace,
-          readOnlyShell,
-          shellApproval,
-          auditEnabled: config.actionSafety?.auditEnabled,
-          signal,
-          approve: approvedThisCall ? async () => true : undefined,
+      const sig = computeToolSig(toolName, tc.function.arguments);
+      const execOptions: ToolExecutionOptions = {
+        permissions: approvedThisCall ? allowTool(permissions, toolName) : permissions,
+        cwd: workspace,
+        readOnlyShell,
+        planPolicy: () => {
+          const active = currentPlanPolicy(config);
+          if (!active || !planMcpApprovedOnce) return active;
+          return {
+            ...active,
+            trustedMcpTools: [...new Set([...(active.trustedMcpTools ?? []), toolName])],
+          };
+        },
+        ruleContext,
+        autoAssessment: assessment,
+        shellApproval,
+        onBackgroundShellTask: args.notify_on_completion === true || args.download_progress !== undefined
+          ? callbacks.onBackgroundShellTask : undefined,
+        shellTaskOwner: callbacks.shellTaskOwner?.(),
+        downloadProgressPathApproval,
+        auditEnabled: config.actionSafety?.auditEnabled,
+        memoryAutoSave: config.memory?.autoSave ?? true,
+        highRiskConfirmed,
+        signal,
+        approve: approvedThisCall ? async () => true : undefined,
+        additionalDecision: async (name, callArgs) => {
+          if (rememberedRuleId) {
+            const confirmed = scopedToolPermission(tool, callArgs, workspace, ruleContext);
+            if (confirmed.status !== 'matched' || confirmed.effect !== 'allow') return 'deny';
+          }
+          if (name !== 'shell_kill' || typeof callArgs.id !== 'string') return 'allow';
+          if (selectedManualDownloadTaskId && callArgs.id !== selectedManualDownloadTaskId) return 'deny';
+          const decision = await callbacks.authorizeDownloadStop?.(callArgs.id, selectedManualDownloadTaskId);
+          return decision ?? (selectedManualDownloadTaskId === callArgs.id ? 'deny' : 'allow');
+        },
+      };
+      if (inAgentBatch) {
+        parallelAgentBatch.push({
+          kind: 'run', tc, toolName, args, rawArgs, sig, matchedPathRules, execOptions,
         });
+        if (isLastInAgentBatch && await flushParallelAgentBatch() === 'cancelled') return 'cancelled';
+        continue;
+      }
+      try {
+        if (activities.length && toolName === 'shell') callbacks.onShellActivity?.({ id: tc.id, activities, phase: 'started' });
+        const result = await executeToolCall(toolName, rawArgs, execOptions);
         if (cancelled()) return 'cancelled';
         const backgroundId = result.content.match(/still running in the background \(id: (bg-[^)]+)\)/)?.[1];
         if (backgroundId && activities.length) backgroundActivities.set(backgroundId, activities);
@@ -1449,62 +2115,12 @@ export async function runAgentLoop(
           id: tc.id, activities, phase: 'finished', output: result.content,
           failed: !!result.isError || result.status !== 'executed',
         });
-        // 坑命中反馈：失败错误匹配已知 trigger → hits+1（§14 反馈闭环）
-        recordPitfallHitOnError(result, config, callbacks);
-
-        // 真实进展信号：edit/write 成功；结果相对上一次同签名调用有变化
-        if ((toolName === 'write' || toolName === 'edit') && !result.isError) {
-          editWriteSucceeded = true;
-        }
-        if (outcomeTracker.changed(sig, !result.isError, result.content)) {
-          toolResultChanged = true;
-        }
-
-        let content = result.content;
-        // paths: 条件规则命中 → 注入（在截断之前：规则文字必须留在头部可见区）
-        if (matchedPathRules.length > 0) {
-          for (const r of matchedPathRules) injectedPathRules.add(r.path);
-          const ruleText = matchedPathRules
-            .map((r) => `[路径规则 ${r.label} (${r.level})]\n${r.content}`)
-            .join('\n\n');
-          content = `${ruleText}\n\n${content}`;
-        }
-        if (content.length > toolOutputLimitChars) {
-          const refDetail = getToolDetail(toolName, tc.function.arguments);
-          const { refId, summary } = storeRef(
-            content,
-            `Tool ${[toolName, refDetail].filter(Boolean).join(' ')} output (${content.length} chars)`,
-          );
-          content = `[Ref:${refId}] ${summary}`;
-        }
-
-        // 视觉模型 + 工具携带图片 → 追加 image_url 内容块（toolResultToMessages 展开）
-        messages.push(...toolResultToMessages({
-          toolName,
-          toolCallId: tc.id,
-          content,
-          images: result.images,
-          modelVision: isVisionModel(stickyModel, config),
-        }));
-
-        progressCheck.observe(toolName, args, !result.isError && result.status === 'executed');
-        if (result.isError) {
-          callbacks.onToolError(tc.id, toolName, content);
-        } else {
-          const doneDetail = getToolDetail(toolName, tc.function.arguments);
-          // 文件变更卡片（纯 UI 数据）：构建抛错时静默降级为无卡片，
-          // 等价于旧行为，工具循环与消息序列不受任何影响。
-          let fileChange: FileChange | undefined;
-          if (toolName === 'write' || toolName === 'edit') {
-            try {
-              fileChange = buildFileChange(toolName, args, existedBefore, originalContent) ?? undefined;
-            } catch { /* 安全保险：卡片构建失败 → 无卡片 */ }
-          }
-          callbacks.onToolDone(tc.id, toolName, doneDetail, content, fileChange);
-        }
+        const applied = applyToolOutcome(tc, toolName, args, sig, matchedPathRules, result, existedBefore, originalContent);
+        if (applied.outcomeChanged) toolResultChanged = true;
+        messages.push(...applied.outMessages);
+        progressCheck.observe(toolName, args, applied.executedSuccess);
       } catch (err) {
         if (cancelled()) return 'cancelled';
-        const sig = computeToolSig(toolName, tc.function.arguments);
         const errorMsg = `${(err as Error).message}`;
         if (activities.length) callbacks.onShellActivity?.({
           id: tc.id, activities, phase: 'finished', output: errorMsg, failed: true,
@@ -1522,7 +2138,7 @@ export async function runAgentLoop(
     }
 
     // goal 模式：模型调用 goal_complete 即达成（下一轮无工具调用时收尾给出最终总结）
-    if (goalMode && toolCalls.some((tc) => tc.function.name === 'goal_complete')) {
+    if (!currentPlanPolicy(config) && goalMode && toolCalls.some((tc) => tc.function.name === 'goal_complete')) {
       goalAchieved = true;
       callbacks.onNotice?.(replUi.notices.goalCompleting);
     }

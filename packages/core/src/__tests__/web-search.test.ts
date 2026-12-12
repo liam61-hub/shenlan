@@ -49,7 +49,7 @@ describe('web_search — 原生搜索适配器（deepseek / qwen）+ Tavily fall
   function writeGlobalConfig(patch: Record<string, unknown>): void {
     writeFileSync(join(globalDir, 'config.json'), JSON.stringify({
       model: { baseUrl: '', apiKey: '', model: 'deepseek-v4-flash', maxTokens: 8192 },
-      permissions: { mode: 'default', allow: ['read', 'search'], deny: [] },
+      permissions: { mode: 'auto', allow: ['read', 'search'], deny: [] },
       skills: [],
       mcpServers: [],
       ...patch,
