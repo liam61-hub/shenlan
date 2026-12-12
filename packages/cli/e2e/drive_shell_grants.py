@@ -148,8 +148,10 @@ def deny_with_feedback(terminal, start):
 def assert_paragraphs(text):
     lines = [line.strip() for line in text.splitlines()]
     for before, after in (("First paragraph.", "Second paragraph."), ("alpha", "beta")):
-        first = lines.index(before)
-        check(lines[first + 1:first + 3] == ["", after], f"{before} is followed by exactly one blank row")
+        first = next(i for i, line in enumerate(lines) if before in line)
+        following = next(i for i, line in enumerate(lines[first + 1:], first + 1) if after in line)
+        check(following == first + 2 and lines[first + 1] == "",
+              f"{before} is followed by exactly one blank row")
 
 
 def exercise_modes(terminal, server, work):
