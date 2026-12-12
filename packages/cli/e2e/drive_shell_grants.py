@@ -296,9 +296,9 @@ def exercise_grants(root, node, work, source, home, server):
     with captured_terminal(root / "grants-scope-first", *args, []) as terminal:
         start = invoke(terminal, "scopefirst")
         approve(terminal, start, b"r")
-        terminal.wait_for('"test" "--" "scoped"', start)
-        terminal.send(b"\r")
         done(terminal, "scopefirst", start)
+        check("tested scoped" in server.results["scopefirst"][0],
+              "an exact grant runs the command from a project subdirectory")
         terminal.exit()
     with captured_terminal(root / "grants-scope-fresh", node, work / "subdir", home, server.server_port, []) as terminal:
         start = invoke(terminal, "scopefresh")
