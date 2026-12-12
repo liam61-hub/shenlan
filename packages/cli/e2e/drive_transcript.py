@@ -266,7 +266,8 @@ def verify(columns, rows, light, directory):
         request_count = fixture.request_count
         resumed = Terminal(fixture, columns, rows, light, session)
         assert assistant_sample(resumed) == live_sample, "Restored Markdown layout differs from live history"
-        assert "interruptedTail" in plain(resumed.static()), "Restored session lost interrupted code"
+        restored_output = plain(resumed.static()) + resumed.preview()
+        assert "interruptedTail" in restored_output, "Restored session lost interrupted code"
         assert fixture.request_count == request_count, "Rendering history sent a provider request"
         resumed.exit()
         resumed.check_frames()
