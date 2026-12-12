@@ -212,6 +212,8 @@ def plain(text):
 
 def assistant_sample(terminal):
     content = plain(terminal.static())
+    if "Paragraph starts" not in content:
+        content = terminal.preview()
     start = content.index("Paragraph starts")
     end = content.index("Final line without newline") + len("Final line without newline")
     return content[start:end]

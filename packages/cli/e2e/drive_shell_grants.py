@@ -28,7 +28,7 @@ COMMANDS = {
     "revoked": ["npm test -- second"], "risk": ["chmod 777 nonexistent-fixture.txt"],
     "scopefirst": ["npm test -- scoped"], "scopefresh": ["npm test -- scoped"],
 }
-MODES = (("auto", None), ("bypass", "BYPASS"), ("plan", "PLAN"))
+MODES = (("auto", None), ("plan", "PLAN"), ("bypass", "BYPASS"))
 for mode, _ in MODES:
     COMMANDS[mode + "read"] = [READ, FAIL]
     COMMANDS[mode + "mixed"] = [MIXED]
