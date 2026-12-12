@@ -192,7 +192,8 @@ def first_session(terminal, server, work, ahead):
         i for i, line in enumerate(lines[:title])
         if any(marker in line for marker in ("↳", "⎿", "⏺ Bash"))
     )
-    check(title - last_tool <= 2, "the confirmation title is within one blank row of the last tool result")
+    check(title - last_tool <= 2,
+          f"the confirmation title is within one blank row of the last tool result; gap={title - last_tool}; rows={lines[max(0, last_tool - 3):title + 1]!r}")
     deny_with_feedback(terminal, start)
     done(terminal, "spacing", start)
     assert_paragraphs(terminal.visible(start))
@@ -276,7 +277,7 @@ def exercise_grants(root, node, work, source, home, server):
         check(history.count("First paragraph.") == 1, "resumed native scrollback contains the paragraph once")
         assert_paragraphs(history)
         lines = history.splitlines()
-        user = next(i for i, line in enumerate(lines) if "● 请执行 exact" in line)
+        user = next(i for i, line in enumerate(lines) if "❯ 请执行 exact" in line)
         check(re.search(r"─.*\d\d-\d\d \d\d:\d\d.*─", lines[user - 1]) and not lines[user - 2].strip(),
               "a restored turn starts with one blank row and its divider touches the user message")
         terminal.exit()

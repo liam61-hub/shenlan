@@ -185,7 +185,7 @@ def plain(text):
 
 def assistant_sample(terminal):
     content = plain(terminal.static())
-    start = content.index("    Paragraph starts")
+    start = content.index("Paragraph starts")
     end = content.index("Final line without newline") + len("Final line without newline")
     return content[start:end]
 

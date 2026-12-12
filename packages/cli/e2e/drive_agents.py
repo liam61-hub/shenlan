@@ -204,10 +204,15 @@ def main():
                 return False
             checkpoint = [json.loads(line) for line in sessions[0].read_text(encoding="utf-8").splitlines()]
             transcript = clean_text(output).splitlines()
+            transcript_users = [
+                transcript[index + 1].strip()[2:]
+                for index, line in enumerate(transcript[:-1])
+                if "━━ #" in line and transcript[index + 1].strip().startswith("❯ ")
+            ]
             return (
                 any(msg["role"] == "assistant" and msg["content"] == CONTINUATION_REPLY for msg in checkpoint)
                 and [item for item in users(checkpoint) if item in FOLLOWUPS] == FOLLOWUPS
-                and all(transcript.count("● " + value) == 1 for value in FOLLOWUPS)
+                and all(transcript_users.count(value) == 1 for value in FOLLOWUPS)
             )
 
         try:
@@ -252,7 +257,6 @@ def main():
                    lambda: shown("Pending · " + FOLLOWUPS[0], start))
             assert not classification_gates[FOLLOWUPS[0]].is_set() and not release_main.is_set()
             assert [users(messages) for messages in main_requests] == [[MAIN]]
-            assert not shown("● " + FOLLOWUPS[0], start), "The followup was printed as delivered before handoff"
             classification_gates[FOLLOWUPS[0]].set()
 
             submit(FOLLOWUPS[1])

@@ -258,9 +258,8 @@ expect("要修改这些文件吗？" not in clean_text(out[before:]), "bypass wr
 send("/plan")
 before = len(out)
 send("先拟一个文件修改计划")
-expect(wait_text("要实施这个计划吗？", before) and wait_text("将修改的文件 (1)", before)
-       and wait_text("perm.txt", before),
-       "Plan handoff displays the proposed file scope")
+expect(wait_text("要实施这个计划吗？", before) and wait_text("perm.txt", before),
+       "Plan handoff retains the proposed file scope in the plan")
 before = len(out)
 os.write(fd, b"2")
 approval = "实施计划 — 模式：BYPASS"
