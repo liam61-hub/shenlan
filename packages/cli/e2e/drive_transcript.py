@@ -26,6 +26,7 @@ SOURCE = "".join(SAMPLE)
 STOPPED = "Interrupt this preview"
 PARTIAL = "~~~ts\n" + "const waiting = 1;\n" * 28 + "const interruptedTail = 'held';"
 NODE = shutil.which("node")
+SYNC_FRAME = "\x1b[?2026h"
 
 # Ink writes Static and the dynamic frame separately. Capture those write
 # boundaries and the PTY dimensions alongside the actual terminal bytes.
@@ -152,14 +153,14 @@ class Terminal:
         ))
 
     def frames(self):
-        return [record for record in self.records() if "❯" in record["text"]]
+        return [record for record in self.records() if SYNC_FRAME in record["text"] and "❯" in record["text"]]
 
     def preview(self):
         frames = self.frames()
         return plain(frames[-1]["text"]) if frames else ""
 
     def static(self):
-        return "".join(record["text"] for record in self.records() if "❯" not in record["text"])
+        return "".join(record["text"] for record in self.records() if SYNC_FRAME not in record["text"])
 
     def exit(self):
         self.submit("/exit")

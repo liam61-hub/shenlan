@@ -119,6 +119,10 @@ def response_sse(content=None, *, tool=None, usage=None, model="fixture-model"):
     events = []
     output = []
     if tool:
+        text = content or ""
+        if text:
+            events.append(("response.output_text.delta", {"type": "response.output_text.delta", "delta": text}))
+            output.append({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
         calls = tool if isinstance(tool, list) else [tool]
         for index, call in enumerate(calls):
             call_id = call.get("id", "fixture_call_%d" % index)
@@ -127,7 +131,9 @@ def response_sse(content=None, *, tool=None, usage=None, model="fixture-model"):
             arguments = function.get("arguments", "{}")
             item_id = "fc_fixture_%d" % index
             item = {"id": item_id, "type": "function_call", "call_id": call_id, "name": name, "arguments": ""}
-            events.append(("response.output_item.added", {"type": "response.output_item.added", "output_index": index, "item": item}))
+            events.append(("response.output_item.added", {
+                "type": "response.output_item.added", "output_index": len(output), "item": item,
+            }))
             events.append(("response.function_call_arguments.delta", {
                 "type": "response.function_call_arguments.delta", "item_id": item_id, "call_id": call_id, "delta": arguments,
             }))

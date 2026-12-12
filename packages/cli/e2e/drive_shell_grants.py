@@ -192,8 +192,12 @@ def first_session(terminal, server, work, ahead):
         i for i, line in enumerate(lines[:title])
         if any(marker in line for marker in ("↳", "⎿", "⏺ Bash"))
     )
-    check(title - last_tool <= 2,
-          f"the confirmation title is within one blank row of the last tool result; gap={title - last_tool}; rows={lines[max(0, last_tool - 3):title + 1]!r}")
+    footer = max(
+        i for i, line in enumerate(lines[:title])
+        if line.strip().startswith(("← 查看 Agents", "← Agents"))
+    )
+    check(last_tool < footer < title and title - footer <= 2,
+          "the confirmation stays beside the live footer with the prior tool result visible")
     deny_with_feedback(terminal, start)
     done(terminal, "spacing", start)
     assert_paragraphs(terminal.visible(start))
