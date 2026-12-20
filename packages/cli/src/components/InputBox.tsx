@@ -46,7 +46,7 @@ import { stepQuestionPrompt } from '../question-prompt.js';
 import { confirmationDetails, shellScopeRows } from './ConfirmPrompt.js';
 import { permissionsCommand } from '../commands/permissions.js';
 import {
-  listSessions, listTrash, emptyTrash,
+  listSessions, listTrash, emptyTrash, restoreFromTrash, purgeExpiredTrash,
   snapshotCount, undoS,
   clearTodos, clearPlan, getAgentTaskEpoch, cancelAgentTask,
   getSessionCost, resetSessionCost, savePlan,
@@ -64,6 +64,14 @@ import {
   clearLiveModelCache,
 } from '../commands/model.js';
 import { buildStatusReport } from '../commands/status.js';
+import {
+  cleanupWorkspace,
+  formatCleanupReport,
+  formatTrashEmptied,
+  formatTrashList,
+  formatTrashRestored,
+  formatTrashUsage,
+} from '../commands/maintenance.js';
 import {
   configCommand,
   completeConfigKey,
@@ -111,7 +119,7 @@ import {
   editMemory,
 } from '../commands/memory.js';
 import { getModelContextWindow, getEffectiveModel, getPolicy, lockModel, resetSessionSticky, initRoutingFromConfig } from '../router.js';
-import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatTokens } from '../render.js';
 import { capLine } from '../streaming.js';
@@ -635,17 +643,32 @@ export function InputBox() {
         return false;
       }
       case '/trash': {
-        if (args === 'empty') {
-          reply(ui.trash.emptied(emptyTrash()), 'success');
+        const parts = args.trim().split(/\s+/).filter(Boolean);
+        const sub = (parts[0] || 'list').toLowerCase();
+        if (sub === 'empty') {
+          reply(formatTrashEmptied(emptyTrash(), language), 'success');
+        } else if (sub === 'restore') {
+          const id = parts[1];
+          if (!id) {
+            reply(formatTrashUsage(language, 'slash'), 'warning');
+          } else {
+            const ok = restoreFromTrash(id);
+            reply(formatTrashRestored(id, ok, language), ok ? 'success' : 'error');
+          }
+        } else if (sub === 'list') {
+          purgeExpiredTrash(config.actionSafety?.trashRetentionDays);
+          reply(formatTrashList(listTrash(), language, 'slash'));
         } else {
-          const items = listTrash();
-          reply(items.length ? `${ui.trash.items(items.length)}\n  /trash empty` : ui.trash.empty);
+          reply(formatTrashUsage(language, 'slash'), 'warning');
         }
         return false;
       }
       case '/cleanup': {
-        const sd=join(process.cwd(),'.shenlan','snapshots');let c=0;if(existsSync(sd)){for(const f of readdirSync(sd)){try{unlinkSync(join(sd,f));c++;}catch{}}}
-        reply(ui.cleanup(c), 'success'); return false;
+        const result = cleanupWorkspace(process.cwd(), {
+          retentionDays: config.actionSafety?.trashRetentionDays,
+        });
+        reply(formatCleanupReport(result, language), 'success');
+        return false;
       }
       case '/agents': case '/a': {
         const task = cmd.trim().slice(name.length).trim();

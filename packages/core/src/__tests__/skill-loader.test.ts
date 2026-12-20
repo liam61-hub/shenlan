@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildSkillScanDirs, loadSkillIndex, loadSkillContent, buildSkillIndexText } from '../skill-loader.js';
+import { buildSkillScanDirs, loadSkillIndex, loadSkillContent, buildSkillIndexText, DEFAULT_SKILL_INDEX_TOKEN_BUDGET } from '../skill-loader.js';
+import { buildSystemPrompt } from '../context.js';
 import { configDir } from '../platform.js';
 
 describe('skill-loader 目录解析与扫描', () => {
@@ -105,5 +106,26 @@ describe('skill-loader 目录解析与扫描', () => {
     expect(text).not.toContain('**$gskill** 🔒');
     expect(text).not.toContain('**$pskill** 🔒');
     expect(text).toContain('cannot be overridden or modified');
+  });
+
+  it('buildSkillIndexText 与 buildSystemPrompt 遵守 maxSkillIndexTokens 预算', () => {
+    expect(DEFAULT_SKILL_INDEX_TOKEN_BUDGET).toBe(2048);
+    const skills = Array.from({ length: 20 }, (_, i) => ({
+      name: `skill-${i}`,
+      description: `Detailed instructions for skill number ${i} with extra text`,
+      path: `/x/${i}/SKILL.md`,
+      dir: `/x/${i}`,
+      source: 'project' as const,
+    }));
+
+    expect(buildSkillIndexText(skills, 0)).toBe('');
+    const truncated = buildSkillIndexText(skills, 60);
+    expect(truncated).toContain('...(truncated)');
+    expect(truncated.length).toBeLessThanOrEqual(60 * 4 + '\n...(truncated)'.length);
+
+    const prompt = buildSystemPrompt(cwd, { skills, memories: [], maxSkillIndexTokens: 60 });
+    expect(prompt).toContain('## Available Skills');
+    expect(prompt).toContain('...(truncated)');
+    expect(prompt).not.toContain('**$skill-19**');
   });
 });

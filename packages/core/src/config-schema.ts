@@ -116,6 +116,14 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
     },
     default: 3,
   },
+  'agent.maxConcurrency': {
+    type: 'number',
+    description: {
+      en: 'Max concurrent sub-tasks for /agents parallel runs',
+      zh: '/agents 并行拆解子任务的最大并发数',
+    },
+    default: 2,
+  },
   'context.taskIsolation.enabled': {
     type: 'boolean',
     description: { en: 'Check whether new input starts an independent task (default enabled)', zh: '检查新输入是否开始独立任务（默认开启）' },
@@ -160,6 +168,14 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
       zh: '记忆段注入 system prompt 的 token 预算（超预算折叠时项目记忆优先保留）',
     },
     default: 4096,
+  },
+  'context.maxSkillIndexTokens': {
+    type: 'number',
+    description: {
+      en: 'Token budget for the Skill index section in the system prompt',
+      zh: 'Skill 索引段注入 system prompt 的 token 预算',
+    },
+    default: 2048,
   },
   'context.thinkingOutputFloor': {
     type: 'number',
@@ -248,6 +264,14 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
       zh: '动作级审计事件记录（高危动作恒记录不可关闭）',
     },
     default: true,
+  },
+  'actionSafety.trashRetentionDays': {
+    type: 'number',
+    description: {
+      en: 'Days to retain deleted files in .shenlan/trash before automatic purge',
+      zh: '回收站（.shenlan/trash）文件保留天数，超期自动清理',
+    },
+    default: 30,
   },
   'planMode.readonlyCommands': {
     type: 'string',

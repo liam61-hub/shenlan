@@ -93,6 +93,12 @@ shenlan --resume <id>            # Resume a specific session
 # One-shot task mode
 shenlan run "Fix the type errors in src/index.ts"
 shenlan run --readonly "Inspect project status"
+shenlan run --plan .shenlan/plans/plan.md   # Execute a plan saved with /plan save
+
+# Maintenance & upgrade
+shenlan cleanup                  # Clean snapshots, 30-day expired trash, and temp refs
+shenlan trash [list|restore <id>|empty]  # Manage project trash
+shenlan update                   # Upgrade an npm-installed global CLI
 
 # First-time setup wizard
 shenlan --setup
@@ -435,7 +441,7 @@ npm run clean
 
 ## Version
 
-Current version: **v0.7.1** — version history per [CHANGELOG.md](./CHANGELOG.md)
+Current version: **v0.7.2** — version history per [CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 

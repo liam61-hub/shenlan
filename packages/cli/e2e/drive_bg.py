@@ -5,8 +5,8 @@
   1. 启动 CLI（env 指向本地 mock，scratch 目录隔离，不碰真实配置）
   2. 提交任务 → mock 第一轮返回 background_agent 工具调用（goal=bg-probe）
   3. 后台子任务独立发起 LLM 请求（mock 按消息内容识别子任务并返回调研结论）
-  4. 主循环下一轮 LLM 请求携带注入的调研结论（mock 路由：含 '[background task' → 最终答复）
-  5. 断言：调研结论渲染进最终答复、✓ bg 完成瞬态通知、无整屏清空序列、退出码 0
+  4. 主循环收到调研结论和进展提示词，先输出一句进展，再调用工具继续工作
+  5. 断言：进展先于最终答复可见、✓ bg 完成瞬态通知、无整屏清空序列、退出码 0
 
 维护约定（README）：macOS / Linux 运行（pty.fork，Windows 不支持），
 runner 自动纳入 drive_*.py；单跑：python3 packages/cli/e2e/drive_bg.py
@@ -23,7 +23,7 @@ import socketserver
 import threading
 import time
 
-from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, fixture_messages, response_json, write_fixture_sse
+from pty_fixture import prepare_fixture, configure_child, register_cleanup, record_request, clean_text, wait_for, wait_exit, fixture_messages, response_json, response_sse, write_fixture_sse
 
 PORT = 0  # Let the OS reserve an available local port.
 SCRATCH = os.environ.get("SHENLAN_E2E_SCRATCH", "/private/tmp/shenlan-pty-check")
@@ -37,13 +37,19 @@ os.makedirs(WORK, exist_ok=True)
 os.makedirs(HOME, exist_ok=True)
 
 prepare_fixture(HOME, WORK)
+(pathlib.Path(WORK) / "plan.md").write_text("# Fixture plan\n", encoding="utf-8")
 
 count = 0
 lock = threading.Lock()
 
 FINDING = "后台调研结论：Tavily 按月计费，基础版 ¥0 起"
+PROGRESS = "免费档确认了，这下计划里的成本可以写实了，我先补上这条。"
+FINAL_REPLY = "已结合后台调研结论作答。"
+PROGRESS_CALL = "read_plan"
+release_progress = threading.Event()
 # 注入链路观测：主循环第 2 轮请求里应带上「[background task …]」注入（上下文变更，非终端渲染）
 saw_injection = False
+saw_progress_prompt = False
 
 
 def bg_tool_delta():
@@ -73,11 +79,29 @@ def text_delta(content):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    """按请求消息内容路由（主循环与子任务共用端点，非按序脚本，避免竞态）：
-      - 含 'Complete this subtask independently' → 子任务请求 → 返回调研结论（子任务完成）
-      - 含 '[background task' → 主循环已注入结果 → 最终答复
-      - 其他 → 主循环第一轮 → 派发 background_agent 工具调用
-    """
+    """按请求上下文区分子任务、调研交接和最终答复。"""
+
+    def stream_progress(self):
+        def send_event(event, data):
+            self.wfile.write(("event: " + event + "\ndata: " + data + "\n\n").encode())
+            self.wfile.flush()
+
+        send_event(*response_sse(PROGRESS)[0])
+        if not release_progress.wait(12):
+            return
+        tool = {
+            "id": PROGRESS_CALL,
+            "function": {
+                "name": "read",
+                "arguments": json.dumps({"file_path": "plan.md"}),
+            },
+        }
+        for event, data in response_sse(tool=tool, usage={"input_tokens": 100, "output_tokens": 10}):
+            if event == "response.completed":
+                completed = json.loads(data)
+                completed["response"]["output"][:0] = response_json(PROGRESS)["output"]
+                data = json.dumps(completed)
+            send_event(event, data)
 
     def do_POST(self):
         global count
@@ -102,12 +126,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         messages = fixture_messages(parsed)
         joined = json.dumps(messages, ensure_ascii=False)
 
-        global saw_injection
+        global saw_injection, saw_progress_prompt
         if "Complete this subtask independently" in joined:
             content = FINDING
+        elif any(message.get("tool_call_id") == PROGRESS_CALL for message in messages):
+            content = FINAL_REPLY
         elif "[background task" in joined:
             saw_injection = FINDING in joined and "bg-probe" in joined
-            content = "已结合后台调研结论作答。"
+            system_prompt = next((message.get("content", "") for message in messages if message.get("role") == "system"), "")
+            saw_progress_prompt = system_prompt.count("## Progress Updates") == 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.stream_progress()
+            return
         elif any(message.get("role") == "tool" for message in messages):
             content = "后台任务进行中。"
         else:
@@ -170,10 +202,13 @@ if approved:
 completed = wait_for(lambda: "✓ bg: bg-probe done" in clean_text(out), drain, 20)
 # Background results are consumed before a later model request. The immediate
 # foreground continuation may race the subtask; request another turn after done.
-if completed and not saw_injection:
+if completed and not wait_for(lambda: saw_injection, drain, timeout=1):
     wait_for(lambda: "后台任务进行中。" in clean_text(out), drain)
     send("请结合后台任务结论作答")
-wait_for(lambda: "已结合后台调研结论作答。" in clean_text(out), drain)
+progress_before_tool = wait_for(lambda: PROGRESS in clean_text(out), drain)
+progress_before_tool = progress_before_tool and FINAL_REPLY not in clean_text(out)
+release_progress.set()
+wait_for(lambda: FINAL_REPLY in clean_text(out), drain)
 
 send("/quit")
 exit_code = wait_exit(pid, drain)
@@ -202,7 +237,9 @@ expect(approved, "后台工具经过显式权限确认")
 expect(count >= 3, "请求数 ≥ 3（实际 %d）" % count)
 # 注入链路闭环：子任务调研结论注入主循环并被最终答复引用
 expect(saw_injection, "后台调研结论已注入主循环（LLM 上下文含 [background task]）")
-expect("已结合后台调研结论作答。" in text, "注入后的最终答复已渲染")
+expect(saw_progress_prompt, "收到后台结果的模型请求包含一份进展提示词")
+expect(progress_before_tool, "自然语言进展在下一次工具调用和最终答复之前显示")
+expect(FINAL_REPLY in text, "注入后的最终答复已渲染")
 # 完成瞬态通知（SET_NOTICE，渲染在输入框上方）
 expect("✓ bg: bg-probe done" in text, "后台任务完成瞬态通知")
 # 无整屏清空序列（动态区帧高回归的经典断言）

@@ -1,0 +1,126 @@
+/* Shenlan CLI VitePress theme overrides — crisp white light-first + Shenlan deep blue */
+
+:root {
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-soft: #f8fafc;
+  --vp-c-bg-alt: #f8fafc;
+  --vp-c-brand-1: #0f4c81;
+  --vp-c-brand-2: #0a365c;
+  --vp-c-brand-3: #0f4c81;
+  --vp-c-brand-soft: rgba(15, 76, 129, 0.08);
+  --vp-home-hero-name-color: #0f4c81;
+}
+
+.dark {
+  --vp-c-bg: #080f1d;
+  --vp-c-bg-soft: #101b2b;
+  --vp-c-bg-alt: #050a14;
+  --vp-c-brand-1: #75bfff;
+  --vp-c-brand-2: #96cfff;
+  --vp-c-brand-3: #75bfff;
+  --vp-c-brand-soft: rgba(117, 191, 255, 0.14);
+  --vp-home-hero-name-color: #75bfff;
+}
+
+/* Hide VitePress built-in language dropdown on desktop/mobile where pill switcher renders */
+.VPNavBarTranslations,
+.VPNavScreenTranslations {
+  display: none !important;
+}
+
+/* Segmented EN / 中文 pill matching DaoCompass */
+.language-switcher {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f1f5f9;
+  padding: 3px;
+  white-space: nowrap;
+}
+
+.language-option {
+  position: relative;
+  display: inline-flex;
+  min-width: 42px;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 0 10px;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1;
+  text-decoration: none !important;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.language-option:hover:not(.language-option-current) {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.language-option-current {
+  background: #0f4c81;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.language-option-current:hover {
+  background: #0a365c;
+  color: #ffffff;
+}
+
+.language-option:focus-visible {
+  z-index: 1;
+  outline: 2px solid #0f4c81;
+  outline-offset: 2px;
+}
+
+.dark .language-switcher {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dark .language-option {
+  color: #cbd5e1;
+}
+
+.dark .language-option:hover:not(.language-option-current) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.dark .language-option-current {
+  background: #75bfff;
+  color: #041322;
+  box-shadow: none;
+}
+
+.dark .language-option-current:hover {
+  background: #96cfff;
+  color: #041322;
+}
+
+.dark .language-option:focus-visible {
+  outline-color: #75bfff;
+}
+
+.vp-lang-desktop {
+  margin-left: 14px;
+}
+
+@media (max-width: 1279px) {
+  .vp-lang-desktop {
+    display: none;
+  }
+}
+
+.vp-lang-mobile-wrap {
+  margin-top: 20px;
+  display: flex;
+  justify-content: center;
+}

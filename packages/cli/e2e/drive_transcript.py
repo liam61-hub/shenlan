@@ -26,8 +26,8 @@ SOURCE = "".join(SAMPLE)
 STOPPED = "Interrupt this preview"
 PARTIAL = "~~~ts\n" + "const waiting = 1;\n" * 28 + "const interruptedTail = 'held';"
 NODE = shutil.which("node")
-SYNC_FRAME = "\x1b[?2026h"
-SYNC_FRAME_END = "\x1b[?2026l"
+INPUT_FRAME = re.compile(r"^─+ shenlan ─+\n❯", re.MULTILINE)
+SYNC_BOUNDARY = re.compile(r"\x1b\[\?2026[hl]")
 
 # Ink writes Static and the dynamic frame separately. Capture those write
 # boundaries and the PTY dimensions alongside the actual terminal bytes.
@@ -142,9 +142,7 @@ class Terminal:
         suffix = text.rsplit(" ", 1)[-1]
         os.write(self.fd, b"\x1b[200~" + text.encode() + b"\x1b[201~")
         self.expect("draft receives the paste", lambda: suffix in self.preview())
-        before_submit = len(self.output)
         os.write(self.fd, b"\r")
-        return before_submit
 
     def resize(self, columns, rows):
         before = len(self.frames())
@@ -154,40 +152,26 @@ class Terminal:
         ))
 
     def frames(self):
-        return [frame for frame in self.synchronized_frames() if "❯" in frame["text"]]
+        return self.split_output()[1]
 
     def preview(self):
         frames = self.frames()
         return plain(frames[-1]["text"]) if frames else ""
 
     def static(self):
-        return "".join(
-            record["text"] for record in self.records()
-            if "❯" not in record["text"] or "━━ #" in record["text"]
-        )
+        return self.split_output()[0]
 
-    def synchronized_frames(self):
+    def split_output(self):
+        static = []
         frames = []
-        current = None
+        # One synchronized update can contain both a scrollback write and an input frame.
         for record in self.records():
-            text = record["text"]
-            while text:
-                if current is None:
-                    start = text.find(SYNC_FRAME)
-                    if start < 0:
-                        break
-                    text = text[start + len(SYNC_FRAME):]
-                    current = {"columns": record["columns"], "rows": record["rows"], "text": ""}
-
-                end = text.find(SYNC_FRAME_END)
-                if end < 0:
-                    current["text"] += text
-                    break
-                current["text"] += text[:end]
-                frames.append(current)
-                current = None
-                text = text[end + len(SYNC_FRAME_END):]
-        return frames
+            for text in SYNC_BOUNDARY.split(record["text"]):
+                if INPUT_FRAME.search(plain(text)):
+                    frames.append({**record, "text": text})
+                else:
+                    static.append(text)
+        return "".join(static), frames
 
     def exit(self):
         self.submit("/exit")
@@ -200,10 +184,11 @@ class Terminal:
         return session[1].decode()
 
     def check_frames(self):
-        frames = self.frames()
-        assert frames, "Ink should emit synchronized frames containing the input prompt"
+        assert self.frames() and all(
+            frame["text"].count("\n") < frame["rows"] for frame in self.frames()
+        ), "Ink dynamic frame must stay below PTY rows"
         assert not re.search(rb"\x1b\[(?:[23]J|\?1049h)", self.output), "PTY screen/scrollback cleared"
-        print("PASS synchronized frames and native scrollback", flush=True)
+        print("PASS frame height and native scrollback", flush=True)
 
 
 def plain(text):
@@ -212,8 +197,6 @@ def plain(text):
 
 def assistant_sample(terminal):
     content = plain(terminal.static())
-    if "Paragraph starts" not in content:
-        content = terminal.preview()
     start = content.index("Paragraph starts")
     end = content.index("Final line without newline") + len("Final line without newline")
     return content[start:end]
@@ -223,9 +206,9 @@ def verify(columns, rows, light, directory):
     fixture = Fixture(directory)
     try:
         terminal = Terminal(fixture, columns, rows, light)
-        user_message_start = terminal.submit("Render the transcript fixture " + ("中文👩🏽‍💻" * 30) + " end-of-user-message")
-        terminal.expect("user content after 120 characters survives submission",
-                        lambda: "end-of-user-message" in clean_text(terminal.output[user_message_start:]))
+        terminal.submit("Render the transcript fixture " + ("中文👩🏽‍💻" * 30) + " end-of-user-message")
+        terminal.expect("user content after 120 characters reaches scrollback",
+                        lambda: "end-of-user-message" in plain(terminal.static()))
         terminal.expect("paragraph before newline", lambda: "Paragraph starts" in terminal.preview())
         fixture.gates[0].set()
         terminal.expect("table row before table closes", lambda: "pipe|label" in terminal.preview())
@@ -266,8 +249,7 @@ def verify(columns, rows, light, directory):
         request_count = fixture.request_count
         resumed = Terminal(fixture, columns, rows, light, session)
         assert assistant_sample(resumed) == live_sample, "Restored Markdown layout differs from live history"
-        restored_output = plain(resumed.static()) + resumed.preview()
-        assert "interruptedTail" in restored_output, "Restored session lost interrupted code"
+        assert "interruptedTail" in plain(resumed.static()), "Restored session lost interrupted code"
         assert fixture.request_count == request_count, "Rendering history sent a provider request"
         resumed.exit()
         resumed.check_frames()

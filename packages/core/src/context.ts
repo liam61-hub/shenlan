@@ -189,6 +189,8 @@ export function buildSystemPrompt(
     memoryAutoSave?: boolean;
     /** 记忆段 token 预算（缺省 DEFAULT_MEMORY_TOKEN_BUDGET） */
     maxMemoryTokens?: number;
+    /** Skill 索引段 token 预算（缺省 DEFAULT_SKILL_INDEX_TOKEN_BUDGET） */
+    maxSkillIndexTokens?: number;
     /** 当前任务描述（用于筛选相关协作偏好） */
     task?: string;
     /** 协作偏好关联的项目根目录（缺省使用 cwd） */
@@ -212,7 +214,7 @@ export function buildSystemPrompt(
   const skills = options.skills || loadSkillIndex(
     options.skillDirs || buildSkillScanDirs(cwd, { skills: [] }, options.builtinSkillDirs || []),
   );
-  const skillText = buildSkillIndexText(skills);
+  const skillText = buildSkillIndexText(skills, options.maxSkillIndexTokens);
   if (skillText) {
     parts.push(skillText);
   }

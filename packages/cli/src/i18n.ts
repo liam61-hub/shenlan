@@ -916,16 +916,20 @@ export const ONBOARDING_UI: Record<Lang, OnboardingUiStrings> = {
 export interface HelpUiStrings {
   title: (version: string) => string;
   interactive: string;
+  update: string;
   setup: string;
   continue: string;
   resume: string;
   run: string;
   readonly: string;
+  runPlan: string;
   mcp: string;
   skills: string;
   skillInstall: string;
   security: string;
   audit: string;
+  cleanup: string;
+  trash: string;
   connections: string;
   config: string;
 }
@@ -934,18 +938,26 @@ export const HELP_UI: Record<Lang, HelpUiStrings> = {
   en: {
     title: (version) => `shenlan v${version}`,
     interactive: 'interactive TUI REPL', setup: 'first-time setup wizard', continue: 'resume last session',
+    update: 'upgrade the npm global installation',
     resume: 'resume specific session', run: 'single task (headless)', readonly: 'read-only single task',
+    runPlan: 'execute a saved plan file (headless)',
     mcp: 'manage MCP servers', skills: 'list installed skills',
     skillInstall: 'install a Skill from a GitHub repository', security: 'pre-commit secret scan',
-    audit: 'action audit events (recent 20)', connections: 'configure API model connections', config: 'view/change config (same as /config)',
+    audit: 'action audit events (recent 20)', cleanup: 'clean snapshots, expired trash, and temp refs',
+    trash: 'list, restore, or empty project trash',
+    connections: 'configure API model connections', config: 'view/change config (same as /config)',
   },
   'zh-CN': {
     title: (version) => `深蓝 shenlan v${version}`,
     interactive: '交互式 TUI 对话', setup: '首次配置向导', continue: '继续最近会话',
+    update: '升级 npm 全局安装的深蓝',
     resume: '继续指定会话', run: '单次无界面任务', readonly: '单次只读任务',
+    runPlan: '按已保存的计划文件执行无界面任务',
     mcp: '管理 MCP servers', skills: '列出已安装 skills',
     skillInstall: '从 GitHub 仓库安装 Skill', security: 'pre-commit 疑似密钥扫描',
-    audit: '查看最近 20 条操作审计', connections: '配置模型 API 连接', config: '查看或修改配置（同 /config）',
+    audit: '查看最近 20 条操作审计', cleanup: '清理快照、超期回收站与临时引用',
+    trash: '查看、恢复或清空项目回收站',
+    connections: '配置模型 API 连接', config: '查看或修改配置（同 /config）',
   },
 };
 
@@ -1452,6 +1464,12 @@ export interface CliUiStrings {
   updateFailed: (reason: string) => string;
   updateAvailable: (current: string, latest: string, command: string) => string;
   upToDate: (version: string) => string;
+  selfUpdateUsage: string;
+  selfUpdateUnsupported: string;
+  selfUpdateNpmMissing: string;
+  selfUpdateInstalling: (current: string, latest: string) => string;
+  selfUpdateDone: (version: string) => string;
+  selfUpdateUnverified: string;
 }
 
 export const CLI_UI: Record<Lang, CliUiStrings> = {
@@ -1470,7 +1488,7 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     resumedNotice: 'Resumed after being suspended',
     balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek balance unavailable${hasError ? ` (${error})` : ' (insufficient balance)'}; requests may be rejected with 402. Add funds or use /keys to change the key`,
     lowBalance: (amount, threshold) => `  ⚠ DeepSeek balance is low: ¥${amount} (threshold ¥${threshold})`,
-    runUsage: 'Usage: shenlan run <task description>', runFailed: (reason) => `Run failed: ${reason}`,
+    runUsage: 'Usage: shenlan run [--readonly] [--plan <file>] <task description>', runFailed: (reason) => `Run failed: ${reason}`,
     resumeRequiresId: 'Failed: --resume requires a session ID.',
     resumeNotFound: (id) => `Cannot resume session "${id}": session ID is invalid or the session file does not exist.`,
     resumeMissingProject: (id) => `Cannot resume session "${id}": project identity is missing from its metadata.`,
@@ -1479,6 +1497,12 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     updateFailed: (reason) => `Update check failed: ${reason}`,
     updateAvailable: (current, latest, command) => `✨ Update available: ${current} → ${latest}\nRun: ${command}`,
     upToDate: (version) => `shenlan v${version} is up to date.`,
+    selfUpdateUsage: 'Usage: shenlan update',
+    selfUpdateUnsupported: 'Run shenlan update from an npm global installation. For a source checkout, pull its changes and rebuild.',
+    selfUpdateNpmMissing: 'Could not find npm. Use a Node.js installation that includes npm.',
+    selfUpdateInstalling: (current, latest) => `Updating Shenlan from v${current} to v${latest}…`,
+    selfUpdateDone: (version) => `Updated to shenlan v${version}.`,
+    selfUpdateUnverified: 'Could not verify the registry version or the installed package.',
   },
   'zh-CN': {
     processStopped: (reason, errorType) => `  Shenlan 已停止（${reason}${errorType ? `（${errorType}）` : ''}）。`,
@@ -1495,7 +1519,7 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     resumedNotice: '已恢复（曾被挂起）',
     balanceUnavailable: (error, hasError) => `  ⚠ DeepSeek 余额不可用${hasError ? `（${error}）` : '（余额不足）'}——请求可能被 402 拒绝，建议充值或 /keys 更换 key`,
     lowBalance: (amount, threshold) => `  ⚠ DeepSeek 余额偏低：¥${amount}（阈值 ¥${threshold}）`,
-    runUsage: '用法：shenlan run <任务描述>', runFailed: (reason) => `任务执行失败：${reason}`,
+    runUsage: '用法：shenlan run [--readonly] [--plan <file>] <任务描述>', runFailed: (reason) => `任务执行失败：${reason}`,
     resumeRequiresId: '失败：--resume 缺少会话 ID。',
     resumeNotFound: (id) => `无法恢复会话 "${id}"：会话 ID 无效或会话文件不存在。`,
     resumeMissingProject: (id) => `无法恢复会话 "${id}"：元数据缺少项目标识。`,
@@ -1504,6 +1528,12 @@ export const CLI_UI: Record<Lang, CliUiStrings> = {
     updateFailed: (reason) => `更新检查失败：${reason}`,
     updateAvailable: (current, latest, command) => `✨ 有新版本：${current} → ${latest}\n运行：${command}`,
     upToDate: (version) => `shenlan v${version} 已是最新版本。`,
+    selfUpdateUsage: '用法：shenlan update',
+    selfUpdateUnsupported: '此命令适用于 npm 全局安装。源码版请拉取更新后重新构建。',
+    selfUpdateNpmMissing: '找不到 npm。请使用随附 npm 的 Node.js 安装。',
+    selfUpdateInstalling: (current, latest) => `正在将深蓝从 v${current} 升级到 v${latest}…`,
+    selfUpdateDone: (version) => `已升级到 shenlan v${version}。`,
+    selfUpdateUnverified: '无法核对 registry 版本或本机安装的包。',
   },
 };
 

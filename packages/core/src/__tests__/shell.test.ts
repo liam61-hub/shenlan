@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
-import type { ChildProcess } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
 import {
   createProcessTerminationRequest,
   listBackgroundTasks,
@@ -17,6 +17,11 @@ import {
   SHELL_MAX_TIMEOUT_MS,
   type BackgroundShellTask,
 } from '../tools/shell.js';
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
 
 // shell.ts 顶层副作用注册 shell / shell_status / shell_kill
 await import('../tools/shell.js');
@@ -276,6 +281,15 @@ describe('shell 工具', () => {
       }
       expect(await executeToolCall('shell_status', { id }, { ...options, shellTaskOwner: owner })).toMatchObject({ isError: false });
     } finally {
+      if (process.platform === 'win32') {
+        const taskkill = vi.mocked(spawnSync);
+        const terminate = taskkill.getMockImplementation()!;
+        taskkill.mockImplementationOnce((file, args, spawnOptions) => {
+          const result = terminate(file, args, spawnOptions);
+          // The real command stops the process tree. Simulate the wrapper exiting during taskkill.
+          return result.status === 0 ? { ...result, status: 255 } : result;
+        });
+      }
       expect(await executeToolCall('shell_kill', { id }, { ...options, shellTaskOwner: owner })).toMatchObject({ isError: false });
     }
   });

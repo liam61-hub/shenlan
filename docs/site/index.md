@@ -2,32 +2,35 @@
 layout: home
 
 hero:
-  name: 深蓝
-  text: 私有 Agent 工作台
-  tagline: 模型自带，数据不出设备，能力随使用持续复利
+  name: Shenlan
+  text: Your AI Agent in the Terminal.
+  tagline: Bring your own key, keep sessions local, and compound capability with memory and skills.
   actions:
     - theme: brand
-      text: 了解使用方式
+      text: Get Started
       link: /guide/getting-started
     - theme: alt
-      text: 查看核心能力
+      text: Core Features
       link: /guide/features
+    - theme: alt
+      text: Connect MemoryDock
+      link: /guide/mcp-memorydock
 
 features:
-  - title: 本地优先
-    details: 会话、记忆、配置与工作产物保存在用户设备，不依赖深蓝托管服务。
-  - title: 模型自带
-    details: 用户使用自己的 API Key，可接入 DeepSeek、Qwen、OpenAI 及兼容端点。
-  - title: 智能复利
-    details: Auto Memory、坑记忆和 Skill 把反复积累的经验变成下一次任务的能力。
-  - title: 安全可控
-    details: 权限确认、动作安全网和可恢复编辑共同约束 Agent 行为。
+  - title: Local-First Workbench
+    details: Sessions, configurations, auto memory, and workspace artifacts stay on your machine — no Shenlan cloud account required.
+  - title: Bring Your Own Key
+    details: Connect OpenAI-compatible, Anthropic Messages, or Gemini APIs using your own keys and multi-model routing.
+  - title: Compounding Capability
+    details: Auto memory, pitfall guards, reusable skills, and MemoryDock MCP turn past work into persistent leverage.
+  - title: Safety Net & Permissions
+    details: Interactive approval modes, Plan mode, recoverable snapshots, and pre-commit secret checks keep agent actions accountable.
 ---
 
-## 当前发布状态
+## Current Release
 
-The public preview is distributed from source. Follow the [installation and upgrade guide](/guide/getting-started) to build and link the CLI. Public npm installation is not available yet.
+The public preview is distributed from source. Follow the [getting started guide](/guide/getting-started) to build and link `@shenlan/cli` on macOS, Linux, or Windows.
 
-## 远景
+## Shared Memory Across Agents
 
-深蓝从开发者终端工具起步，逐步沉淀可复用工作流与端侧能力，长期探索成为连接模型、个人知识、技能和设备的 Agent OS。
+Pair Shenlan CLI with [MemoryDock](https://memorydock.shenlan61.com) over MCP so Shenlan, Claude Code, and Codex share one local notebook on your machine. See [Connect MemoryDock MCP](/guide/mcp-memorydock).

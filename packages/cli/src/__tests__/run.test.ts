@@ -22,8 +22,11 @@ vi.mock('@shenlan/core', async (importOriginal) => {
   };
 });
 
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chatStream, getSessionCost, resetSessionCost, registerTool, unregisterTool } from '@shenlan/core';
-import { runTask } from '../run.js';
+import { runTask, parseRunArgs, loadPlanTaskPrompt } from '../run.js';
 import { resetSessionSticky } from '../router.js';
 
 const baseConfig: ShenlanConfig = {
@@ -228,6 +231,52 @@ describe('runTask — 循环检测', () => {
 
     expect(result.status).toBe('completed');
     expect(result.usage).toEqual({ promptTokens: 0, completionTokens: 0, calls: 1 });
-    expect(getSessionCost()).toMatchObject({ promptTokens: 0, completionTokens: 0, calls: 1 });
+    expect(getSessionCost()).toEqual({ promptTokens: 0, completionTokens: 0, calls: 1, byModel: [{ model: 'deepseek-v4-flash', promptTokens: 0, completionTokens: 0, calls: 1 }] });
+  });
+});
+
+describe('shenlan run --plan 参数解析与计划加载', () => {
+  it('parseRunArgs 支持 --readonly、--plan <file>、--plan=<file> 与附加指令', () => {
+    expect(parseRunArgs(['--plan', '.shenlan/plans/demo.md'])).toEqual({
+      readonly: false,
+      planFile: '.shenlan/plans/demo.md',
+      task: '',
+    });
+    expect(parseRunArgs(['--readonly', '--plan=plan.md', 'focus', 'on', 'tests'])).toEqual({
+      readonly: true,
+      planFile: 'plan.md',
+      task: 'focus on tests',
+    });
+    expect(parseRunArgs(['--plan'])).toMatchObject({ error: 'missing_plan_path' });
+    expect(parseRunArgs(['--plan', '--readonly'])).toMatchObject({ error: 'missing_plan_path' });
+    expect(parseRunArgs(['--readonly'])).toMatchObject({ error: 'missing_task' });
+  });
+
+  it('loadPlanTaskPrompt 读取计划文件并校验缺失/空文件/目录错误', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shenlan-run-plan-'));
+    try {
+      const planPath = join(dir, 'plan.md');
+      writeFileSync(planPath, '# Demo Plan\n\n1. [ ] Step one\n', 'utf-8');
+
+      const loaded = loadPlanTaskPrompt('plan.md', 'stop after step 1', dir);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        expect(loaded.prompt).toContain('--- plan: plan.md ---');
+        expect(loaded.prompt).toContain('1. [ ] Step one');
+        expect(loaded.prompt).toContain('Additional instructions:\nstop after step 1');
+      }
+
+      expect(loadPlanTaskPrompt('missing.md', '', dir)).toMatchObject({ ok: false });
+
+      const subDir = join(dir, 'subdir');
+      mkdirSync(subDir);
+      expect(loadPlanTaskPrompt('subdir', '', dir)).toMatchObject({ ok: false });
+
+      const emptyFile = join(dir, 'empty.md');
+      writeFileSync(emptyFile, '   \n', 'utf-8');
+      expect(loadPlanTaskPrompt('empty.md', '', dir)).toMatchObject({ ok: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

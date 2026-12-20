@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2] — 2026-12-20
+
+- Add `shenlan update` for npm global upgrades, `shenlan cleanup` and `shenlan trash [list|restore <id>|empty]` CLI subcommands, and `shenlan run --plan <file>` to execute saved plans headlessly.
+- Add 30-day automatic trash expiration (`actionSafety.trashRetentionDays`), `context.maxSkillIndexTokens` prompt budget control, `agent.maxConcurrency` parallelism capping for `/agents`, and concise interactive milestone updates.
+- Add the bilingual VitePress documentation site under `docs/site/` (`cli.shenlan61.com`).
+- Terminate the full Windows `cmd.exe` process tree when closing stdio MCP servers (`taskkill /T /F`), fix Windows shell cancellation races, and align PTY/test isolation.
+
 ## [0.7.1] — 2026-12-12
 
 - Add configurable OpenAI-compatible, Anthropic, and Gemini connections, native search, reasoning controls, and the OpenAI Responses API.

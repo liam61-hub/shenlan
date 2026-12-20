@@ -1,37 +1,96 @@
 import { defineConfig } from 'vitepress';
 
 export default defineConfig({
-  lang: 'zh-CN',
-  title: '深蓝',
-  description: '运行在本地终端上的私有 Agent 工作台',
+  title: 'Shenlan',
+  description: 'Your AI Agent in the Terminal — local-first, BYOK, compounding capability.',
+  appearance: { initialValue: 'light' } as unknown as boolean,
   cleanUrls: true,
   lastUpdated: true,
-  themeConfig: {
-    nav: [
-      { text: '首页', link: '/' },
-      { text: '快速开始', link: '/guide/getting-started' },
-      { text: '功能', link: '/guide/features' },
-      { text: '安全', link: '/guide/security' },
-      { text: '模型', link: '/guide/models' },
-    ],
-    sidebar: {
-      '/guide/': [
-        {
-          text: '使用指南',
-          items: [
-            { text: '快速开始', link: '/guide/getting-started' },
-            { text: '核心能力', link: '/guide/features' },
-            { text: '安全与本地数据', link: '/guide/security' },
-            { text: '模型接入', link: '/guide/models' },
-            { text: 'Model compatibility', link: '/guide/model-compatibility' },
+  sitemap: {
+    hostname: 'https://cli.shenlan61.com',
+  },
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
+    ['link', { rel: 'shortcut icon', href: '/favicon.ico' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:title', content: 'Shenlan — Your AI Agent in the Terminal' }],
+    ['meta', { property: 'og:description', content: 'Private, local-first AI Agent workbench for your terminal. Bring your own key and connect shared memory via MCP.' }],
+  ],
+  locales: {
+    root: {
+      label: 'English',
+      lang: 'en',
+      themeConfig: {
+        nav: [
+          { text: 'Home', link: '/' },
+          { text: 'Get Started', link: '/guide/getting-started' },
+          { text: 'Features', link: '/guide/features' },
+          { text: 'MemoryDock MCP', link: '/guide/mcp-memorydock' },
+          { text: 'Models', link: '/guide/models' },
+          { text: 'Shenlan AI', link: 'https://shenlan61.com' },
+        ],
+        sidebar: {
+          '/guide/': [
+            {
+              text: 'Guide',
+              items: [
+                { text: 'Getting started', link: '/guide/getting-started' },
+                { text: 'Core features', link: '/guide/features' },
+                { text: 'Connect MemoryDock MCP', link: '/guide/mcp-memorydock' },
+                { text: 'Security & local data', link: '/guide/security' },
+                { text: 'Models & routing', link: '/guide/models' },
+                { text: 'Model compatibility', link: '/guide/model-compatibility' },
+              ],
+            },
           ],
         },
-      ],
+        footer: {
+          message: 'A product by <a href="https://shenlan61.com">Shenlan AI</a> · Bring your own key · <a href="https://shenlan61.com/#contact">Contact</a>',
+          copyright: 'Copyright © 2026 Shenlan AI',
+        },
+      },
     },
+    zh: {
+      label: '简体中文',
+      lang: 'zh-CN',
+      link: '/zh/',
+      title: '深蓝 Shenlan',
+      description: '运行在本地终端上的私有 Agent 工作台',
+      themeConfig: {
+        nav: [
+          { text: '首页', link: '/zh/' },
+          { text: '快速开始', link: '/zh/guide/getting-started' },
+          { text: '核心能力', link: '/zh/guide/features' },
+          { text: '接入 MemoryDock', link: '/zh/guide/mcp-memorydock' },
+          { text: '模型接入', link: '/zh/guide/models' },
+          { text: '深蓝智能官网', link: 'https://shenlan61.com/?lang=zh' },
+        ],
+        sidebar: {
+          '/zh/guide/': [
+            {
+              text: '使用指南',
+              items: [
+                { text: '快速开始', link: '/zh/guide/getting-started' },
+                { text: '核心能力', link: '/zh/guide/features' },
+                { text: '接入 MemoryDock MCP', link: '/zh/guide/mcp-memorydock' },
+                { text: '安全与本地数据', link: '/zh/guide/security' },
+                { text: '模型接入', link: '/zh/guide/models' },
+                { text: '模型兼容性矩阵', link: '/zh/guide/model-compatibility' },
+              ],
+            },
+          ],
+        },
+        footer: {
+          message: '由 <a href="https://shenlan61.com/?lang=zh">深蓝智能 Shenlan AI</a> 出品 · 模型自带 · <a href="https://shenlan61.com/?lang=zh#contact">联系我们</a>',
+          copyright: 'Copyright © 2026 Shenlan AI',
+        },
+      },
+    },
+  },
+  themeConfig: {
     search: { provider: 'local' },
-    footer: {
-      message: '模型自带 · 数据本地 · 能力随使用复利增长',
-      copyright: 'Copyright © 2026 shenlan',
-    },
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/liam61-hub/shenlan' },
+    ],
   },
 });

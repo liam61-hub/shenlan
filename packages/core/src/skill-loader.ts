@@ -111,9 +111,14 @@ export function loadSkillIndex(skillDirs: { builtin?: string[]; global: string[]
   return skills;
 }
 
+export const DEFAULT_SKILL_INDEX_TOKEN_BUDGET = 2048;
+
 /** 生成 skill 索引文本（注入 system prompt） */
-export function buildSkillIndexText(skills: SkillEntry[], maxTokens = 2048): string {
-  if (skills.length === 0) return '';
+export function buildSkillIndexText(
+  skills: SkillEntry[],
+  maxTokens = DEFAULT_SKILL_INDEX_TOKEN_BUDGET,
+): string {
+  if (skills.length === 0 || maxTokens <= 0) return '';
 
   let text = '\n## Available Skills\n\n';
   text += 'Use `$skillname` to invoke a skill. Skills provide specialized instructions.\n\n';

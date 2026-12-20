@@ -41,6 +41,30 @@ function decomposeTask(task: string): SubTask[] {
   return [{ id: 1, goal: task.slice(0, 100), input: task }];
 }
 
+const DEFAULT_SUBAGENT_CONCURRENCY = 2;
+
+/** 有限并发池：保持返回顺序与输入一致 */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const max = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      results[current] = await worker(items[current]!, current);
+    }
+  }
+
+  const workerCount = Math.min(max, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
 /** 执行子 Agent 并行编排 */
 export async function runAgents(
   task: string,
@@ -57,9 +81,10 @@ export async function runAgents(
   const model = getEffectiveModel();
   const startTime = Date.now();
 
-  // 并发执行
+  // 并发执行（按 agent.maxConcurrency 限流，默认 2，避免瞬间打爆模型并发上限）
+  const concurrency = config.agent?.maxConcurrency ?? DEFAULT_SUBAGENT_CONCURRENCY;
   onProgress?.(ui.splitStarting(subtasks.length));
-  const results = await Promise.all(subtasks.map((s) => trackAgentTask(s.goal, s.input, (signal, taskId) => {
+  const results = await mapWithConcurrency(subtasks, concurrency, (s) => trackAgentTask(s.goal, s.input, (signal, taskId) => {
     const reporter = createSubTaskReporter(taskId);
     return runSubTask(
       s.input,
@@ -78,7 +103,7 @@ export async function runAgents(
       undefined,
       reporter.onUsage,
     );
-  })));
+  }));
 
   const durationMs = Date.now() - startTime;
   const successCount = results.filter(r => r.success).length;

@@ -1,18 +1,18 @@
-# 安全与本地数据
+# Security & Local Data
 
-## 数据边界
+## Data Boundaries
 
-会话、配置、记忆和审计记录默认保存在本机。深蓝没有账号系统或云端会话服务；发送给模型提供方的数据仍受用户所选提供方的服务条款约束。
+Sessions, configuration, memories, and audit logs are stored locally on your machine by default. Shenlan has no user account system or cloud session backend. Prompts and context sent to your chosen model provider remain governed by that provider's terms.
 
-## 权限控制
+## Permission Controls
 
-- 默认模式下，读操作自动放行，写操作和 Shell 命令需要确认。
-- Plan Mode 强制只读，优先级高于其他权限模式。
-- 高危动作由独立安全网拦截，不因权限模式改变而失效。
-- write/edit 操作创建可恢复快照，删除操作优先进入回收站。
+- In default mode, read and search actions are allowed automatically while file writes and shell commands require confirmation.
+- **Plan Mode** enforces read-only exploration and takes precedence over other modes.
+- High-risk destructive actions are blocked by an independent safety net regardless of permission mode.
+- File edits create recoverable undo snapshots, and deletions move files to a recoverable trash area first (`shenlan trash [list|restore <id>|empty]`, with automatic expiration after 30 days by default and manual cleanup via `shenlan cleanup`).
 
-## 密钥与用量
+## Keys & Usage
 
-API Key 可保存在权限为 0600 的本地配置中，也可以通过环境变量提供。`shenlan connections` 从指定环境变量读取 API Key；提交安全扫描会拦截常见凭据。`/cost` 展示 API 返回的 token 用量和成功的 API 调用数，不推算费用。
+API keys can be stored in `0600` local config files or supplied through environment variables. `shenlan connections` reads keys from named environment variables, and `/security` installs a pre-commit hook to block accidental credential commits. `/cost` reports API-returned token counts without estimating billing.
 
-公开发布前还会对 npm tarball 做独立审计，检查运行文件、敏感文件名和不必要的源码暴露。
+Before public releases, tarballs are independently audited to prevent sensitive files or credentials from leaking into distribution packages.

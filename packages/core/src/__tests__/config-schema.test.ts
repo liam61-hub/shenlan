@@ -46,8 +46,13 @@ describe('CONFIG_KEYS schema 一致性', () => {
     expect(CONFIG_KEYS['tavily.enabled']).toMatchObject({ type: 'boolean', default: false });
   });
 
-  it('agent.maxBackground 已收录（默认 3，后台 Explore agent 并发上限）', () => {
+  it('agent.maxBackground 与 agent.maxConcurrency 已收录', () => {
     expect(CONFIG_KEYS['agent.maxBackground']).toMatchObject({ type: 'number', default: 3 });
+    expect(CONFIG_KEYS['agent.maxConcurrency']).toMatchObject({ type: 'number', default: 2 });
+  });
+
+  it('context.maxSkillIndexTokens 已收录（默认 2048）', () => {
+    expect(CONFIG_KEYS['context.maxSkillIndexTokens']).toMatchObject({ type: 'number', default: 2048 });
   });
 
   it('actionSafety 与 planMode 键已收录', () => {
@@ -57,6 +62,7 @@ describe('CONFIG_KEYS schema 一致性', () => {
     expect(CONFIG_KEYS['actionSafety.confirmPhrase']).toMatchObject({ type: 'string', default: 'yes' });
     expect(CONFIG_KEYS['actionSafety.protectedPaths']).toMatchObject({ type: 'string' });
     expect(CONFIG_KEYS['actionSafety.auditEnabled']).toMatchObject({ type: 'boolean', default: true });
+    expect(CONFIG_KEYS['actionSafety.trashRetentionDays']).toMatchObject({ type: 'number', default: 30 });
     expect(CONFIG_KEYS['planMode.readonlyCommands']).toMatchObject({ type: 'string' });
   });
 

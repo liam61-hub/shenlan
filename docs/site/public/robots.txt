@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cli.shenlan61.com/sitemap.xml

@@ -10,6 +10,8 @@ vi.mock('@shenlan/core', async (importOriginal) => {
     ...actual,
     chatStream: vi.fn(),
     chat: vi.fn().mockRejectedValue(new Error('no network')),
+    hasProviderKey: () => false,
+    resolveApiKey: () => '',
     executeToolCall: vi.fn(async () => ({ status: 'executed', content: 'ok', isError: false })),
     recordAuditEvent: vi.fn(),
     getAvailableTools: vi.fn(() => []),
@@ -98,9 +100,8 @@ describe('collaboration learning flow in agent loop', () => {
       const msg: Message = round === 1
         ? { role: 'assistant', content: null, tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'read', arguments: '{"path":"a.txt"}' } }] }
         : { role: 'assistant', content: 'Done.' };
-      if (round === 1) {
-        expect(listCollaborationPreferences('project', projectDir).preferences).toHaveLength(0);
-      }
+      expect(assess).not.toHaveBeenCalled();
+      expect(listCollaborationPreferences('project', projectDir).preferences).toHaveLength(0);
       setImmediate(() => cb.onComplete(msg, { promptTokens: 10, completionTokens: 5 }));
       return Promise.resolve();
     });

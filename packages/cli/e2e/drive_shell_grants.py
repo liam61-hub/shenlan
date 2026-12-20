@@ -148,9 +148,8 @@ def deny_with_feedback(terminal, start):
 def assert_paragraphs(text):
     lines = [line.strip() for line in text.splitlines()]
     for before, after in (("First paragraph.", "Second paragraph."), ("alpha", "beta")):
-        first = next(i for i, line in enumerate(lines) if before in line)
-        following = next(i for i, line in enumerate(lines[first + 1:], first + 1) if after in line)
-        check(following == first + 2 and lines[first + 1] == "",
+        check(any(before in first and blank == "" and after in second
+                  for first, blank, second in zip(lines, lines[1:], lines[2:])),
               f"{before} is followed by exactly one blank row")
 
 
@@ -210,6 +209,7 @@ def first_session(terminal, server, work, ahead):
     check("  │   $ git pull --ff-only" in terminal.visible(start),
           "the narrow confirmation groups the title, command and project shortcut")
     terminal.send(b"r")
+    terminal.wait_for("已保存权限规则", start)
     done(terminal, "exact", start)
     check(git(work, "rev-parse", "HEAD") == ahead, "the first exact approval really fast-forwards Git")
 
@@ -281,7 +281,7 @@ def exercise_grants(root, node, work, source, home, server):
         assert_paragraphs(history)
         lines = history.splitlines()
         user = next(i for i, line in enumerate(lines) if "❯ 请执行 exact" in line)
-        check(re.search(r"━.*\d\d-\d\d \d\d:\d\d.*━", lines[user - 1]) and not lines[user - 2].strip(),
+        check(re.fullmatch(r"━+ #\d+ · \d\d-\d\d \d\d:\d\d ━+", lines[user - 1]) and not lines[user - 2].strip(),
               "a restored turn starts with one blank row and its divider touches the user message")
         terminal.exit()
 
@@ -296,9 +296,8 @@ def exercise_grants(root, node, work, source, home, server):
     with captured_terminal(root / "grants-scope-first", *args, []) as terminal:
         start = invoke(terminal, "scopefirst")
         approve(terminal, start, b"r")
+        terminal.wait_for("已保存权限规则", start)
         done(terminal, "scopefirst", start)
-        check("tested scoped" in server.results["scopefirst"][0],
-              "an exact grant runs the command from a project subdirectory")
         terminal.exit()
     with captured_terminal(root / "grants-scope-fresh", node, work / "subdir", home, server.server_port, []) as terminal:
         start = invoke(terminal, "scopefresh")

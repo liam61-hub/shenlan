@@ -92,6 +92,12 @@ shenlan --resume <id>            # 恢复指定会话
 # 单任务模式
 shenlan run "修复 src/index.ts 的类型错误"
 shenlan run --readonly "巡检项目状态"
+shenlan run --plan .shenlan/plans/plan.md   # 按 /plan save 保存的计划文件执行
+
+# 维护与升级
+shenlan cleanup                  # 清理快照、超期回收站（30天）与临时引用
+shenlan trash [list|restore <id>|empty]  # 管理项目回收站
+shenlan update                   # 升级 npm 全局安装的深蓝
 
 # 首次设置向导
 shenlan --setup
@@ -429,7 +435,7 @@ npm run clean
 
 ## 版本
 
-当前 **v0.7.1**（以 [CHANGELOG.md](./CHANGELOG.md) 为准）
+当前 **v0.7.2**（以 [CHANGELOG.md](./CHANGELOG.md) 为准）
 
 ## License
 

@@ -35,13 +35,18 @@ shenlan --version
 shenlan --help
 ```
 
-Resolve a failed pull before rebuilding. `/update` checks configured npm registries; it does not pull or rebuild this source checkout. `npm install -g @shenlan/cli@latest` is only for existing users of an authorized private registry until a public package is announced.
+Resolve a failed pull before rebuilding. `/update` checks for npm updates from inside a session.
+
+## Upgrade a private npm installation
+
+For Shenlan installed globally through an authorized private npm registry, run `shenlan update` to install a newer release and verify the installed version. The command uses npm's global settings and authentication. Older releases can upgrade with `npm install -g @shenlan/cli@latest` once the private registry is configured.
 
 ## First run
 
 1. Change into the local project you want to work on and run `shenlan`.
 2. Use the onboarding prompt or `shenlan --setup` to select a provider and enter your own API key. Connectivity checks and model tasks send requests to that provider and may incur fees.
 3. Enter a task; use `/help` for available commands. `Shift+Tab` switches permission modes; the default mode asks before editing files or executing commands.
-4. For a read-only task, use `shenlan run --readonly "Read README.md and summarize the project"`.
+4. For a read-only task, use `shenlan run --readonly "Read README.md and summarize the project"`. To execute a plan saved with `/plan save`, use `shenlan run --plan .shenlan/plans/<file>.md`.
+5. Workspace maintenance commands: run `shenlan cleanup` to remove edit snapshots, expired trash entries (30-day retention by default), and temp refs, or `shenlan trash [list|restore <id>|empty]` to manage deleted files.
 
 Version/help checks do not require an API key. A successful source build verifies installation; live model compatibility is a separate check.

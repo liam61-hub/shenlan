@@ -191,7 +191,9 @@ function killProcessGroup(child: ChildProcess | undefined): boolean {
   if (!child?.pid) return false;
   if (process.platform === 'win32') {
     try {
-      return spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).status === 0;
+      const result = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      // taskkill can report successful descendant stops on stdout even when the wrapper exits before it can be stopped.
+      return result.status === 0 || (result.status !== null && !result.error && result.stdout.length > 0);
     } catch { return false; }
   }
   try {
@@ -664,15 +666,17 @@ export async function stopBackgroundShellTask(params: Record<string, unknown>, o
   if (task.download && !rootIsRunning) {
     return { content: `Background command ${task.id} has exited; waiting for its remaining output to close.`, isError: true };
   }
-  if (!killProcessGroup(task.child)) {
-    return { content: `Could not stop background command ${task.id}. Check its status.`, isError: true };
-  }
-  if (rootIsRunning) task.stopRequested = true;
+  const stopRequested = killProcessGroup(task.child);
+  if (stopRequested && rootIsRunning) task.stopRequested = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const confirmation = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), STOP_CONFIRMATION_MS); });
     const outcome = await Promise.race([task.completion, confirmation]);
-    if (!outcome) return { content: `Stop requested for ${task.id}. Process exit is not confirmed yet.` };
+    if (!outcome) {
+      return stopRequested
+        ? { content: `Stop requested for ${task.id}. Process exit is not confirmed yet.` }
+        : { content: `Could not stop background command ${task.id}. Check its status.`, isError: true };
+    }
     return { content: outcome.status === 'killed' ? `Killed background command ${task.id}`
       : `Background command ${task.id} exited with status ${outcome.status}.` };
   } finally {

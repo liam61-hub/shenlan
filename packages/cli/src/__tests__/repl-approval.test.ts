@@ -569,8 +569,12 @@ describe('approval in agent loop', () => {
     // Round 2 (after exit_plan_mode approved -> AUTO): Plan instructions removed, write tools restored.
     expect(seenCalls[1]!.system).not.toContain('[PLAN MODE — READ-ONLY]');
     expect(seenCalls[1]!.toolNames).toEqual(expect.arrayContaining(['write', 'edit', 'memory_save']));
+    for (const { system } of seenCalls) {
+      expect(system.match(/## Progress Updates/g)).toHaveLength(1);
+      expect(system).toContain('Base system prompt.');
+    }
 
-    // Persisted session messages are never mutated with the ephemeral Plan prompt.
+    // Request instructions do not become part of the persisted system message.
     expect(messages[0]?.content).toBe('Base system prompt.');
   });
 

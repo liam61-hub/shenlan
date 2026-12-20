@@ -99,6 +99,8 @@ export interface AgentConfig {
   goalMaxSteps?: number;
   /** 后台 Explore agent（background_agent）并发上限（默认 3；超限报错不排队） */
   maxBackground?: number;
+  /** /agents 并行编排子任务的最大并发数（默认 2） */
+  maxConcurrency?: number;
 }
 
 /** Optional startup check for DeepSeek account availability. */
@@ -129,6 +131,8 @@ export interface ActionSafetyConfig {
   protectedPaths: string[];
   /** 动作级审计事件记录（默认开；高危动作相关记录不可关闭） */
   auditEnabled: boolean;
+  /** 回收站文件保留天数（默认 30 天；超期条目自动清理） */
+  trashRetentionDays?: number;
 }
 
 /** Plan Mode 配置（§10：只读边界） */
@@ -190,6 +194,8 @@ export interface ContextConfig {
    * 这里声明可选是为了不迫使既有的 ContextConfig 字面量（含测试 fixture）全部补字段。
    */
   maxMemoryTokens?: number;
+  /** Skill 索引段注入 system prompt 的 token 预算（默认 2048） */
+  maxSkillIndexTokens?: number;
   /**
    * 思考模型单次请求的输出预算下限（token）。思考模型的推理会占用输出额度，
    * 若沿用较小的 model.maxTokens（如 8192），推理可能吃光额度导致正文为空。
@@ -721,6 +727,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
   agent: {
     maxSteps: 80,
     maxBackground: 3,
+    maxConcurrency: 2,
   },
   context: {
     taskIsolation: { enabled: true },
@@ -730,6 +737,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
     // 空字符串 = 跟随主模型 provider（deepseek → deepseek-v4-flash，qwen → qwen-plus）
     compactModel: '',
     maxMemoryTokens: 4096,
+    maxSkillIndexTokens: 2048,
     thinkingOutputFloor: 16384,
   },
   balanceCheck: {
@@ -753,6 +761,7 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
     confirmPhrase: 'yes',
     protectedPaths: [],
     auditEnabled: true,
+    trashRetentionDays: 30,
   },
   planMode: {
     readonlyCommands: [

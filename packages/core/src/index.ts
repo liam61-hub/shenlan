@@ -69,7 +69,8 @@ export { classifyApiError, formatApiError } from './api-errors.js';
 export type { ApiErrorClass, ApiErrorKind } from './api-errors.js';
 export { loadDotEnvFiles } from './dotenv.js';
 export { expandHome } from './tools/paths.js';
-export { moveToTrash, restoreFromTrash, listTrash, emptyTrash } from './trash.js';
+export { moveToTrash, restoreFromTrash, listTrash, emptyTrash, purgeExpiredTrash, DEFAULT_TRASH_RETENTION_DAYS } from './trash.js';
+export type { TrashEntry } from './trash.js';
 
 export { ERR_CODES } from './errors.js';
 export type { ErrorCode } from './errors.js';
@@ -100,7 +101,7 @@ export type { SessionCost, ModelUsage } from './cost-tracker.js';
 
 export { takeSnapshot, undoS, snapshotCount, listSnapshots } from './snapshot.js';
 
-export { loadSkillIndex, buildSkillIndexText, loadSkillContent, buildSkillScanDirs, skillInstallDir } from './skill-loader.js';
+export { loadSkillIndex, buildSkillIndexText, loadSkillContent, buildSkillScanDirs, skillInstallDir, DEFAULT_SKILL_INDEX_TOKEN_BUDGET } from './skill-loader.js';
 export type { SkillEntry } from './skill-loader.js';
 
 export { loadMemories, injectMemories, loadMemoryIndex, updateMemoryIndex, removeMemoryIndex, injectMemoryIndex, buildMemorySection, MEMORY_BLOCK_START, MEMORY_BLOCK_END, globalMemoryDir, projectMemoryDir, DEFAULT_MEMORY_TOKEN_BUDGET } from './memory.js';

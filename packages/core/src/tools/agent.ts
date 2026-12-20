@@ -148,6 +148,8 @@ export async function runSubTask(
     projectPath: ruleContext.project,
     task,
     memoryAutoSave: config.memory?.autoSave ?? true,
+    maxMemoryTokens: config.context?.maxMemoryTokens,
+    maxSkillIndexTokens: config.context?.maxSkillIndexTokens,
   });
   messages.push({ role: 'system', content: systemPrompt });
   const planNotice = taskPlan

@@ -24,6 +24,7 @@ import {
   matchPathsRule,
   touchedPathsOfToolCall,
   DEFAULT_MEMORY_TOKEN_BUDGET,
+  DEFAULT_SKILL_INDEX_TOKEN_BUDGET,
   getAvailableTools,
   getTool,
   executeToolCall,
@@ -262,6 +263,13 @@ export interface GoalRunParam {
 
 const GOAL_BLOCK_RE = /<!-- shenlan-goal -->[\s\S]*?<!-- \/shenlan-goal -->/;
 
+const PROGRESS_UPDATES_SYSTEM_BLOCK = [
+  '## Progress Updates',
+  'During multi-step work, proactively give the user one short sentence when a meaningful finding changes the next step, exploration yields enough evidence to plan, or an important blocker appears or clears. When several sub-agent results come back together, report the finding that matters to the task once.',
+  'Use the user\'s language and speak like a thoughtful colleague. A brief, candid reaction is welcome when grounded in the results. Say what you learned and what you will do with it. Avoid stock praise and claims beyond the evidence.',
+  'Send the update as visible assistant text alongside the next tool calls when work continues with tools. Skip updates for routine calls, repeated status, and simple tasks. If you are ready to give the final answer, fold the finding into that answer.',
+].join('\n');
+
 const PLAN_MODE_SYSTEM_BLOCK = [
   '## [PLAN MODE — READ-ONLY]',
   'You are currently in read-only Plan mode. Do not modify files or run mutating commands; use read-only tools (`read`, `search`, `glob`, verified read-only `shell`, and read-only `agent` sub-agents) to research first.',
@@ -273,13 +281,15 @@ const PLAN_MODE_SYSTEM_BLOCK = [
   'Never use `ask_user_question` to ask "should I start implementing?" or "which step should we run first?"—`exit_plan_mode` is the implementation approval handoff. For ordinary read-only Q&A that does not call for a plan, answer directly without calling `exit_plan_mode`.',
 ].join('\n');
 
-/** Append ephemeral Plan mode instructions to the system message copy sent to the LLM. */
-function withPlanModePrompt(messages: Message[], active: boolean): Message[] {
-  if (!active) return messages;
+/** Apply interactive instructions to each request, including requests from restored sessions. */
+function withInteractivePrompt(messages: Message[], planMode: boolean): Message[] {
   const sysIdx = messages.findIndex((m) => m.role === 'system');
   if (sysIdx < 0) return messages;
   const sys = messages[sysIdx]!;
-  const updated: Message = { ...sys, content: `${messageTextOf(sys).trim()}\n\n${PLAN_MODE_SYSTEM_BLOCK}` };
+  const instructions = planMode
+    ? `${PROGRESS_UPDATES_SYSTEM_BLOCK}\n\n${PLAN_MODE_SYSTEM_BLOCK}`
+    : PROGRESS_UPDATES_SYSTEM_BLOCK;
+  const updated: Message = { ...sys, content: `${messageTextOf(sys).trimEnd()}\n\n${instructions}` };
   return messages.map((m, i) => (i === sysIdx ? updated : m));
 }
 
@@ -897,6 +907,7 @@ async function runTurn(
       skillDirs: buildSkillScanDirs(process.cwd(), config, [BUILTIN_SKILLS_DIR]),
       memoryAutoSave: config.memory?.autoSave ?? true,
       maxMemoryTokens: config.context?.maxMemoryTokens ?? DEFAULT_MEMORY_TOKEN_BUDGET,
+      maxSkillIndexTokens: config.context?.maxSkillIndexTokens ?? DEFAULT_SKILL_INDEX_TOKEN_BUDGET,
       projectPath,
       task: lastInput,
     });
@@ -1080,7 +1091,7 @@ async function runTurn(
     // 新一轮 LLM 请求开始：通知 UI 进入 thinking（显示 spinner）
     callbacks.onThinkingStart?.();
 
-    const requestMessages = withPlanModePrompt(messages, getMode() === 'plan');
+    const requestMessages = withInteractivePrompt(messages, getMode() === 'plan');
     const requestTools = getInteractiveTools(config);
     const result = await llmCallOnce(
       model,

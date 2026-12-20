@@ -3,7 +3,7 @@
  * shenlan CLI — Ink-based full-screen TUI
  */
 import { render } from 'ink';
-import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt } from '@shenlan/core';
+import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt, purgeExpiredTrash } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
 import { runWizard } from './wizard.js';
 import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
@@ -250,6 +250,8 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   setAgentConfig(config, getEffectiveModel());
   // 动作安全网依赖（protectedPaths 等）
   setSafetyConfig(config);
+  // 按保留天数自动清理超期回收站条目（无 .shenlan/trash 时直接跳过）
+  try { purgeExpiredTrash(config.actionSafety?.trashRetentionDays); } catch { /* ignore */ }
   // 转写管线默认 runner（whisper CLI；可替换实现）
   setTranscribeRunner(whisperTranscribeRunner);
 
@@ -357,6 +359,16 @@ if (a[0] === 'mcp') {
     const code = await runAuditCommand(a.slice(1));
     process.exit(code);
   }).catch(e => { console.error(`audit: ${(e as Error).message}`); process.exit(2); });
+} else if (a[0] === 'cleanup') {
+  import('./commands/maintenance.js').then(({ runCleanupCommand }) => {
+    const code = runCleanupCommand(a.slice(1), readConfigLanguage());
+    process.exit(code);
+  }).catch(e => { console.error(`cleanup: ${(e as Error).message}`); process.exit(2); });
+} else if (a[0] === 'trash') {
+  import('./commands/maintenance.js').then(({ runTrashCommand }) => {
+    const code = runTrashCommand(a.slice(1), readConfigLanguage());
+    process.exit(code);
+  }).catch(e => { console.error(`trash: ${(e as Error).message}`); process.exit(2); });
 } else if (a[0] === 'connections') {
   import('./connections.js').then(async ({ runConnectionsCommand }) => {
     const result = await runConnectionsCommand(a.slice(1));
@@ -368,6 +380,9 @@ if (a[0] === 'mcp') {
     console.log(configCommand(a.slice(1).join(' ')));
     process.exit(0);
   }).catch(e => { console.error(`config: ${(e as Error).message}`); process.exit(2); });
+} else if (a[0] === 'update') {
+  const { runUpdateCommand } = await import('./commands/update.js');
+  process.exitCode = runUpdateCommand(a.slice(1), readConfigLanguage());
 }
 
 // Setup wizard
@@ -392,17 +407,24 @@ else if (a[0] === 'run') {
       try { await connectMcpServers(config.mcpServers); } catch { /* skip */ }
     }
 
-    const args = a.slice(1);
-    let readonly = false;
-    if (args[0] === '--readonly') { readonly = true; args.shift(); }
-    const task = args.join(' ').trim();
-    if (!task) {
+    const { runTask, parseRunArgs, loadPlanTaskPrompt } = await import('./run.js');
+    const parsed = parseRunArgs(a.slice(1));
+    if (parsed.error) {
       console.error(CLI_UI[langOf(config.language)].runUsage);
       process.exit(2);
     }
 
-    const { runTask } = await import('./run.js');
-    const result = await runTask(task, config, { readonly });
+    let task = parsed.task;
+    if (parsed.planFile) {
+      const loaded = loadPlanTaskPrompt(parsed.planFile, parsed.task, process.cwd());
+      if (!loaded.ok) {
+        console.error(CLI_UI[langOf(config.language)].runFailed(loaded.error));
+        process.exit(2);
+      }
+      task = loaded.prompt;
+    }
+
+    const result = await runTask(task, config, { readonly: parsed.readonly });
 
     console.log(JSON.stringify({
       status: result.status,

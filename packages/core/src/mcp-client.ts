@@ -4,7 +4,7 @@
  * 协议: MCP (Model Context Protocol) JSON-RPC 2.0
  * 参考: https://spec.modelcontextprotocol.io/
  */
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 // ---- Types ----
@@ -138,9 +138,51 @@ export function stdioSpawnPlan(
   return { file: command, args, shell: false };
 }
 
+/** stdio MCP server 的关闭目标最小接口，便于跨平台单测 */
+export interface StdioCloseProcess {
+  pid?: number;
+  kill: (signal?: NodeJS.Signals | number) => boolean;
+}
+
+export interface TerminateStdioDeps {
+  platform?: NodeJS.Platform;
+  taskkill?: (pid: number) => boolean;
+}
+
+function runWindowsTaskkill(pid: number): boolean {
+  try {
+    const result = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
+    return result.status === 0 || (result.status !== null && !result.error && result.stdout.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 终止 stdio MCP 子进程：
+ * Windows 下通过 shell (cmd.exe) 启动，直接 proc.kill() 仅结束 cmd.exe，真实 server 子进程可能残留；
+ * 优先使用 taskkill /T /F 终止整棵进程树，失败或无 pid 时回退 proc.kill()。
+ */
+export function terminateStdioProcess(
+  proc: StdioCloseProcess | undefined,
+  deps: TerminateStdioDeps = {},
+): boolean {
+  if (!proc) return false;
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32' && typeof proc.pid === 'number') {
+    if ((deps.taskkill ?? runWindowsTaskkill)(proc.pid)) return true;
+  }
+  try {
+    return proc.kill();
+  } catch {
+    return false;
+  }
+}
+
 /** stdio transport (subprocess JSON-RPC over stdin/stdout) */
 class StdioTransport implements McpTransport {
   private proc: ChildProcess;
+  private closed = false;
   private reqId = 0;
   private pending = new Map<number, {
     resolve: (r: JsonRpcResponse) => void;
@@ -216,7 +258,9 @@ class StdioTransport implements McpTransport {
   }
 
   close() {
-    this.proc.kill();
+    if (this.closed) return;
+    this.closed = true;
+    terminateStdioProcess(this.proc);
   }
 }
 

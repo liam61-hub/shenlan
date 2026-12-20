@@ -3,7 +3,7 @@
 
 仓库内 E2E 回归脚本（沉淀自 /private/tmp/shenlan-pty-check）。
   1. /exit → 输出含 `shenlan --resume <id>`，sessions 目录存在 <id>.jsonl 且含消息
-  2. New sessions, --continue, and --resume send the Shenlan identity in their first conversation request.
+  2. New sessions, --continue, and --resume send the Shenlan identity and progress instructions in their first request.
   3. SIGTSTP stops the process; SIGCONT restores input and shows the resume notice.
   4. External signals and fatal JavaScript errors report a safe exit reason and save the session.
   5. /clear 不发任何清屏/清滚动区序列（\\x1b[2J、\\x1b[3J 均不出现），
@@ -46,6 +46,7 @@ CURRENT_IDENTITY = (
     "You are Shenlan, a professional AI coding assistant running as a CLI agent. "
     "Use Shenlan as your name in all languages. Reply in the language of the user's latest message."
 )
+PROGRESS_SECTION = "\n\n## Progress Updates\n"
 
 requests = []
 lock = threading.Lock()
@@ -213,6 +214,7 @@ wait_ready(fd, out)
 send_turn(fd, out, "第一轮对话")
 first_system = next((m["content"] for m in request_messages(0) if m["role"] == "system"), "")
 check("p1 first request uses the Shenlan identity", first_system.startswith(CURRENT_IDENTITY))
+check("p1 first request includes progress instructions once", first_system.count(PROGRESS_SECTION) == 1)
 send(fd, "/exit")
 exited, code = wait_exit(pid, fd, out)
 check("p1 exit code", exited and code == 0, "code=%s" % code)
@@ -228,6 +230,8 @@ check(
     msgs1 is not None and any("第一轮对话" in str(m.get("content", "")) for m in msgs1),
     "msgs=%s" % (len(msgs1) if msgs1 else 0),
 )
+saved_system = next((m["content"] for m in msgs1 or [] if m.get("role") == "system"), "")
+check("p1 saved system prompt excludes request-only instructions", bool(saved_system) and PROGRESS_SECTION not in saved_system)
 all_out += out
 
 # ============ Phase 2: Restore a saved session with the legacy built-in prompt ============
@@ -255,8 +259,10 @@ for args, banner in ((["--continue"], "Continued session"), (["--resume", sid1],
     check(f"p2 {flag} banner selects the legacy session", f"{banner} {sid1}" in clean_text(out))
     send_turn(fd, out, "第二轮追问")
     restored = request_messages(base_req_count)
-    check(f"p2 {flag} upgrades only the first identity sentence", bool(restored) and
-          restored[0]["content"] == legacy_prompt.replace(LEGACY_IDENTITY, CURRENT_IDENTITY, 1))
+    restored_system = restored[0]["content"] if restored else ""
+    check(f"p2 {flag} upgrades the identity and preserves the rest of the saved prompt",
+          restored_system.partition(PROGRESS_SECTION)[0] == legacy_prompt.replace(LEGACY_IDENTITY, CURRENT_IDENTITY, 1))
+    check(f"p2 {flag} includes progress instructions once", restored_system.count(PROGRESS_SECTION) == 1)
     check(f"p2 {flag} preserves historical user and assistant text",
           [(m["role"], m["content"]) for m in restored[1:3]] ==
           [(m["role"], m["content"]) for m in legacy_messages[1:]])

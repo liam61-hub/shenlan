@@ -4,7 +4,7 @@
  * 复用 core agent loop，非交互运行，结构化输出 + exit code
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, dirname, extname } from 'node:path';
+import { join, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -14,6 +14,7 @@ import {
   chatStream,
   buildSystemPrompt,
   DEFAULT_MEMORY_TOKEN_BUDGET,
+  DEFAULT_SKILL_INDEX_TOKEN_BUDGET,
   getAvailableTools,
   executeToolCall,
   estimateTotalTokens,
@@ -42,6 +43,93 @@ function outputBudgetFor(config: ShenlanConfig, model: string): number {
     capOverride: config.model.maxOutputTokens,
     thinkingFloor: config.context?.thinkingOutputFloor,
   });
+}
+
+const MAX_PLAN_FILE_BYTES = 256 * 1024;
+
+export interface ParsedRunArgs {
+  readonly: boolean;
+  planFile?: string;
+  task: string;
+  error?: 'missing_plan_path' | 'missing_task';
+}
+
+/** 解析 `shenlan run [--readonly] [--plan <file>] [prompt...]` 参数 */
+export function parseRunArgs(rawArgs: readonly string[]): ParsedRunArgs {
+  let readonly = false;
+  let planFile: string | undefined;
+  const promptParts: string[] = [];
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg === '--') {
+      promptParts.push(...rawArgs.slice(i + 1));
+      break;
+    }
+    if (arg === '--readonly') {
+      readonly = true;
+      continue;
+    }
+    if (arg === '--plan') {
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        return { readonly, task: '', error: 'missing_plan_path' };
+      }
+      planFile = next;
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--plan=')) {
+      const value = arg.slice('--plan='.length).trim();
+      if (!value) {
+        return { readonly, task: '', error: 'missing_plan_path' };
+      }
+      planFile = value;
+      continue;
+    }
+    promptParts.push(arg);
+  }
+
+  const task = promptParts.join(' ').trim();
+  if (!task && !planFile) {
+    return { readonly, task: '', error: 'missing_task' };
+  }
+  return { readonly, planFile, task };
+}
+
+/** 读取已保存的计划文件并组装为 headless 执行任务提示词 */
+export function loadPlanTaskPrompt(
+  planFile: string,
+  extraPrompt = '',
+  cwd = process.cwd(),
+): { ok: true; prompt: string; resolvedPath: string } | { ok: false; error: string } {
+  const resolvedPath = resolve(cwd, planFile);
+  if (!existsSync(resolvedPath)) {
+    return { ok: false, error: `Plan file not found: ${planFile}` };
+  }
+  let st;
+  try {
+    st = statSync(resolvedPath);
+  } catch (err) {
+    return { ok: false, error: `Cannot read plan file ${planFile}: ${(err as Error).message}` };
+  }
+  if (!st.isFile()) {
+    return { ok: false, error: `Plan path is not a file: ${planFile}` };
+  }
+  if (st.size > MAX_PLAN_FILE_BYTES) {
+    return { ok: false, error: `Plan file exceeds ${MAX_PLAN_FILE_BYTES} bytes: ${planFile}` };
+  }
+  const content = readFileSync(resolvedPath, 'utf-8').trim();
+  if (!content) {
+    return { ok: false, error: `Plan file is empty: ${planFile}` };
+  }
+  const header = `Execute the following saved plan from ${planFile} step by step, verifying each step before finishing:`;
+  const extra = extraPrompt.trim() ? `\n\nAdditional instructions:\n${extraPrompt.trim()}` : '';
+  return {
+    ok: true,
+    resolvedPath,
+    prompt: `${header}\n\n--- plan: ${planFile} ---\n${content}\n--- end plan ---${extra}`,
+  };
 }
 
 /** headless 运行结果 */
@@ -182,6 +270,7 @@ export async function runTask(
     skillDirs: buildSkillScanDirs(process.cwd(), config, [BUILTIN_SKILLS_DIR]),
     memoryAutoSave: config.memory?.autoSave ?? true,
     maxMemoryTokens: config.context?.maxMemoryTokens ?? DEFAULT_MEMORY_TOKEN_BUDGET,
+    maxSkillIndexTokens: config.context?.maxSkillIndexTokens ?? DEFAULT_SKILL_INDEX_TOKEN_BUDGET,
     projectPath,
     task,
   });
