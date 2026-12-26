@@ -6,7 +6,7 @@
 export { loadConfig, loadConfigWithNotices, normalizeLegacyPermissionMode, readConfigLanguage, createDefaultConfigFile, ensureConfigSampleFiles, ensureProjectConfigFiles, DEFAULT_CONFIG, PROVIDER_PRESETS, resolveApiKey, resolveModelConfig, resolveActiveModelConnection, detectProvider, resolveModelProvider, hasProviderKey, hasAnyProviderKey, resolveBaseUrl, detectProviderFromUrl, envVarForProvider, providerEnvVars, normalizeBaseUrl, chatCompletionsUrl, responsesUrl, modelEffortFor, updateConfig, trustPlanReadOnlyMcpTool, writeConfigFile, readRawConfig, globalConfigPath, projectConfigPath } from './config.js';
 export { MODEL_CATALOG, catalogModel, catalogModelsByProvider, isVisionModelInCatalog, modelSupportsModality, isThinkingModel, getModelMaxOutputTokens, resolveMaxOutputTokens, DEFAULT_THINKING_OUTPUT_FLOOR, defaultCompactModelFor } from './model-catalog.js';
 export type { CatalogModel, CatalogPrice, LongContextPricing, OutputBudgetOptions } from './model-catalog.js';
-export type { ShenlanConfig, ModelConfig, ModelConnection, ModelProtocol, ReasoningEffort, NativeSearchProtocol, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, UiConfig, ToolOutputMode, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
+export type { ShenlanConfig, ModelConfig, ModelConnection, ModelProtocol, ReasoningEffort, NativeSearchProtocol, PermissionConfig, PermissionMode, ProviderKeys, ProviderBaseUrls, ProviderModels, ProviderPreset, AgentConfig, ContextConfig, BalanceCheckConfig, MemoryConfig, UpdateCheckConfig, NotificationsConfig, UiConfig, ToolOutputMode, TavilyConfig, ActionSafetyConfig, PlanModeConfig, PitfallMemoryConfig, ProviderFailoverConfig, OnboardingConfig, RoutingConfig, RoutingPolicy, ConfigScope } from './config.js';
 export { CONFIG_KEYS, CONFIG_KEY_PREFIXES, lookupConfigKey, parseConfigValue, getNested, setNested, deleteNested, ENV_VARS, descText } from './config-schema.js';
 export type { ConfigKeyMeta, ConfigKeyPrefixRule, ConfigValueError, ParseConfigResult, EnvVarMeta, Lang, BilingualText } from './config-schema.js';
 
@@ -23,6 +23,7 @@ export {
   syncSessionMessages,
   writeSessionMeta,
   loadSession,
+  deleteSession,
   listSessions,
   setSessionDir,
 } from './session.js';
@@ -207,7 +208,7 @@ export {
 } from './background-tasks.js';
 export type { AgentTaskEvent, AgentTaskOrigin, AgentTaskSnapshot, BackgroundRunner, BackgroundInjection, BackgroundEvent } from './background-tasks.js';
 
-export { canExecuteReadOnlyShell, isHighRiskCommand, HIGH_RISK_PATTERNS } from './tools/shell.js';
+export { canExecuteReadOnlyShell, isHighRiskCommand, HIGH_RISK_PATTERNS, stopAllBackgroundShellTasks } from './tools/shell.js';
 export type { BackgroundShellOutcome, BackgroundShellTask } from './tools/shell.js';
 export {
   formatDownloadProgress,
@@ -236,3 +237,21 @@ export type { PitfallEntry } from './pitfall-store.js';
 export { checkHardPitfall } from './tools/hard-pitfall.js';
 
 export { debugLog } from './debug-logger.js';
+export {
+  sanitizeNotificationText,
+  validateWebhookUrl,
+  isNotificationsSuppressedByEnv,
+  shouldNotifyTask,
+  detectTerminalNotificationProtocol,
+  formatTerminalNotification,
+  buildWebhookBody,
+  notifyTaskEvent,
+} from './notifications.js';
+export type {
+  TaskNotificationEvent,
+  TaskNotificationSource,
+  TerminalNotificationProtocol,
+  TaskNotificationPayload,
+  NotifyTaskOptions,
+  NotifyTaskResult,
+} from './notifications.js';

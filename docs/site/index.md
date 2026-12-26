@@ -1,5 +1,8 @@
 ---
 layout: home
+title: Shenlan CLI — Local-first AI Agent for Your Terminal
+titleTemplate: false
+description: Run an AI coding agent in your terminal, connect your own model providers, and keep sessions and local memory on your device.
 
 hero:
   name: Shenlan

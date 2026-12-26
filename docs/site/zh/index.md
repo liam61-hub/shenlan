@@ -1,5 +1,8 @@
 ---
 layout: home
+title: 深蓝 Shenlan CLI — 本地优先的终端 AI 编程助手
+titleTemplate: false
+description: 在终端中使用 AI 编程助手，连接自选模型服务，将会话和本地记忆保存在自己的设备上。
 
 hero:
   name: 深蓝 Shenlan

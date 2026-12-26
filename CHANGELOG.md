@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3] — 2026-12-26
+
+- Add `shenlan acp` (ACP v1 stdio JSON-RPC server) with isolated workspace session workers, model/reasoning-effort config options, and session deletion for editor integrations such as Orca.
+- Add lightweight task notifications (`notifications.*` config keys and `SHENLAN_NO_NOTIFICATIONS` env switch) emitting terminal OSC 9 / OSC 777 / BEL notifications and optional HTTPS / localhost webhook alerts on interactive approval prompts, long-running turn completion/failure, and headless `shenlan run` outcomes.
+- Update bilingual VitePress documentation (`cli.shenlan61.com`) with canonical/bilingual URL metadata, lightweight task notifications, and ACP v1 server docs.
+- Route `scripts/shenlan-dev.mjs` rebuild output to `stderr` so ACP JSON-RPC `stdout` stays clean.
+
 ## [0.7.2] — 2026-12-20
 
 - Add `shenlan update` for npm global upgrades, `shenlan cleanup` and `shenlan trash [list|restore <id>|empty]` CLI subcommands, and `shenlan run --plan <file>` to execute saved plans headlessly.

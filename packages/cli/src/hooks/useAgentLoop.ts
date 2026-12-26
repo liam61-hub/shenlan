@@ -5,8 +5,9 @@
  * 通过 dispatch 更新流式输出、工具状态、确认提示等。
  */
 import { useEffect, useRef } from 'react';
+import { basename } from 'node:path';
 import type { Dispatch } from 'react';
-import { getTodos, getPlan, clearTodos, clearPlan, clearTaskProgress, abortAllBackgroundTasks, debugLog } from '@shenlan/core';
+import { getTodos, getPlan, clearTodos, clearPlan, clearTaskProgress, abortAllBackgroundTasks, debugLog, notifyTaskEvent } from '@shenlan/core';
 import type { RunMode } from '../mode.js';
 import type { Message, ShenlanConfig, ToolOutputMode } from '@shenlan/core';
 import type { AppAction, AppState } from '../context.js';
@@ -30,6 +31,7 @@ import {
   type ToolDisplayKind,
 } from '../execution-output.js';
 import { langOf } from '../i18n.js';
+import { buildTaskNotificationPayload } from '../task-notifications.js';
 import type { createLiveInputQueue } from '../live-input.js';
 import type { createShellTaskMonitor } from '../shell-task-monitor.js';
 
@@ -101,6 +103,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
     if (turnId === null) return;
 
     const abortController = new AbortController();
+    const turnStartedAt = Date.now();
     activeAbortController = abortController;
     if (state.turnStopping) abortController.abort();
     const isCurrent = () => activeAbortController === abortController;
@@ -626,6 +629,14 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
               if (!isCurrent() || abortController.signal.aborted) return 'abort';
               flushTokens();
               flushExploration();
+              const confirmTitle = buildConfirmTitle(info.kind, info.language);
+              void notifyTaskEvent(config, buildTaskNotificationPayload({
+                event: 'approval_required',
+                source: 'interactive',
+                lang: info.language,
+                project: basename(projectPath || process.cwd()),
+                actionLabel: confirmTitle,
+              }));
               return new Promise<string>((resolve) => {
                 confirmResolver = resolve;
                 const kind = info.kind;
@@ -642,7 +653,7 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
                   prompt: {
                     kind,
                     language: info.language,
-                    title: buildConfirmTitle(kind, info.language),
+                    title: confirmTitle,
                     detail: info.planDetails ?? buildConfirmDetail(kind, {
                       paths: info.paths,
                       command: info.kind === 'external' || info.kind === 'destructive' || info.kind === 'plan-mcp' ? info.description : info.command,
@@ -723,6 +734,15 @@ export function useAgentLoop({ state, dispatch, config, checkpoint, projectPath,
         errorMessage = `Unable to save the session: ${(error as Error).message}`;
       }
       dispatch({ type: 'TURN_FINISHED', turnId, outcome, error: errorMessage });
+      if (outcome === 'completed' || outcome === 'failed') {
+        void notifyTaskEvent(config, buildTaskNotificationPayload({
+          event: outcome,
+          source: 'interactive',
+          lang: languageRef.current,
+          durationMs: Math.max(0, Date.now() - turnStartedAt),
+          project: basename(projectPath || process.cwd()),
+        }));
+      }
     })();
 
     return () => {

@@ -23,6 +23,7 @@ def prepare_fixture(home, work, config=None):
     defaults = {
         "language": "zh-CN",
         "updateCheck": {"enabled": False},
+        "notifications": {"enabled": False},
         "costGuardrails": {"balanceCheckBeforeStart": False},
     }
     defaults.update(config or {})
@@ -45,6 +46,7 @@ def configure_child(home, work, port, rows=24, columns=80):
         "SHENLAN_BASE_URL": "http://127.0.0.1:%d" % port,
         "SHENLAN_API_KEY": "fixture-key",
         "NO_UPDATE_NOTIFIER": "1",
+        "SHENLAN_NO_NOTIFICATIONS": "1",
         "TERM": "xterm-256color",
     })
     os.chdir(work)

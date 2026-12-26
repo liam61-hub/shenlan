@@ -86,6 +86,7 @@ shenlan run --readonly "读取 README.md，总结一下项目功能"   # readonl
 ```bash
 # 交互模式
 shenlan                          # 进入 REPL，对话式交互
+shenlan acp                      # 通过 ACP v1 接入编辑器对话
 shenlan --continue               # 继续上次会话
 shenlan --resume <id>            # 恢复指定会话
 
@@ -435,7 +436,7 @@ npm run clean
 
 ## 版本
 
-当前 **v0.7.2**（以 [CHANGELOG.md](./CHANGELOG.md) 为准）
+当前 **v0.7.3**（以 [CHANGELOG.md](./CHANGELOG.md) 为准）
 
 ## License
 

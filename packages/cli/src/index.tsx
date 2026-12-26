@@ -3,7 +3,7 @@
  * shenlan CLI — Ink-based full-screen TUI
  */
 import { render } from 'ink';
-import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt, purgeExpiredTrash } from '@shenlan/core';
+import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt, purgeExpiredTrash, notifyTaskEvent } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
 import { runWizard } from './wizard.js';
 import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
@@ -16,7 +16,7 @@ import { installSuspendHandlers } from './signals.js';
 import { detectLightBackground, setLightBackground } from './terminal-background.js';
 import type { Lang, Message, Session } from '@shenlan/core';
 import { writeFileSync, writeSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { printHelp } from './help.js';
 import { capLine } from './streaming.js';
@@ -27,6 +27,7 @@ import {
   formatUpdateResult,
   shouldRunAutomaticUpdateCheck,
 } from './update-check.js';
+import { buildTaskNotificationPayload } from './task-notifications.js';
 
 /**
  * 内存防线：React DEV 模式的 performance.measure 会把每次渲染的 props
@@ -339,7 +340,12 @@ if (a.includes('--help') || a.includes('-h')) {
 }
 
 // MCP / skills 管理子命令（非交互）
-if (a[0] === 'mcp') {
+if (a[0] === 'acp') {
+  import('./acp/server.js').then(({ runAcp }) => runAcp()).catch(() => {
+    console.error('shenlan acp: protocol server failed');
+    process.exitCode = 2;
+  });
+} else if (a[0] === 'mcp') {
   import('./mcp.js').then(async ({ runMcpCommand }) => {
     const code = await runMcpCommand(a.slice(1), readConfigLanguage());
     process.exit(code);
@@ -424,6 +430,7 @@ else if (a[0] === 'run') {
       task = loaded.prompt;
     }
 
+    const startedAt = Date.now();
     const result = await runTask(task, config, { readonly: parsed.readonly });
 
     console.log(JSON.stringify({
@@ -437,6 +444,14 @@ else if (a[0] === 'run') {
     if (result.output) {
       console.log('\n' + result.output);
     }
+
+    await notifyTaskEvent(config, buildTaskNotificationPayload({
+      event: result.status,
+      source: 'headless',
+      lang: langOf(config.language),
+      durationMs: Math.max(0, Date.now() - startedAt),
+      project: basename(process.cwd()),
+    }));
 
     try { disconnectAll(); } catch { /* ignore */ }
     process.exit(result.status === 'completed' ? 0 : result.status === 'failed' ? 2 : 3);

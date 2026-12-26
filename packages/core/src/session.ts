@@ -319,6 +319,21 @@ function isSessionId(sessionId: string): boolean {
   return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId);
 }
 
+/** Delete a stored session's JSONL and metadata files, canceling any pending flush. */
+export function deleteSession(sessionId: string): boolean {
+  if (!isSessionId(sessionId)) return false;
+  clearFlushTimer(sessionId);
+  batchBuffer.delete(sessionId);
+  let removed = false;
+  for (const filePath of [join(sessionDir, `${sessionId}.jsonl`), join(sessionDir, `${sessionId}.meta.json`)]) {
+    if (existsSync(filePath)) {
+      unlinkSync(filePath);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
 function readSessionProjectPath(sessionId: string): string | undefined {
   try {
     const meta = JSON.parse(readFileSync(join(sessionDir, `${sessionId}.meta.json`), 'utf-8')) as unknown;

@@ -1,6 +1,6 @@
 {
   "name": "@shenlan/core",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "license": "MIT",
   "description": "Shared runtime for the shenlan terminal agent.",
   "homepage": "https://github.com/liam61-hub/shenlan#readme",

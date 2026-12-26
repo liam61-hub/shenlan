@@ -87,6 +87,7 @@ shenlan run --readonly "Read README.md and summarize the project's capabilities"
 ```bash
 # Interactive mode
 shenlan                          # Enter the REPL for conversational interaction
+shenlan acp                      # Serve editor chats over ACP v1
 shenlan --continue               # Continue the last session
 shenlan --resume <id>            # Resume a specific session
 
@@ -441,7 +442,7 @@ npm run clean
 
 ## Version
 
-Current version: **v0.7.2** — version history per [CHANGELOG.md](./CHANGELOG.md)
+Current version: **v0.7.3** — version history per [CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 

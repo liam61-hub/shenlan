@@ -224,6 +224,20 @@ export interface UpdateCheckConfig {
   enabled: boolean;
 }
 
+/** Task completion and approval notification configuration. */
+export interface NotificationsConfig {
+  /** Master switch for task notifications (default enabled). */
+  enabled: boolean;
+  /** Emit terminal notifications (OSC 9 / OSC 777 / BEL) when running in a supported TTY. */
+  terminal: boolean;
+  /** Minimum turn duration in seconds before notifying on interactive completion/failure. */
+  minDurationSeconds: number;
+  /** Notify immediately when waiting for user approval in interactive mode. */
+  onApproval: boolean;
+  /** Optional HTTPS (or localhost HTTP) webhook URL for task notifications. */
+  webhookUrl: string;
+}
+
 /** 运行时从厂商接口发现的模型清单（按显式 provider 归属）。 */
 export interface ProviderModels {
   [provider: string]: string[] | undefined;
@@ -301,6 +315,8 @@ export interface ShenlanConfig {
   memory?: MemoryConfig;
   /** 交互式启动版本检查（非阻塞、24 小时缓存）。 */
   updateCheck?: UpdateCheckConfig;
+  /** 轻量任务通知（终端 OSC/BEL + 可选 Webhook）。 */
+  notifications?: NotificationsConfig;
   /** 终端界面展示配置（默认 compact：里程碑优先并折叠零散探索） */
   ui?: UiConfig;
   /** 首次引导状态（欢迎 → 配 key → 快速上手，全局配置） */
@@ -749,6 +765,13 @@ export const DEFAULT_CONFIG: ShenlanConfig = {
   },
   updateCheck: {
     enabled: true,
+  },
+  notifications: {
+    enabled: true,
+    terminal: true,
+    minDurationSeconds: 30,
+    onApproval: true,
+    webhookUrl: '',
   },
   ui: {
     toolOutput: 'compact',

@@ -58,9 +58,10 @@ try {
 
 if (previousSignature !== signature || !outputsExist()) {
   const tsc = join(repoDir, 'node_modules', 'typescript', 'bin', 'tsc');
+  // Send tsc build output to stderr so ACP JSON-RPC stdout stays clean.
   const build = spawnSync(process.execPath, [tsc, '-b', 'packages/core', 'packages/cli'], {
     cwd: repoDir,
-    stdio: 'inherit',
+    stdio: ['ignore', 2, 2],
   });
   if (build.error) throw build.error;
   if (build.status !== 0) process.exit(build.status ?? 1);

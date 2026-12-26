@@ -1,4 +1,9 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineConfig } from 'vitepress';
+
+const siteOrigin = 'https://cli.shenlan61.com';
+const pageUrl = (page: string) => `${siteOrigin}/${page.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '')}`;
 
 export default defineConfig({
   title: 'Shenlan',
@@ -7,7 +12,23 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   sitemap: {
-    hostname: 'https://cli.shenlan61.com',
+    hostname: siteOrigin,
+  },
+  transformPageData({ relativePath, frontmatter }, { siteConfig }) {
+    const chinese = relativePath.startsWith('zh/');
+    const englishPage = chinese ? relativePath.slice(3) : relativePath;
+    const chinesePage = `zh/${englishPage}`;
+    const alternatePage = chinese ? englishPage : chinesePage;
+    frontmatter.head ??= [];
+    frontmatter.head.push(['link', { rel: 'canonical', href: pageUrl(relativePath) }]);
+    if (existsSync(resolve(siteConfig.srcDir, alternatePage))) {
+      const englishUrl = pageUrl(englishPage);
+      frontmatter.head.push(
+        ['link', { rel: 'alternate', hreflang: 'en', href: englishUrl }],
+        ['link', { rel: 'alternate', hreflang: 'zh-CN', href: pageUrl(chinesePage) }],
+        ['link', { rel: 'alternate', hreflang: 'x-default', href: englishUrl }],
+      );
+    }
   },
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],

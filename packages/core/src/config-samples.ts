@@ -50,6 +50,13 @@ const SAMPLE_BASE: Record<string, unknown> = {
   updateCheck: {
     enabled: true,
   },
+  notifications: {
+    enabled: true,
+    terminal: true,
+    minDurationSeconds: 30,
+    onApproval: true,
+    webhookUrl: '',
+  },
   ui: {
     toolOutput: 'compact',
   },

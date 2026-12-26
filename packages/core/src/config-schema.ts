@@ -201,6 +201,47 @@ export const CONFIG_KEYS: Record<string, ConfigKeyMeta> = {
     },
     default: true,
   },
+  'notifications.enabled': {
+    type: 'boolean',
+    description: {
+      en: 'Enable task completion and approval notifications',
+      zh: '启用任务完成与等待确认通知',
+    },
+    default: true,
+  },
+  'notifications.terminal': {
+    type: 'boolean',
+    description: {
+      en: 'Send terminal notifications (OSC 9 / OSC 777 / BEL) on supported TTYs',
+      zh: '在支持的终端上发送原生通知（OSC 9 / OSC 777 / BEL）',
+    },
+    default: true,
+  },
+  'notifications.minDurationSeconds': {
+    type: 'number',
+    description: {
+      en: 'Minimum interactive turn duration in seconds before notifying on completion or failure',
+      zh: '交互式任务完成或失败触发通知的最短耗时（秒）',
+    },
+    default: 30,
+  },
+  'notifications.onApproval': {
+    type: 'boolean',
+    description: {
+      en: 'Notify immediately when an interactive turn waits for permission approval',
+      zh: '交互式任务等待权限确认时立即发送通知',
+    },
+    default: true,
+  },
+  'notifications.webhookUrl': {
+    type: 'string',
+    description: {
+      en: 'Optional HTTPS (or localhost HTTP) webhook URL for task notifications',
+      zh: '可选的任务通知 Webhook 地址（仅支持 HTTPS 或本机 localhost HTTP）',
+    },
+    secret: true,
+    default: '',
+  },
   'ui.toolOutput': {
     type: 'string',
     description: {
@@ -451,6 +492,10 @@ export const ENV_VARS: EnvVarMeta[] = [
   {
     name: 'SHENLAN_NO_UPDATE_CHECK',
     description: { en: 'Disable interactive startup update checks', zh: '关闭交互式启动版本检查' },
+  },
+  {
+    name: 'SHENLAN_NO_NOTIFICATIONS',
+    description: { en: 'Disable task completion and approval notifications', zh: '关闭任务完成与等待确认通知' },
   },
   {
     name: 'NO_UPDATE_NOTIFIER',

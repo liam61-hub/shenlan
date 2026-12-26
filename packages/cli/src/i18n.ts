@@ -920,6 +920,7 @@ export interface HelpUiStrings {
   setup: string;
   continue: string;
   resume: string;
+  acp: string;
   run: string;
   readonly: string;
   runPlan: string;
@@ -939,7 +940,8 @@ export const HELP_UI: Record<Lang, HelpUiStrings> = {
     title: (version) => `shenlan v${version}`,
     interactive: 'interactive TUI REPL', setup: 'first-time setup wizard', continue: 'resume last session',
     update: 'upgrade the npm global installation',
-    resume: 'resume specific session', run: 'single task (headless)', readonly: 'read-only single task',
+    resume: 'resume specific session', acp: 'serve editor chats over ACP v1',
+    run: 'single task (headless)', readonly: 'read-only single task',
     runPlan: 'execute a saved plan file (headless)',
     mcp: 'manage MCP servers', skills: 'list installed skills',
     skillInstall: 'install a Skill from a GitHub repository', security: 'pre-commit secret scan',
@@ -951,7 +953,8 @@ export const HELP_UI: Record<Lang, HelpUiStrings> = {
     title: (version) => `深蓝 shenlan v${version}`,
     interactive: '交互式 TUI 对话', setup: '首次配置向导', continue: '继续最近会话',
     update: '升级 npm 全局安装的深蓝',
-    resume: '继续指定会话', run: '单次无界面任务', readonly: '单次只读任务',
+    resume: '继续指定会话', acp: '通过 ACP v1 接入编辑器对话',
+    run: '单次无界面任务', readonly: '单次只读任务',
     runPlan: '按已保存的计划文件执行无界面任务',
     mcp: '管理 MCP servers', skills: '列出已安装 skills',
     skillInstall: '从 GitHub 仓库安装 Skill', security: 'pre-commit 疑似密钥扫描',

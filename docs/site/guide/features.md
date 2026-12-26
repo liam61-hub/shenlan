@@ -17,6 +17,11 @@ Plan Mode enforces read-only analysis before implementation; Goal Mode expands s
 
 You can submit follow-up messages while an interactive turn runs. Shenlan sends them in order after each turn is saved. Use `/queue` to list them, `/queue resume` after a failure or interruption, and `/queue clear` to discard unsent messages.
 
+## Task Notifications & Editor Integration
+
+- **Task Notifications**: Emits native terminal notifications (OSC 9 / OSC 777 / BEL) and optional HTTPS / localhost webhook alerts when interactive turns wait for approval, exceed `notifications.minDurationSeconds`, or when headless `shenlan run` finishes. Configure via `notifications.*` in `/config` or suppress with `SHENLAN_NO_NOTIFICATIONS=1`.
+- **ACP v1 Server (`shenlan acp`)**: Serves isolated workspace sessions over stdio JSON-RPC for editor integrations such as Orca, reusing the shared agent loop, permission prompts, and cancellation lifecycle.
+
 ## Usage & Model Routing
 
 Auto routing selects models based on task complexity and capabilities; `quality-first` prefers higher-capability models; manual mode locks a specific model. `/cost` displays token usage and successful API calls reported by your provider. Users bring their own model API accounts — Shenlan does not host or resell model keys.

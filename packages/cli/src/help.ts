@@ -12,6 +12,7 @@ export function formatHelp(language?: Lang): string {
     `  shenlan --setup                  ${ui.setup}`,
     `  shenlan --continue               ${ui.continue}`,
     `  shenlan --resume <id>            ${ui.resume}`,
+    `  shenlan acp                      ${ui.acp}`,
     `  shenlan run <prompt>             ${ui.run}`,
     `  shenlan run --readonly <prompt>  ${ui.readonly}`,
     `  shenlan run --plan <file> [prompt]  ${ui.runPlan}`,

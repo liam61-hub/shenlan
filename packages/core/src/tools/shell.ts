@@ -683,3 +683,9 @@ export async function stopBackgroundShellTask(params: Record<string, unknown>, o
     clearTimeout(timer);
   }
 }
+
+/** End detached commands before their owning process discards its task registry. */
+export async function stopAllBackgroundShellTasks(): Promise<void> {
+  const running = [...backgroundTasks.values()].filter(task => task.status === 'running');
+  await Promise.allSettled(running.map(task => stopBackgroundShellTask({ id: task.id }, task.owner)));
+}

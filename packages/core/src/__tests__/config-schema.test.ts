@@ -80,6 +80,14 @@ describe('CONFIG_KEYS schema 一致性', () => {
     expect(CONFIG_KEYS['updateCheck.enabled']).toMatchObject({ type: 'boolean', default: true });
   });
 
+  it('notifications 键已收录且 webhookUrl 标记敏感', () => {
+    expect(CONFIG_KEYS['notifications.enabled']).toMatchObject({ type: 'boolean', default: true });
+    expect(CONFIG_KEYS['notifications.terminal']).toMatchObject({ type: 'boolean', default: true });
+    expect(CONFIG_KEYS['notifications.minDurationSeconds']).toMatchObject({ type: 'number', default: 30 });
+    expect(CONFIG_KEYS['notifications.onApproval']).toMatchObject({ type: 'boolean', default: true });
+    expect(CONFIG_KEYS['notifications.webhookUrl']).toMatchObject({ type: 'string', secret: true, default: '' });
+  });
+
   it('ui.toolOutput 已收录（默认 compact，允许 compact/verbose）', () => {
     expect(CONFIG_KEYS['ui.toolOutput']).toMatchObject({
       type: 'string',
@@ -236,6 +244,7 @@ describe('ENV_VARS — 产品环境变量目录', () => {
     expect(byName.get('SHENLAN_COST_LEDGER')?.secret).toBeUndefined();
     expect(byName.get('SHENLAN_DEBUG')?.secret).toBeUndefined();
     expect(byName.get('SHENLAN_NO_UPDATE_CHECK')?.secret).toBeUndefined();
+    expect(byName.get('SHENLAN_NO_NOTIFICATIONS')?.secret).toBeUndefined();
     expect(byName.get('NO_UPDATE_NOTIFIER')?.secret).toBeUndefined();
     expect(byName.get('<PROVIDER>_API_KEY')).toMatchObject({ secret: true });
   });
