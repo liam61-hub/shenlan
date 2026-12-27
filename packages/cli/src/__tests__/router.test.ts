@@ -123,6 +123,15 @@ describe('routeModel — 跨 provider 自动路由', () => {
     expect(routeModel('帮我实现一个排序函数', qwenOnlyConfig)).not.toBe('qwen-vl-max');
   });
 
+  it('providerModelAllow 白名单：自动路由不选未授权模型', () => {
+    const restricted = {
+      ...qwenOnlyConfig,
+      providerModelAllow: { qwen: 'qwen-plus' },
+    };
+    expect(routeModel('今天天气怎么样', restricted)).toBe('qwen-plus');
+    expect(routeModel('帮我实现一个排序函数', restricted)).toBe('qwen-plus');
+  });
+
   it('双 key：普通任务按目录顺序选择默认模型', () => {
     expect(routeModel('今天天气怎么样', dualKeyConfig)).toBe('deepseek-v4-flash');
   });

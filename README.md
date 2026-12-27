@@ -45,7 +45,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes. Use [GitHub I
 
 Precedence: real environment variables > project `.env` > global `~/.shenlan/.env` > project config > global config.
 
-1. **Interactive UI**: the first-run onboarding, the `/keys` panel (masked display, paste support, automatic connectivity test after saving, `g`/`p` to switch global/project scope), or the `shenlan --setup` wizard.
+1. **Interactive UI**: the first-run onboarding, the `/keys` panel (masked display, paste support, automatic connectivity test after saving, then optional endpoint entry; press `e` on a provider row to edit it later), or the `shenlan --setup` wizard.
 2. **CLI commands**: `shenlan config` lists all config keys and environment variables (sensitive values masked); `shenlan config set/get/unset` edits configuration (equivalent to `/config` in the TUI):
    ```bash
    shenlan config set providerKeys.deepseek sk-xxx --global
@@ -291,6 +291,26 @@ Example (Claude via Anthropic's official OpenAI-compatible endpoint, bailian-hos
 
 Equivalent environment variables: `export ANTHROPIC_BASE_URL=...`, `export BAILIAN_API_KEY=sk-xxx` (general rule `<PROVIDER>_API_KEY`; openai accepts `OPENAI_API_KEY` and the legacy `GPT_API_KEY`).
 
+### Limit the models shown and routed
+
+If a provider API key can access only selected models, configure `providerModelAllow` so `/model` and automatic routing stay within that list:
+
+```json
+{ "providerModelAllow": { "bailian": ["qwen-plus", "qwen-max"] } }
+```
+
+The equivalent command accepts comma-separated model IDs: `shenlan config set providerModelAllow.bailian "qwen-plus,qwen-max"`. Clear or remove the setting to show all models returned by the provider.
+
+### Alibaba Cloud Model Studio workspace endpoint
+
+For a workspace-specific endpoint, set `providerBaseUrls.qwen` or `providerBaseUrls.bailian` to the endpoint shown in the Model Studio console:
+
+```bash
+shenlan config set providerBaseUrls.qwen https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode
+```
+
+The API key must belong to that workspace. The `/keys` panel can save or edit the endpoint as well.
+
 ## Configuration
 
 Precedence (high to low): real environment variables > project `.env` > global `~/.shenlan/.env` > project `.shenlan/config.json` > global `~/.shenlan/config.json`
@@ -387,7 +407,7 @@ Full field samples: `~/.shenlan/config.sample.json` (global) and `.shenlan/confi
 |------|------|
 | `/help` `/h` | Show help |
 | `/model [name]` | View or switch models |
-| `/keys` | Configure / view API keys (masked, global/project, paste support) |
+| `/keys` | Configure / view API keys and provider endpoints (masked, global/project, paste support) |
 | `/security` | Commit-time security check (pre-commit hook status / install / uninstall / manual scan) |
 | `/goal [goal]` | Long-task goal mode (`/goal <verifiable goal>`, `pause`/`resume`/`clear`) |
 | `/mcp` | Manage MCP servers |

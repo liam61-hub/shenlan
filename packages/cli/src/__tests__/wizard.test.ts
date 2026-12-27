@@ -219,7 +219,7 @@ describe('runWizard — 多 provider 配置向导', () => {
     expect(cfg.model.model).toBe('qwen-turbo');
     expect(cfg.model.baseUrl).toBe('');
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://dashscope.aliyuncs.com/api/v1/models',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1/models',
       expect.objectContaining({ headers: { Authorization: 'Bearer sk-qwen-1' } }),
     );
     expect(result.defaultModel).toBe('qwen-turbo');

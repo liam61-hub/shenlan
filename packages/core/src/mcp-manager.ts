@@ -45,6 +45,16 @@ const enabled = new Map<string, boolean>();
 const knownTools = new Map<string, string[]>();
 /** 最近一次 initialize 声明的 capabilities（断开后保留） */
 const knownCaps = new Map<string, string[]>();
+/** Per-server generation invalidates connections that finish after disconnect or replacement. */
+const connectionGenerations = new Map<string, number>();
+/** Global epoch invalidates every in-flight connection during application shutdown. */
+let connectionEpoch = 0;
+
+function nextConnectionGeneration(name: string): number {
+  const generation = (connectionGenerations.get(name) ?? 0) + 1;
+  connectionGenerations.set(name, generation);
+  return generation;
+}
 
 /** 客户端工厂（测试注入点；默认 new McpClient） */
 let clientFactory: (cfg: McpServerConfig) => McpClientLike = (cfg) => new McpClient(cfg);
@@ -92,6 +102,7 @@ function registerMcpTool(name: string, def: McpToolDef, client: McpClientLike): 
 
 /** 断开单个 server：卸载其全部工具并关闭连接 */
 function disconnectServer(name: string): void {
+  nextConnectionGeneration(name);
   const client = clients.get(name);
   if (!client) {
     statuses.delete(name);
@@ -111,10 +122,20 @@ function disconnectServer(name: string): void {
 /** 连接单个 server：成功注册工具，失败记录错误状态（不抛错） */
 async function connectServer(cfg: McpServerConfig): Promise<void> {
   if (clients.has(cfg.name)) disconnectServer(cfg.name);
+  const epoch = connectionEpoch;
+  const generation = nextConnectionGeneration(cfg.name);
   const client = clientFactory(cfg);
   try {
     await client.connect();
+    if (connectionEpoch !== epoch || connectionGenerations.get(cfg.name) !== generation) {
+      try { client.close(); } catch { /* ignore */ }
+      return;
+    }
     const tools = await client.listTools();
+    if (connectionEpoch !== epoch || connectionGenerations.get(cfg.name) !== generation) {
+      try { client.close(); } catch { /* ignore */ }
+      return;
+    }
     clients.set(cfg.name, client);
     statuses.delete(cfg.name);
     knownTools.set(cfg.name, tools.map(t => t.name));
@@ -127,21 +148,27 @@ async function connectServer(cfg: McpServerConfig): Promise<void> {
     }
   } catch (err) {
     try { client.close(); } catch { /* ignore */ }
-    statuses.set(cfg.name, { error: (err as Error).message });
+    if (connectionEpoch === epoch && connectionGenerations.get(cfg.name) === generation) {
+      statuses.set(cfg.name, { error: (err as Error).message });
+    }
     if (process.env.SHENLAN_DEBUG === '1') {
       process.stderr.write(`[mcp] "${cfg.name}" failed (${err instanceof Error ? err.name : typeof err})\n`);
     }
   }
 }
 
+/** 并行连接给定 server 列表（单台失败只记状态，不影响其余；会话级 disable 跳过） */
+async function connectServers(servers: McpServerConfig[]): Promise<void> {
+  const targets = servers.filter(cfg => enabled.get(cfg.name) !== false);
+  await Promise.all(targets.map(cfg => connectServer(cfg)));
+}
+
 /**
  * 连接到配置中的 MCP servers 并注册工具（失败不阻塞启动，错误记入状态）
+ * 各 server 并行连接：启动耗时为最慢一台而非全部之和。
  */
 export async function connectMcpServers(servers: McpServerConfig[]): Promise<number> {
-  for (const cfg of servers) {
-    if (enabled.get(cfg.name) === false) continue; // 会话级 disable
-    await connectServer(cfg);
-  }
+  await connectServers(servers);
   return servers.filter(s => clients.has(s.name) && clients.get(s.name)!.connected).length;
 }
 
@@ -287,10 +314,7 @@ export async function refreshMcpServers(
   disconnectAll();
   const config = loadConfig(cwd);
   const servers = config.mcpServers || [];
-  for (const cfg of servers) {
-    if (enabled.get(cfg.name) === false) continue; // 会话级 disable
-    await connectServer(cfg);
-  }
+  await connectServers(servers);
   const errors: Array<{ name: string; error: string }> = [];
   for (const cfg of servers) {
     const st = statuses.get(cfg.name);
@@ -307,6 +331,7 @@ export async function refreshMcpServers(
  * 断开所有 MCP 连接并卸载全部 MCP 工具
  */
 export function disconnectAll(): void {
+  connectionEpoch++;
   for (const name of [...clients.keys()]) {
     disconnectServer(name);
   }

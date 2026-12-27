@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, responsesUrl, normalizeBaseUrl, loadConfig, loadConfigWithNotices } from '../config.js';
+import { DEFAULT_CONFIG, PROVIDER_PRESETS, resolveBaseUrl, resolveApiKey, hasProviderKey, hasAnyProviderKey, detectProvider, resolveModelProvider, detectProviderFromUrl, chatCompletionsUrl, responsesUrl, normalizeBaseUrl, isDashScopeHost, resolveModelConfig, providerModelAllowList, isModelAllowedFor, loadConfig, loadConfigWithNotices } from '../config.js';
 import type { ShenlanConfig } from '../config.js';
 
 /** 路由相关测试需要干净的环境变量（防止宿主 shell 的 key 影响可用集判断） */
@@ -662,6 +662,78 @@ describe('detectProviderFromUrl — 三家新域名（B1）', () => {
 
   it('自建网关仍返回空串（一律尊重显式配置）', () => {
     expect(detectProviderFromUrl('https://oneapi.example.com/v1')).toBe('');
+  });
+});
+
+describe('百炼业务空间专属域名（*.maas.aliyuncs.com）', () => {
+  const wsBase = 'https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode';
+  const base = (): ShenlanConfig => JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as ShenlanConfig;
+
+  it('isDashScopeHost 认共享域名、国际站与专属域名，不误认裸 maas 域', () => {
+    expect(isDashScopeHost('dashscope.aliyuncs.com')).toBe(true);
+    expect(isDashScopeHost('dashscope-intl.aliyuncs.com')).toBe(true);
+    expect(isDashScopeHost('ws-abc123.cn-beijing.maas.aliyuncs.com')).toBe(true);
+    expect(isDashScopeHost('api.deepseek.com')).toBe(false);
+    expect(isDashScopeHost('maas.aliyuncs.com')).toBe(false);
+  });
+
+  it('专属域名仍归到 qwen（显式端点识别）', () => {
+    expect(detectProviderFromUrl(wsBase)).toBe('qwen');
+  });
+
+  it('/apps/anthropic → 同 host 的 compatible-mode（专属域名同样归一化）', () => {
+    expect(normalizeBaseUrl('https://ws-abc123.cn-beijing.maas.aliyuncs.com/apps/anthropic'))
+      .toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode');
+    expect(normalizeBaseUrl('https://dashscope.aliyuncs.com/apps/anthropic'))
+      .toBe('https://dashscope.aliyuncs.com/compatible-mode');
+  });
+
+  it('providerBaseUrls.qwen 指专属域名：端点走它，原生搜索仍推断为 qwen', () => {
+    const config = base();
+    config.providerBaseUrls = { qwen: wsBase };
+    expect(resolveBaseUrl(config, 'qwen-plus')).toBe(wsBase);
+    expect(resolveModelConfig(config, 'qwen-plus').nativeSearch).toBe('qwen');
+  });
+
+  it('百炼托管快照走专属域名：原生搜索推断为 openai-responses', () => {
+    const config = base();
+    config.providerBaseUrls = { bailian: wsBase };
+    expect(resolveBaseUrl(config, 'deepseek-v4-pro-0813')).toBe(wsBase);
+    expect(resolveModelConfig(config, 'deepseek-v4-pro-0813').nativeSearch).toBe('openai-responses');
+  });
+
+  it('共享域名行为不变（原生搜索推断保持原样）', () => {
+    const config = base();
+    config.providerBaseUrls = { qwen: 'https://dashscope.aliyuncs.com/compatible-mode' };
+    expect(resolveModelConfig(config, 'qwen-plus').nativeSearch).toBe('qwen');
+  });
+});
+
+describe('providerModelAllow — 模型白名单', () => {
+  const base = (allow?: Record<string, string[] | string>): ShenlanConfig => ({
+    ...(JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as ShenlanConfig),
+    ...(allow ? { providerModelAllow: allow } : {}),
+  });
+
+  it('未配置或空值 → null（不限制）', () => {
+    expect(providerModelAllowList(base(), 'bailian')).toBeNull();
+    expect(providerModelAllowList(base({ bailian: [] }), 'bailian')).toBeNull();
+    expect(providerModelAllowList(base({ bailian: '  ,  ' }), 'bailian')).toBeNull();
+    expect(isModelAllowedFor(base(), 'bailian', 'anything')).toBe(true);
+  });
+
+  it('数组与逗号分隔字符串等价，去重去空白', () => {
+    expect(providerModelAllowList(base({ bailian: ['qwen-plus', ' qwen-max ', 'qwen-plus'] }), 'bailian'))
+      .toEqual(['qwen-plus', 'qwen-max']);
+    expect(providerModelAllowList(base({ bailian: 'qwen-plus, qwen-max; qwen3.8-max' }), 'bailian'))
+      .toEqual(['qwen-plus', 'qwen-max', 'qwen3.8-max']);
+  });
+
+  it('白名单只作用于对应 provider', () => {
+    const cfg = base({ bailian: ['qwen-plus'] });
+    expect(isModelAllowedFor(cfg, 'bailian', 'qwen-plus')).toBe(true);
+    expect(isModelAllowedFor(cfg, 'bailian', 'qwen-max')).toBe(false);
+    expect(isModelAllowedFor(cfg, 'deepseek', 'deepseek-v4-pro')).toBe(true);
   });
 });
 

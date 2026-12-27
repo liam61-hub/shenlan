@@ -83,9 +83,11 @@ export function KeysPanelView({ panel }: { panel: KeysPanelState }) {
         ) : (
           <Box flexDirection="column">
             <Text>
-              {selected
-                ? `  ${ui.enterPrompt(selected.name)}`
-                : `  ${ui.enterGenericPrompt}`}
+              {panel.editTarget === 'endpoint'
+                ? `  ${ui.endpointPrompt(selected?.name ?? '', selected ? (selected.baseUrl || providerDef(selected.id)?.baseUrl || '') : '')}`
+                : selected
+                  ? `  ${ui.enterPrompt(selected.name)}`
+                  : `  ${ui.enterGenericPrompt}`}
             </Text>
             <Box>
               <Text dimColor>  {'> '}</Text>

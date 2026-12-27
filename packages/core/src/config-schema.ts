@@ -376,6 +376,14 @@ export const CONFIG_KEY_PREFIXES: ConfigKeyPrefixRule[] = [
     description: { en: 'API endpoint override per provider', zh: '各 provider 的请求端点覆盖' },
     secret: true,
   },
+  {
+    prefix: 'providerModelAllow.',
+    type: 'string',
+    description: {
+      en: 'Models allowed to show/use per provider (comma separated; empty = all models)',
+      zh: '各 provider 允许显示/使用的模型（逗号分隔；留空 = 全部模型）',
+    },
+  },
 ];
 
 /** 按点路径查键元数据：先精确键，再前缀规则；未知键返回 null */

@@ -137,7 +137,8 @@ export function ModelPanelView({ panel }: { panel: ModelPanelState }) {
           return <Text key={`sep-${i}`} dimColor>{' '}</Text>;
         }
         if (row.type === 'header') {
-          return <Text key={`header-${row.label}`} dimColor>  {row.label}</Text>;
+          // 以窗口内行号作 key：同名分组即使再次出现也不会撞 key（React 不再告警、不丢行）
+          return <Text key={`header-${i}-${row.label}`} dimColor>  {row.label}</Text>;
         }
         const { opt, idx } = row;
         const selected = idx === panel.selected;

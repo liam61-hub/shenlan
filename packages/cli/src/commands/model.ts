@@ -13,6 +13,7 @@ import {
   resolveActiveModelConnection,
   detectProviderFromUrl,
   modelEffortFor,
+  providerModelAllowList,
   PROVIDER_PRESETS,
 } from '@shenlan/core';
 import type { ModelOption } from '../context.js';
@@ -387,6 +388,7 @@ export function buildModelOptions(
     if (!hasProviderKey(config, provider)) continue;
     const catalogEntries = catalogByProvider.get(provider) ?? [];
     const liveList = liveModels?.[provider] ? filterLiveModels(liveModels[provider]!) : [];
+    const startIdx = options.length;
 
     if (liveList.length > 0) {
       // 方案 C：联网成功时以接口实际返回为准，目录内模型置前并保留能力元信息
@@ -397,24 +399,48 @@ export function buildModelOptions(
       for (const model of liveList) {
         pushDiscoveredModel(provider, model);
       }
-      continue;
+    } else {
+      // 离线 / 接口失败回退：内置目录 + 本地缓存发现模型
+      for (const c of catalogEntries) {
+        pushCatalogModel(c);
+      }
+      const cached = filterLiveModels(config.providerModels?.[provider] ?? []);
+      for (const model of cached) {
+        pushDiscoveredModel(provider, model);
+      }
     }
 
-    // 离线 / 接口失败回退：内置目录 + 本地缓存发现模型
-    for (const c of catalogEntries) {
-      pushCatalogModel(c);
-    }
-    const cached = filterLiveModels(config.providerModels?.[provider] ?? []);
-    for (const model of cached) {
-      pushDiscoveredModel(provider, model);
+    // 模型白名单（providerModelAllow.<provider>）：接口通常返回整个业务空间的模型，
+    // 但 API Key 可能在控制台配了「访问模型范围」——按白名单裁剪，并补上名单里
+    // 点名但这次没返回的模型，保证用户配置的模型一定可选。
+    const allow = providerModelAllowList(config, provider);
+    if (allow) {
+      const allowed = new Set(allow);
+      for (let i = options.length - 1; i >= startIdx; i--) {
+        if (!allowed.has(options[i]!.model)) options.splice(i, 1);
+      }
+      for (const model of allow) {
+        if (!options.some(o => o.provider === provider && o.model === model)) {
+          pushDiscoveredModel(provider, model);
+        }
+      }
     }
   }
 
-  // 手动锁定的模型不在列表（自定义模型名或被过滤项）时追加为一项，保证选中态可见
+  // 手动锁定的模型不在列表（自定义模型名/别名或被过滤项）时补一项，保证选中态可见。
+  // 必须插进同 provider 组的末尾：追加到列表尾部会再起一个同名分组标题
+  // （面板按组名生成 React key → duplicate key 告警，视觉上也是两段同名分组）。
   if (manual && locked && !options.some(o => o.model === locked)) {
     const provider = resolveModelProvider(config, locked);
     if (hasProviderKey(config, provider)) {
-      options.push({
+      let insertAt = options.length;
+      for (let i = options.length - 1; i >= 1; i--) {
+        if (options[i]!.provider === provider) {
+          insertAt = i + 1;
+          break;
+        }
+      }
+      options.splice(insertAt, 0, {
         kind: 'model',
         model: locked,
         provider,

@@ -12,6 +12,16 @@
 
 配置优先级为：系统环境变量 > 项目 `.env` > 全局 `.env` > 项目配置 > 全局配置。
 
+## 模型与端点范围
+
+`/model` 通常展示提供方接口返回的模型。若 API Key 只允许访问其中一部分，可通过 `providerModelAllow` 设置白名单：
+
+例如，可运行 `shenlan config set providerModelAllow.bailian model-alpha,model-beta`，用逗号分隔允许的模型名。
+
+自动路由（包括 `quality-first`）也会遵守白名单。留空或删除该项会恢复显示全部模型。
+
+`/keys` 保存 API Key 后可以接着设置端点，列表中按 `e` 可再次编辑。百炼业务空间专属域名可配置到 `providerBaseUrls.qwen` 或 `providerBaseUrls.bailian`，例如 `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode`。该 Key 需要归属于对应业务空间。
+
 ## 路由原则
 
 - 普通任务沿内置目录顺序选择；编码、推理和长上下文按能力档位选择模型。

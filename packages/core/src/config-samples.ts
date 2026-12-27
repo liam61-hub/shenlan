@@ -135,6 +135,17 @@ export const CONFIG_README_MD = `# shenlan 配置目录
 
 也可直接编辑 \`config.json\` 中的 \`modelConnections\` 数组，字段包括 \`id\`、\`name\`、\`protocol\`、\`baseUrl\`、\`apiKey\`、\`model\` 和 \`maxTokens\`。编辑后运行 \`shenlan connections verify <id>\`，再用 \`shenlan connections use <id>\` 激活。
 
+## 限制可显示的模型（可选）
+
+\`providerModelAllow\` 按 provider 指定模型白名单，\`/model\` 面板与自动路由都只使用名单内的模型（留空 = 不限制，显示接口返回的全部模型）：
+
+\`\`\`json
+{ "providerModelAllow": { "bailian": ["qwen3.8-max", "qwen-plus", "MiniMax/MiniMax-M4"] } }
+\`\`\`
+
+等价写法：\`/config set providerModelAllow.bailian "qwen3.8-max,qwen-plus"\`（逗号分隔）。
+典型场景：百炼 API Key 在控制台配了「访问模型范围」（最多 30 个），但 \`/v1/models\` 仍返回整个业务空间的模型清单。
+
 ## Task relevance checks
 
 \`context.taskIsolation.enabled\` defaults to true, including for existing configs without this field. Set it to false with \`/config set context.taskIsolation.enabled false\`; \`/config unset context.taskIsolation.enabled\` restores the inherited default. While a turn is running, follow-up relevance checks run asynchronously after Enter; related or uncertain inputs join the main task, and clearly independent requests can start as background tasks. Idle submissions are sent immediately without a relevance preflight. Checks use one same-provider lightweight request with a 128-token output limit and a 3-second deadline. Missing credentials, cancellation and invalid answers are treated as uncertain. Only bounded recent text and raw input are sent; tool results, system messages, images and appended file expansions are excluded.

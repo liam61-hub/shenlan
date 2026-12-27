@@ -52,7 +52,7 @@ import {
   getSessionCost, resetSessionCost, savePlan,
   updateConfig,
   projectMemoryDir, loadConfig, messageTextOf,
-  resolveModelProvider, catalogModel,
+  resolveModelProvider, resolveApiKey, catalogModel,
   setSafetyConfig, setAgentConfig,
 } from '@shenlan/core';
 import {
@@ -87,6 +87,7 @@ import { pitfallReport, pitfallAdd, importPitfallsFromAgentDocs } from '../comma
 import {
   buildKeyProviders,
   saveProviderKey,
+  saveProviderBaseUrl,
   saveProviderModels,
   saveCustomProvider,
   deleteProviderKey,
@@ -879,10 +880,21 @@ export function InputBox() {
                       resetSessionSticky();
                       setAgentConfig(config, getEffectiveModel());
                       dispatch({ type: 'SET_MODEL', model: getEffectiveModel() });
+                      const savedNotice = ui.saved(preset.name, ui.scope(kp.scope), ui.connectionOk);
                       dispatch({
                         type: 'KEYS_PANEL_SAVED', provider: preset.id, masked: maskKey(kp.customApiKey),
-                        notice: ui.saved(preset.name, ui.scope(kp.scope), ui.connectionOk),
+                        notice: savedNotice,
                       });
+                      // 接着问端点：预设刚写入的是官方默认端点，可直接改成网关/专属域名
+                      if (state.onboarding?.step !== 'keys') {
+                        dispatch({
+                          type: 'KEYS_PANEL_INPUT_MODE',
+                          inputMode: true,
+                          editTarget: 'endpoint',
+                          inputText: config.providerBaseUrls?.[preset.id] ?? '',
+                          notice: savedNotice,
+                        });
+                      }
                     } catch (error) {
                       if (request !== nativeSetupRequest.current) return;
                       dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: ui.saveFailed((error as Error).message) });
@@ -939,11 +951,63 @@ export function InputBox() {
               break;
             }
             if (key.escape) { dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: false }); break; }
+            if (key.return && kp.editTarget === 'endpoint') {
+              const provider = kp.providers[kp.selected];
+              const endpoint = kp.inputText.trim();
+              if (!provider) { dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: false }); break; }
+              if (endpoint && !/^https?:\/\/[^\s]+$/i.test(endpoint)) {
+                dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].endpointInvalid });
+                break;
+              }
+              dispatch({ type: 'KEYS_PANEL_BUSY', busy: true, notice: KEYS_UI[language].saving });
+              const scopeLabel = KEYS_UI[language].scope(kp.scope);
+              (async () => {
+                try {
+                  const saved = saveProviderBaseUrl(provider.id, endpoint, kp.scope, process.cwd());
+                  reloadConfigInPlace(config);
+                  clearLiveModelCache();
+                  const def = providerDef(provider.id);
+                  const credential = resolveApiKey(config, provider.id);
+                  const test = def && credential ? await testConnectivity(def, credential, saved.baseUrl || undefined) : null;
+                  if (test?.models?.length) {
+                    saveProviderModels(provider.id, test.models, kp.scope);
+                    config.providerModels = { ...(config.providerModels ?? {}), [provider.id]: test.models };
+                  }
+                  const connText = test
+                    ? test.ok
+                      ? KEYS_UI[language].connectionOk
+                      : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? MCP_COMMAND_UI[language].unknownError)
+                    : '';
+                  const ui = KEYS_UI[language];
+                  dispatch({
+                    type: 'KEYS_PANEL_ENDPOINT_SAVED',
+                    provider: provider.id,
+                    baseUrl: saved.baseUrl,
+                    notice: saved.cleared
+                      ? (provider.baseUrl
+                        ? ui.endpointCleared(provider.name, scopeLabel, connText)
+                        : ui.endpointDefault(provider.name, scopeLabel, connText))
+                      : ui.endpointSaved(provider.name, scopeLabel, connText),
+                  });
+                } catch (err) {
+                  dispatch({
+                    type: 'KEYS_PANEL_BUSY',
+                    busy: false,
+                    notice: KEYS_UI[language].saveFailed((err as Error).message),
+                  });
+                }
+              })();
+              break;
+            }
             if (key.return) {
               const provider = kp.providers[kp.selected];
               const keyText = kp.inputText.trim();
               if (!provider || !keyText) {
                 dispatch({ type: 'KEYS_PANEL_INPUT_MODE', inputMode: false });
+                // 空输入不再静默退出：给一行提示，避免「按了 Enter 什么都没发生」
+                if (provider) {
+                  dispatch({ type: 'KEYS_PANEL_BUSY', busy: false, notice: KEYS_UI[language].cancelNoKey });
+                }
                 break;
               }
               // 保存（0600 原子写）→ 连通性测试（失败仅黄色提示）
@@ -952,7 +1016,9 @@ export function InputBox() {
                 try {
                   saveProviderKey(provider.id, keyText, kp.scope, process.cwd(), language);
                   const def = providerDef(provider.id);
-                  const test = def ? await testConnectivity(def, keyText) : null;
+                  // 端点覆盖（如百炼业务空间专属域名）存在时按它探测，否则落回共享 dashscope 域名
+                  const probeBase = config.providerBaseUrls?.[provider.id];
+                  const test = def ? await testConnectivity(def, keyText, probeBase) : null;
                   if (test?.models?.length) {
                     saveProviderModels(provider.id, test.models, kp.scope);
                     config.providerModels = { ...(config.providerModels ?? {}), [provider.id]: test.models };
@@ -961,12 +1027,24 @@ export function InputBox() {
                   const connText = test
                     ? test.ok ? KEYS_UI[language].connectionOk : KEYS_UI[language].connectionFailed(test.status ? `HTTP ${test.status}` : test.error ?? MCP_COMMAND_UI[language].unknownError)
                     : '';
+                  const savedNotice = KEYS_UI[language].saved(provider.name, KEYS_UI[language].scope(kp.scope), connText);
                   dispatch({
                     type: 'KEYS_PANEL_SAVED',
                     provider: provider.id,
                     masked: maskKey(keyText),
-                    notice: KEYS_UI[language].saved(provider.name, KEYS_UI[language].scope(kp.scope), connText),
+                    notice: savedNotice,
                   });
+                  // 接着问端点（留空 = 用内置默认）：迁移专属域名时一次配完；
+                  // 首次引导的 keys 步跳过（那边保存后直接进 tips 页）
+                  if (state.onboarding?.step !== 'keys') {
+                    dispatch({
+                      type: 'KEYS_PANEL_INPUT_MODE',
+                      inputMode: true,
+                      editTarget: 'endpoint',
+                      inputText: provider.baseUrl ?? '',
+                      notice: savedNotice,
+                    });
+                  }
                 } catch (err) {
                   dispatch({
                     type: 'KEYS_PANEL_BUSY',
@@ -1019,6 +1097,19 @@ export function InputBox() {
               break;
             }
           }
+          // e：编辑端点覆盖 providerBaseUrls.<id>（如百炼业务空间专属域名），空输入 = 恢复默认
+          if (input === 'e' || input === 'E') {
+            const provider = kp.providers[kp.selected];
+            if (provider && provider.id !== 'custom') {
+              dispatch({
+                type: 'KEYS_PANEL_INPUT_MODE',
+                inputMode: true,
+                inputText: provider.baseUrl ?? '',
+                editTarget: 'endpoint',
+              });
+            }
+            break;
+          }
           if (input === 'd' || input === 'D') {
             const provider = kp.providers[kp.selected];
             if (provider?.configured) {
@@ -1026,8 +1117,8 @@ export function InputBox() {
                 try {
                   deleteProviderKey(provider.id, kp.scope);
                   clearLiveModelCache();
-                  // 派生行（自定义录入）删除时连带清理 providerBaseUrls
-                  if (provider.baseUrl) deleteProviderBaseUrl(provider.id, kp.scope);
+                  // 派生行（自定义录入）删除时连带清理 providerBaseUrls；内置行只删 key，保留端点覆盖
+                  if (provider.derived && provider.baseUrl) deleteProviderBaseUrl(provider.id, kp.scope);
                   if (preset?.protocol) reloadConfigInPlace(config);
                   dispatch({ type: 'KEYS_PANEL_DELETED', provider: provider.id, notice: KEYS_UI[language].deleted(provider.name), language });
                   if (provider.derived) {
@@ -1870,9 +1961,39 @@ export function InputBox() {
   });
 
   // 粘贴走 Ink 独立 paste 通道（bracketed paste）：整段插入光标处、保留换行，
-  // 绝不触发提交；确认弹窗期间输入框隐藏，忽略粘贴。
+  // 绝不触发提交。
+  // 面板 / 弹窗的输入模式必须单独接管粘贴：bracketed paste 不经 useInput，
+  // 面板分支收不到 —— 此前一律 return 会让「粘贴 key 后按 Enter」变成空输入，
+  // 静默退回列表（/keys 里表现为「粘贴完该行仍显示未配置」）。
   usePaste((text) => {
-    if (isConfirming || panelOpen || state.taskIsolationChecking) return;
+    if (state.taskIsolationChecking) return;
+    // 单行输入框：粘贴内容里的换行直接去掉（剪贴板常带尾换行）
+    const pastedSingleLine = (raw: string) => normalizePastedText(raw).replace(/\s*\n\s*/g, '');
+    if (isConfirming) {
+      // 交互提问的「其他」输入框可粘贴；其余确认弹窗保持忽略粘贴
+      const qs = state.confirmPrompt?.questionState;
+      const pasted = normalizePastedText(text).replace(/\s*\n\s*/g, ' ');
+      if (qs?.typingOther && pasted) {
+        const outcome = stepQuestionPrompt(qs, { input: pasted });
+        if (outcome.type === 'update') dispatch({ type: 'CONFIRM_QUESTION', questionState: outcome.state });
+      }
+      return;
+    }
+    if (panelOpen) {
+      const kp = state.keysPanel;
+      if (kp?.inputMode && !kp.busy) {
+        const pasted = pastedSingleLine(text);
+        if (pasted) dispatch({ type: 'KEYS_PANEL_INPUT', text: kp.inputText + pasted });
+        return;
+      }
+      const cp = state.configPanel;
+      if (cp?.editing) {
+        const pasted = pastedSingleLine(text);
+        if (pasted) dispatch({ type: 'CONFIG_PANEL_EDIT_INPUT', text: cp.editText + pasted });
+        return;
+      }
+      return;
+    }
     const pasted = normalizePastedText(text);
     if (!pasted) return;
     // 已有占位符时先展开（再粘贴一次 = 展开占位符，CC v2.1.116 行为），再处理新粘贴

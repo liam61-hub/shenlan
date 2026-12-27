@@ -2,13 +2,11 @@
 /**
  * shenlan CLI — Ink-based full-screen TUI
  */
-import { render } from 'ink';
+import { createElement } from 'react';
 import { loadConfig, loadConfigWithNotices, readConfigLanguage, loadDotEnvFiles, ensureProjectConfigFiles, registerAllTools, createSession, flushAllSessions, syncSessionMessages, writeSessionMeta, loadSession, listSessions, connectMcpServers, disconnectAll, hasAnyProviderKey, setAgentConfig, setSafetyConfig, setTranscribeRunner, whisperTranscribeRunner, checkDeepseekBalance, resolveApiKey, resolveModelProvider, upgradeLegacySystemPrompt, purgeExpiredTrash, notifyTaskEvent } from '@shenlan/core';
 import { getEffectiveModel, initRoutingFromConfig } from './router.js';
 import { runWizard } from './wizard.js';
 import { gitRoot, installPreCommitHook, hookStatus } from './security.js';
-import { App } from './app.js';
-import { interactivePermissions } from './repl.js';
 import { currentPlanPolicy, getApprovedPlan, planActionInScope, setMode } from './mode.js';
 import { permissionContext } from './commands/permissions.js';
 import { setAgentActionRestriction, setAgentPermissions, setAgentPlanPolicy, setAgentRuleContext } from '@shenlan/core';
@@ -141,10 +139,15 @@ function sameProjectPath(left: string, right: string): boolean {
 }
 
 async function startInteractive(options: { continueLast?: boolean; resumeId?: string } = {}): Promise<void> {
-  // 浅色终端适配：render 前探测背景色（OSC 11，最多 ~250ms），标题等配色据此切换；
-  // 非 TTY/无回复按深色兜底，环境变量 SHENLAN_TERMINAL_BACKGROUND 可覆盖
-  setLightBackground(await detectLightBackground());
-  const projectPath = gitRoot(process.cwd()) || resolve(process.cwd());
+  // 首帧前的准备工作尽量并行：
+  //  - 浅色终端探测（OSC 11，最多 ~250ms；非 TTY/无回复按深色兜底，SHENLAN_TERMINAL_BACKGROUND 可覆盖）
+  //  - Ink / App / repl 模块加载（TUI 模块图约 0.8s，非交互命令不需要）
+  //  - MCP 连接（见下，放到后台，不阻塞首帧）
+  const backgroundProbe = detectLightBackground();
+  const uiModules = Promise.all([import('ink'), import('./app.js'), import('./repl.js')]);
+  // git 子进程只跑一次：既作项目根，也用于后面的钩子检查
+  const repoRoot = gitRoot(process.cwd());
+  const projectPath = repoRoot || resolve(process.cwd());
   let resumedSession: Session | null = null;
   if (options.resumeId) {
     const resumeUi = CLI_UI[langOf(readConfigLanguage(projectPath))];
@@ -163,11 +166,18 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   const { config, notices } = loadConfigWithNotices();
   const language = langOf(config.language);
   for (const notice of notices) console.log(notice);
+  // Connect MCP servers：各 server 并行连接，且不阻塞首帧——先发起、与模块加载重叠；
+  // 结果晚于首帧到达也没关系：工具注册进全局 registry，下一轮请求即可见，
+  // /mcp 面板按需读取实时状态。退出时 disconnectAll 会关闭迟到的连接。
+  if (config.mcpServers?.length) {
+    void connectMcpServers(config.mcpServers).catch(() => 0);
+  }
   // 恢复持久化的路由策略 / 手动锁定模型（/model 写入全局配置）
   initRoutingFromConfig(config);
   // 启动时用配置里的权限模式初始化运行时模式（此后 Shift+Tab 切换即时生效）
   setMode(config.permissions.mode);
-  setAgentPermissions(interactivePermissions);
+  const [inkModule, appModule, replModule] = await uiModules;
+  setAgentPermissions(replModule.interactivePermissions);
   setAgentActionRestriction((agentConfig) => {
     const approved = getApprovedPlan();
     if (!approved) return;
@@ -179,22 +189,6 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
 
   // 首次引导判定：无任何 provider key 且引导未完成（fresh user）
   const firstRun = !hasAnyProviderKey(config) && !config.onboarding?.done;
-
-  // Connect MCP servers
-  if (config.mcpServers?.length) {
-    try { await connectMcpServers(config.mcpServers); } catch { /* MCP failure non-blocking */ }
-  }
-
-  // 提交时安全检查：检测到 git 仓库且 pre-commit 不存在 → 静默安装本产品钩子；
-  // 已存在非本产品钩子不覆盖，打印提示交 /security 处理
-  if (gitRoot(process.cwd())) {
-    const st = hookStatus(process.cwd());
-    if (!st.hookExists) {
-      installPreCommitHook(process.cwd(), { silent: true, language });
-    } else if (!st.ours) {
-      console.log(CLI_UI[language].foreignHook);
-    }
-  }
 
   // Session management
   let messages: Message[] = [];
@@ -286,24 +280,39 @@ async function startInteractive(options: { continueLast?: boolean; resumeId?: st
   installGracefulExitHandlers();
   installSuspendHandlers();
 
-  // Launch Ink TUI
-  const inkInstance = render(
-    <App
-      config={config}
-      model={getEffectiveModel()}
-      version={VERSION}
-      termWidth={termWidth}
-      termHeight={termHeight}
-      initialMessages={messages}
-      session={session}
-      onboarding={onboarding}
-    />,
+  // Launch Ink TUI（配色需在 render 前就位）
+  setLightBackground(await backgroundProbe);
+  const inkInstance = inkModule.render(
+    createElement(appModule.App, {
+      config,
+      model: getEffectiveModel(),
+      version: VERSION,
+      termWidth,
+      termHeight,
+      initialMessages: messages,
+      session,
+      onboarding,
+    }),
     // 主屏渲染：历史和已经确定的 Markdown 块经 <Static> 写入终端原生回滚区，
     // 动态帧有界（见 dynamic-budget.ts）避免 Ink 整屏清空模式
     { patchConsole: true, exitOnCtrlC: false },
   );
   // 退出时先 clear+unmount 恢复原生 console 并擦除帧，再打印 resume 提示
   (globalThis as any).__shenlanInk = inkInstance;
+
+  // 提交时安全检查：检测到 git 仓库且 pre-commit 不存在 → 静默安装本产品钩子；
+  // 已存在非本产品钩子不覆盖，打印提示交 /security 处理。
+  // 两次 git 子进程（约 80ms）放到首帧之后，输出经 patchConsole 落在帧上方。
+  if (repoRoot) {
+    try {
+      const st = hookStatus(process.cwd());
+      if (!st.hookExists) {
+        installPreCommitHook(process.cwd(), { silent: true, language });
+      } else if (!st.ours) {
+        console.log(capLine(CLI_UI[language].foreignHook, noticeWidth()));
+      }
+    } catch { /* 钩子检查失败不影响启动 */ }
+  }
 
   // 启动版本检查：只在交互 TTY、非首次引导、未显式关闭时触发。
   // 直接请求 registry，24 小时缓存；完全异步，失败/已是最新均静默。

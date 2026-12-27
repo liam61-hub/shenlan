@@ -11,6 +11,7 @@ import {
   setMcpServerEnabled,
   connectMcpServer,
   disconnectMcpServer,
+  connectMcpServers,
   __setMcpClientFactory,
 } from '../mcp-manager.js';
 import { getAllTools, unregisterTool } from '../tools/index.js';
@@ -176,5 +177,85 @@ describe('mcp-manager 热管理', () => {
     expect(r.total).toBe(1);
     expect(r.connected).toBe(0);
     expect(listMcpServers(cwd)[0].enabled).toBe(false);
+  });
+
+  it('多台 server 并行连接：后发起的连接在前一台完成前就开始', async () => {
+    const started: string[] = [];
+    const gates = new Map<string, () => void>();
+    __setMcpClientFactory((cfg) => {
+      const c = new FakeClient(cfg);
+      c.connect = async () => {
+        started.push(cfg.name);
+        await new Promise<void>((resolve) => { gates.set(cfg.name, resolve); });
+        c.connected = true;
+      };
+      return c;
+    });
+
+    const pending = connectMcpServers([
+      { name: 'slow-a', transport: 'stdio', command: 'node' },
+      { name: 'slow-b', transport: 'stdio', command: 'node' },
+    ]);
+    // 等两台的 connect 都进入等待：串行实现中第二台此时尚未开始
+    for (let i = 0; i < 50 && started.length < 2; i++) await new Promise(r => setImmediate(r));
+    expect(started).toEqual(['slow-a', 'slow-b']);
+
+    gates.get('slow-b')!();
+    gates.get('slow-a')!();
+    await expect(pending).resolves.toBe(2);
+    expect(getAllTools().filter(t => t.name.startsWith('mcp__')).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('退出时仍在进行的连接：结果到达后立即关闭，不残留客户端与工具', async () => {
+    let release!: () => void;
+    let created: FakeClient | undefined;
+    __setMcpClientFactory((cfg) => {
+      const c = new FakeClient(cfg);
+      created = c;
+      c.connect = async () => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        c.connected = true;
+      };
+      return c;
+    });
+
+    const pending = connectMcpServers([{ name: 'late', transport: 'stdio', command: 'node' }]);
+    for (let i = 0; i < 50 && !release; i++) await new Promise(r => setImmediate(r));
+    disconnectAll();
+    release();
+
+    await expect(pending).resolves.toBe(0);
+    expect(created?.closed).toBe(true);
+    expect(getAllTools().some(t => t.name.startsWith('mcp__late__'))).toBe(false);
+  });
+
+  it('断开后重连：旧连接晚到时关闭旧客户端并保留新连接', async () => {
+    let releaseOld!: () => void;
+    const created: FakeClient[] = [];
+    __setMcpClientFactory((cfg) => {
+      const c = new FakeClient(cfg);
+      created.push(c);
+      if (created.length === 1) {
+        c.connect = async () => {
+          await new Promise<void>((resolve) => { releaseOld = resolve; });
+          c.connected = true;
+        };
+      }
+      return c;
+    });
+
+    const server = { name: 'reconnected', transport: 'stdio' as const, command: 'node' };
+    const oldConnection = connectMcpServers([server]);
+    for (let i = 0; i < 50 && !releaseOld; i++) await new Promise(r => setImmediate(r));
+    disconnectAll();
+
+    await expect(connectMcpServers([server])).resolves.toBe(1);
+    releaseOld();
+    await expect(oldConnection).resolves.toBe(1);
+
+    expect(created).toHaveLength(2);
+    expect(created[0]?.closed).toBe(true);
+    expect(created[1]?.closed).toBe(false);
+    expect(getAllTools().filter(t => t.name === 'mcp__reconnected__tool')).toHaveLength(1);
   });
 });

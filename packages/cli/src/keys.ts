@@ -7,7 +7,7 @@
  * 底部显示当前作用域，g/p 切换全局/项目级（默认全局）。
  */
 import type { Lang, ShenlanConfig } from '@shenlan/core';
-import { updateConfig, readRawConfig, writeConfigFile, globalConfigPath, projectConfigPath, detectProvider, normalizeBaseUrl, envVarForProvider, providerEnvVars, type ConfigScope } from '@shenlan/core';
+import { updateConfig, readRawConfig, writeConfigFile, globalConfigPath, projectConfigPath, detectProvider, normalizeBaseUrl, isDashScopeHost, envVarForProvider, providerEnvVars, type ConfigScope } from '@shenlan/core';
 import { PROVIDERS, providerById, DISCOVERED_MODEL_LIST_LIMIT, type ProviderDef } from './providers.js';
 import { KEYS_UI, langOf } from './i18n.js';
 import { verifyModelTools } from './connections.js';
@@ -22,7 +22,7 @@ export interface KeyProviderEntry {
   /** 环境变量已设置（覆盖配置文件，显示提示） */
   envSet: boolean;
   envVar: string;
-  /** 自定义派生行的 baseUrl（providerBaseUrls，展示与删除用） */
+  /** 端点覆盖 providerBaseUrls[<id>]（内置行 = 覆盖值，空 = 未覆盖；派生行 = 该 provider 的端点） */
   baseUrl?: string;
   /** 配置派生的自定义行（不在 PROVIDERS 内，如 llama） */
   derived?: boolean;
@@ -61,6 +61,7 @@ export function buildKeyProviders(config: ShenlanConfig, language: Lang = langOf
       configured,
       envSet,
       envVar: p.envVar,
+      baseUrl: config.providerBaseUrls?.[p.id] ?? '',
     });
   }
   // 2. 配置派生的自定义行（providerKeys/providerBaseUrls 中不在 PROVIDERS 的 id）
@@ -197,6 +198,35 @@ export function deleteProviderKey(
   return { file };
 }
 
+/**
+ * 保存 provider 端点覆盖（providerBaseUrls.<id>）：
+ * 空串 = 删除覆盖、恢复内置默认端点。
+ * OpenAI 兼容/Responses 类端点按 normalizeBaseUrl 归一化（剥 /v1、/anthropic 后缀，
+ * 避免与 responsesUrl 拼出重复路径）；原生协议（anthropic / gemini）端点只去尾部斜杠 ——
+ * 那类 baseUrl 会由 provider-native 直接拼 /v1/messages 或 /v1beta/models/...，
+ * 归一化会把合法的 /apps/anthropic 改写成 /compatible-mode。
+ */
+export function saveProviderBaseUrl(
+  provider: string,
+  baseUrl: string,
+  scope: ConfigScope,
+  cwd = process.cwd(),
+): { file: string; cleared: boolean; baseUrl: string } {
+  const url = baseUrl.trim();
+  if (!url) {
+    const r = deleteProviderBaseUrl(provider, scope, cwd);
+    return { file: r.file, cleared: true, baseUrl: '' };
+  }
+  const wire = providerDef(provider)?.protocol;
+  const native = wire === 'anthropic' || wire === 'gemini';
+  const normalized = native ? url.replace(/\/+$/, '') : normalizeBaseUrl(url);
+  const r = updateConfig(
+    { providerBaseUrls: { [provider]: normalized } } as unknown as Partial<ShenlanConfig>,
+    { scope, cwd },
+  );
+  return { file: r.file, cleared: false, baseUrl: normalized };
+}
+
 /** 从指定作用域删除 provider 的 baseUrl（自定义派生行删除时连带清理） */
 export function deleteProviderBaseUrl(
   provider: string,
@@ -220,13 +250,41 @@ export interface ConnectivityResult {
   models?: string[];
 }
 
-/** 连通性测试：GET <testUrl> with Bearer；baseUrl 提供时按归一化根路径拼 /v1/models；失败仅提示不阻塞 */
+/**
+ * 模型清单探测地址：
+ *  - DashScope 家族（共享域名与业务空间专属域名 *.maas.aliyuncs.com）→
+ *    <origin>/compatible-mode/v1/models（OpenAI 形状 data[].id，一次返回全量；
+ *    原生 /api/v1/models 是 output.models 分页结构，解析器读不出且只有 20 条/页）
+ *  - 其余 OpenAI 兼容端点：根路径已带版本段（如方舟 /api/v3、智谱 /api/paas/v4）
+ *    只补 /models，否则补 /v1/models
+ */
+export function discoveryUrl(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    if (isDashScopeHost(url.hostname)) {
+      const base = url.pathname.replace(/\/+$/, '');
+      return `${url.origin}${base.startsWith('/compatible-mode') ? base : '/compatible-mode'}/v1/models`;
+    }
+  } catch { /* 非法 URL 交给下面统一处理 */ }
+  const base = normalizeBaseUrl(baseUrl);
+  return /\/v\d+(?:\.\d+)?$/.test(base) ? `${base}/models` : `${base}/v1/models`;
+}
+
+/** 连通性测试：GET <testUrl> with Bearer；baseUrl 提供时按 host 判定拼探测路径；失败仅提示不阻塞 */
 export async function testConnectivity(
   provider: ProviderDef,
   apiKey: string,
   baseUrl?: string,
 ): Promise<ConnectivityResult> {
-  const target = baseUrl && !provider.protocol ? `${normalizeBaseUrl(baseUrl)}/v1/models` : provider.testUrl;
+  // 有 baseUrl 时按它探测：OpenAI 兼容走 discoveryUrl，原生协议拼各自的 models 路径
+  // （此前 protocol 非空的 provider 一律回落 provider.testUrl，自定义端点会被测到官方域名）
+  const target = baseUrl
+    ? provider.protocol === 'anthropic'
+      ? `${baseUrl.replace(/\/+$/, '')}/v1/models`
+      : provider.protocol === 'gemini'
+        ? `${baseUrl.replace(/\/+$/, '')}/v1beta/models`
+        : discoveryUrl(baseUrl)
+    : provider.testUrl;
   if (!target) return { ok: false, error: 'no endpoint to verify (base URL required for unknown models)' };
   const headers: Record<string, string> = provider.protocol === 'anthropic'
     ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
@@ -245,12 +303,15 @@ export async function testConnectivity(
         const body = await resp.json() as {
           data?: Array<{ id?: unknown }>;
           models?: Array<{ name?: unknown; supportedGenerationMethods?: unknown }>;
+          // DashScope 原生 /api/v1/models：{ output: { models: [{ model, name, … }], total } }
+          output?: { models?: Array<{ model?: unknown }> };
         };
         const ids = provider.protocol === 'gemini'
           ? (Array.isArray(body.models) ? body.models : [])
             .filter(item => Array.isArray(item?.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent'))
             .map(item => typeof item.name === 'string' && item.name.startsWith('models/') ? item.name.slice(7) : '')
-          : (Array.isArray(body.data) ? body.data : []).map(item => item?.id);
+          : (Array.isArray(body.data) ? body.data : []).map(item => item?.id)
+            .concat((Array.isArray(body.output?.models) ? body.output!.models! : []).map(item => item?.model));
         models = [...new Set(ids.filter((id): id is string => typeof id === 'string').map(id => id.trim())
           .filter(id => id.length > 0 && id.length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(id)))].slice(0, 1000);
       } catch { /* 部分兼容端点成功但不返回 JSON：仅视为连通，不阻塞 */ }

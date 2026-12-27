@@ -202,6 +202,8 @@ export interface KeysPanelState {
   selected: number;
   /** 输入模式（Enter 进入，粘贴支持，Enter 保存，Esc 取消） */
   inputMode: boolean;
+  /** 输入模式目标：key（默认）= 编辑 API Key；endpoint = 编辑 providerBaseUrls.<id> */
+  editTarget?: 'key' | 'endpoint';
   /** 输入框当前文本 */
   inputText: string;
   /** 保存作用域：默认全局 */
@@ -445,9 +447,10 @@ export type AppAction = TurnEvent
   | { type: 'MODEL_PANEL_CLOSE' }
   | { type: 'KEYS_PANEL_OPEN'; providers: KeyProviderEntry[] }
   | { type: 'KEYS_PANEL_SELECT'; index: number }
-  | { type: 'KEYS_PANEL_INPUT_MODE'; inputMode: boolean; inputText?: string }
+  | { type: 'KEYS_PANEL_INPUT_MODE'; inputMode: boolean; inputText?: string; editTarget?: 'key' | 'endpoint'; notice?: string }
   | { type: 'KEYS_PANEL_INPUT'; text: string }
   | { type: 'KEYS_PANEL_SAVED'; provider: string; masked: string; notice: string }
+  | { type: 'KEYS_PANEL_ENDPOINT_SAVED'; provider: string; baseUrl: string; notice: string }
   | { type: 'KEYS_PANEL_DELETED'; provider: string; notice: string; language?: Lang }
   | { type: 'KEYS_PANEL_SCOPE'; scope: 'global' | 'project' }
   | { type: 'KEYS_PANEL_BUSY'; busy: boolean; notice?: string }

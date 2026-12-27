@@ -3,12 +3,30 @@
  *  - computePanelWindow 纯函数：组标题行计入高度预算、选中行保持在窗口内
  *  - TuiHarness 渲染：组标题出现、编号连续无跳号、不触发整屏清屏
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render } from 'ink';
 import React from 'react';
 import { baseState, TuiHarness, makeTtyStream } from './scrollback-harness.js';
 import type { ModelOption, ModelPanelState } from '../context.js';
 import { computePanelWindow } from '../components/ModelPanel.js';
+
+it('同名组标题重复出现时不触发 React duplicate key 告警', async () => {
+  const base = { contextWindow: 128000, available: true, current: false, tag: '', priceText: '' };
+  const models: ModelOption[] = [
+    { kind: 'auto', model: 'Default', provider: 'auto', group: '自动路由', ...base },
+    { kind: 'model', model: 'a', provider: 'deepseek', group: 'DeepSeek（官方 API）', ...base },
+    { kind: 'model', model: 'b', provider: 'bailian', group: '百炼 DashScope', ...base },
+    { kind: 'model', model: 'c', provider: 'deepseek', group: 'DeepSeek（官方 API）', ...base },
+  ];
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await renderPanel({ models, selected: 0, effortDraft: {} }, 'zh-CN');
+    const messages = spy.mock.calls.map(args => args.join(' ')).join('\n');
+    expect(messages).not.toContain('same key');
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 function makeOptions(): ModelOption[] {
   const base = {

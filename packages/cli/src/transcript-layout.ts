@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import hljs from 'highlight.js';
+import { createRequire } from 'node:module';
 import type Token from 'markdown-it/lib/token.mjs';
 import { displayWidth, graphemes, mathToUnicode } from './markdown-utils.js';
 import { isMarkdownBlank, parseTranscript, transcriptText, type TranscriptPosition } from './transcript-markdown.js';
@@ -128,7 +128,26 @@ function syntaxColor(scope: string, light: boolean): Paint {
 
 const entities: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#x27;': "'" };
 
+interface HljsLike {
+  getLanguage(name: string): unknown;
+  highlight(code: string, options: { language: string; ignoreIllegals: boolean }): { value: string };
+}
+
+let hljsInstance: HljsLike | null = null;
+
+/**
+ * highlight.js 全量语法包（约 190 个语言模块，导入约 0.15s）按需加载：
+ * 启动首帧用不到它，第一次渲染带语言的代码块时才同步 require（之后常驻）。
+ */
+function loadHljs(): HljsLike {
+  if (!hljsInstance) {
+    hljsInstance = createRequire(import.meta.url)('highlight.js') as HljsLike;
+  }
+  return hljsInstance;
+}
+
 function highlight(code: string, language: string, light: boolean): Span[] {
+  const hljs = loadHljs();
   if (!language || !hljs.getLanguage(language)) return [span(code)];
   let markup: string;
   try {

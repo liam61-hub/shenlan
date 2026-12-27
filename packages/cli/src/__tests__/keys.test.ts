@@ -3,15 +3,17 @@ import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, mkdirSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ShenlanConfig } from '@shenlan/core';
-import { globalConfigPath, projectConfigPath } from '@shenlan/core';
+import { globalConfigPath, loadConfig, projectConfigPath } from '@shenlan/core';
 import {
   buildKeyProviders,
   saveProviderKey,
+  saveProviderBaseUrl,
   saveCustomProvider,
   saveProviderModels,
   deleteProviderKey,
   deleteProviderBaseUrl,
   testConnectivity,
+  discoveryUrl,
   providerDef,
   resolveModelChoice,
   maskKey,
@@ -79,6 +81,86 @@ describe('keys 模块 — /keys 面板共享逻辑', () => {
     vi.stubGlobal('fetch', fetcher);
     expect(await testConnectivity(providerDef(id)!, 'fixture')).toMatchObject({ ok: true, models: [model] });
     expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ headers }));
+  });
+
+  it('saveProviderBaseUrl：写入 / 归一化 / 空串恢复默认', () => {
+    const ws = 'https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode';
+    const file = join(process.env.SHENLAN_CONFIG_DIR!, 'config.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8')) as { providerBaseUrls?: Record<string, string> };
+    saveProviderBaseUrl('qwen', ws, 'global');
+    expect(read().providerBaseUrls?.qwen).toBe(ws);
+    expect(buildKeyProviders(loadConfig()).find(e => e.id === 'qwen')?.baseUrl).toBe(ws);
+    // 带 /v1 后缀归一化，不重复拼接
+    saveProviderBaseUrl('qwen', `${ws}/v1`, 'global');
+    expect(read().providerBaseUrls?.qwen).toBe(ws);
+    // 空串 = 删除覆盖，回到内置默认端点
+    const cleared = saveProviderBaseUrl('qwen', '   ', 'global');
+    expect(cleared.cleared).toBe(true);
+    expect(read().providerBaseUrls?.qwen).toBeUndefined();
+  });
+
+  it('testConnectivity：anthropic 自定义端点按它探测，不回落 api.anthropic.com', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-example' }] })));
+    vi.stubGlobal('fetch', fetcher);
+    const base = 'https://ws-abc123.cn-beijing.maas.aliyuncs.com/apps/anthropic';
+    const result = await testConnectivity(providerDef('anthropic')!, 'sk-ws', base);
+    expect(result).toMatchObject({ ok: true, models: ['claude-sonnet-example'] });
+    expect(fetcher).toHaveBeenCalledWith(
+      `${base}/v1/models`,
+      expect.objectContaining({ headers: { 'x-api-key': 'sk-ws', 'anthropic-version': '2023-06-01' } }),
+    );
+  });
+
+  it('saveProviderBaseUrl：原生协议（anthropic）端点不做 OpenAI 兼容归一化', () => {
+    const file = join(process.env.SHENLAN_CONFIG_DIR!, 'config.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8')) as { providerBaseUrls?: Record<string, string> };
+    // /apps/anthropic 不能被改写成 /compatible-mode（那是 OpenAI 兼容端点）
+    saveProviderBaseUrl('anthropic', 'https://ws-abc123.cn-beijing.maas.aliyuncs.com/apps/anthropic/', 'global');
+    expect(read().providerBaseUrls?.anthropic).toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/apps/anthropic');
+    // OpenAI 兼容端点仍归一化（/v1 不与 responsesUrl 重复拼接）
+    saveProviderBaseUrl('openai', 'https://gw.example.com/v1', 'global');
+    expect(read().providerBaseUrls?.openai).toBe('https://gw.example.com');
+  });
+
+  it('discoveryUrl：DashScope 家族（含专属域名）走 compatible-mode/v1/models，其余走 /v1/models', () => {
+    // 原生 /api/v1/models 是 output.models 分页结构（20/页），compatible-mode 一次给全量 OpenAI 形状
+    expect(discoveryUrl('https://dashscope.aliyuncs.com/compatible-mode'))
+      .toBe('https://dashscope.aliyuncs.com/compatible-mode/v1/models');
+    expect(discoveryUrl('https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode'))
+      .toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models');
+    expect(discoveryUrl('https://ws-abc123.cn-beijing.maas.aliyuncs.com'))
+      .toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models');
+    expect(discoveryUrl('https://ark.cn-beijing.volces.com/api/v3'))
+      .toBe('https://ark.cn-beijing.volces.com/api/v3/models');
+  });
+
+  it('testConnectivity 兼容 DashScope 原生 output.models 结构', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      success: true,
+      output: { total: 2, page_no: 1, page_size: 20, models: [{ model: 'qwen4-max' }, { model: 'qwen-plus' }] },
+    })));
+    vi.stubGlobal('fetch', fetcher);
+    const result = await testConnectivity(providerDef('qwen')!, 'sk-qwen');
+    expect(result).toMatchObject({ ok: true, models: ['qwen4-max', 'qwen-plus'] });
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://dashscope.aliyuncs.com/compatible-mode/v1/models',
+      expect.objectContaining({ headers: { Authorization: 'Bearer sk-qwen' } }),
+    );
+  });
+
+  it('testConnectivity 用专属域名探测（不回落共享 dashscope 域名）', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ id: 'qwen-plus' }] })));
+    vi.stubGlobal('fetch', fetcher);
+    const result = await testConnectivity(
+      providerDef('qwen')!,
+      'sk-ws',
+      'https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode',
+    );
+    expect(result).toMatchObject({ ok: true, models: ['qwen-plus'] });
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models',
+      expect.objectContaining({ headers: { Authorization: 'Bearer sk-ws' } }),
+    );
   });
 
   it('buildKeyProviders：providerKeys 显示掩码，env 覆盖标记 [env]', () => {

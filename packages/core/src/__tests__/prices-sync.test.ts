@@ -164,6 +164,14 @@ describe('qwenModelsUrl — 官方端点推导', () => {
     const cfg2 = { ...baseConfig, providerBaseUrls: { qwen: 'https://dashscope.aliyuncs.com/v1' } };
     expect(qwenModelsUrl(cfg2)).toBe('https://dashscope.aliyuncs.com/api/v1/models');
   });
+
+  it('业务空间专属域名：同 host 推出 /api/v1/models（qwen / bailian 覆盖都认）', () => {
+    const ws = 'https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode';
+    expect(qwenModelsUrl({ ...baseConfig, providerBaseUrls: { qwen: ws } }))
+      .toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/api/v1/models');
+    expect(qwenModelsUrl({ ...baseConfig, providerBaseUrls: { bailian: ws } }))
+      .toBe('https://ws-abc123.cn-beijing.maas.aliyuncs.com/api/v1/models');
+  });
 });
 
 describe('syncPrices — DeepSeek', () => {

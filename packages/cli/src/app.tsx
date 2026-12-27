@@ -1278,8 +1278,9 @@ export function reducer(state: AppState, action: AppAction): AppState {
         keysPanel: {
           ...state.keysPanel,
           inputMode: action.inputMode,
+          editTarget: action.inputMode ? (action.editTarget ?? 'key') : 'key',
           inputText: action.inputText ?? '',
-          notice: action.inputMode ? undefined : state.keysPanel.notice,
+          notice: action.inputMode ? action.notice : state.keysPanel.notice,
         },
       };
     }
@@ -1308,6 +1309,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
         keysPanel: {
           ...state.keysPanel,
           inputMode: false,
+          editTarget: 'key',
           inputText: '',
           busy: false,
           customStep: null,
@@ -1322,6 +1324,24 @@ export function reducer(state: AppState, action: AppAction): AppState {
       };
     }
 
+    case 'KEYS_PANEL_ENDPOINT_SAVED': {
+      if (!state.keysPanel) return state;
+      return {
+        ...state,
+        keysPanel: {
+          ...state.keysPanel,
+          inputMode: false,
+          editTarget: 'key',
+          inputText: '',
+          busy: false,
+          notice: action.notice,
+          providers: state.keysPanel.providers.map((p) =>
+            p.id === action.provider ? { ...p, baseUrl: action.baseUrl } : p,
+          ),
+        },
+      };
+    }
+
     case 'KEYS_PANEL_DELETED': {
       if (!state.keysPanel) return state;
       const notSet = KEYS_UI[langOf(action.language)].notSet;
@@ -1330,6 +1350,7 @@ export function reducer(state: AppState, action: AppAction): AppState {
         keysPanel: {
           ...state.keysPanel,
           inputMode: false,
+          editTarget: 'key',
           inputText: '',
           busy: false,
           notice: action.notice,

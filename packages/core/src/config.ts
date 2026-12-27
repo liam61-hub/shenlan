@@ -243,6 +243,15 @@ export interface ProviderModels {
   [provider: string]: string[] | undefined;
 }
 
+/**
+ * 每个 provider 允许使用/显示的模型白名单（providerModelAllow）。
+ * 数组或逗号/空白分隔的字符串都接受；缺省或空 = 不限制（显示接口返回的全部模型）。
+ * 典型场景：百炼 API Key 在控制台配了「访问模型范围」，但 /v1/models 仍返回整个业务空间的清单。
+ */
+export interface ProviderModelAllow {
+  [provider: string]: string[] | string | undefined;
+}
+
 /** 内置厂商定义：core/CLI 共用的唯一事实源，不预置具体模型。 */
 export interface ProviderPreset {
   id: string;
@@ -279,6 +288,8 @@ export interface ShenlanConfig {
   providerBaseUrls?: ProviderBaseUrls;
   /** 厂商接口动态发现或用户确认的模型名；目录外模型仅支持手动选择。 */
   providerModels?: ProviderModels;
+  /** 各 provider 的模型白名单（留空 = 显示全部）；/model 面板与自动路由都遵守 */
+  providerModelAllow?: ProviderModelAllow;
   /** Per-model Responses API reasoning effort; `default` is represented by an absent key. */
   modelEfforts?: Record<string, ReasoningEffort>;
   /** 模型路由（/model 持久化：policy + 手动锁定模型） */
@@ -418,8 +429,9 @@ function inferNativeSearchProtocol(protocol: ModelProtocol, baseUrl: string, pro
     try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { return 'none'; }
     if (host === 'api.deepseek.com' && provider === 'deepseek') return 'deepseek';
     if (host === 'api.openai.com' && provider === 'openai') return 'openai-responses';
-    if (host === 'dashscope.aliyuncs.com' && provider === 'qwen') return 'qwen';
-    if (host === 'dashscope.aliyuncs.com' && provider === 'bailian') return 'openai-responses';
+    // 共享域名与业务空间专属域名（*.maas.aliyuncs.com）实现同一套 Responses 搜索
+    if (isDashScopeHost(host) && provider === 'qwen') return 'qwen';
+    if (isDashScopeHost(host) && provider === 'bailian') return 'openai-responses';
     // A vendor-named model on an unrelated gateway does not prove that the
     // endpoint implements that vendor's native search protocol.
     return 'none';
@@ -588,11 +600,29 @@ export function hasProviderKey(config: ShenlanConfig, provider: string): boolean
   return Boolean(config.providerKeys?.[provider]);
 }
 
+/**
+ * DashScope 家族主机判定：共享域名（dashscope / dashscope-intl）与
+ * 业务空间专属域名（{WorkspaceId}.{region}.maas.aliyuncs.com）。
+ * 官方公告：dashscope.aliyuncs.com 自 2026-09-30 进入维护状态、不再支持新特性，
+ * 新业务建议改用专属域名（同一套 /compatible-mode 与 /api/v1 路径）。
+ */
+export function isDashScopeHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === 'dashscope.aliyuncs.com'
+    || h === 'dashscope-intl.aliyuncs.com'
+    || /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.maas\.aliyuncs\.com$/.test(h);
+}
+
 /** Built-in provider endpoints shared by request routing and CLI setup. */
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', modelsUrl: 'https://api.deepseek.com/v1/models' },
-  { id: 'qwen', name: 'Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/api/v1/models' },
-  { id: 'bailian', name: 'Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/api/v1/models' },
+  // qwen / bailian 共用 DashScope 端点；业务空间专属域名用 providerBaseUrls 覆盖：
+  //   "providerBaseUrls": { "qwen": "https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode" }
+  // 模型探测走 compatible-mode/v1/models：一次性返回 OpenAI 形状 data[].id（实测 197 条）；
+  // 原生 /api/v1/models 是分页结构 output.models[].model（默认 20/页、total 405），
+  // 既需要分页解析又被非对话模型污染，只留给价格同步（qwenModelsUrl）。
+  { id: 'qwen', name: 'Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/models' },
+  { id: 'bailian', name: 'Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode', modelsUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/models' },
   { id: 'openai', name: 'OpenAI', protocol: 'openai-responses', baseUrl: 'https://api.openai.com', modelsUrl: 'https://api.openai.com/v1/models' },
   // 以下三家 detectProvider 早已认领模型名（doubao/skylark、glm-*、moonshot-*）却无端点，
   // resolveBaseUrl 直接抛错 —— 认了就要认到底。端点 2026-09-15 经官方文档核实：
@@ -611,6 +641,25 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 const PROVIDER_DEFAULT_BASE_URLS: Record<string, string> = Object.fromEntries(
   PROVIDER_PRESETS.map((p) => [p.id, p.baseUrl]),
 );
+
+/**
+ * 取某 provider 的模型白名单：返回 null 表示不限制。
+ * 接受数组或逗号/分号/空白分隔的字符串（/config set 只能写字符串，两种写法等价）。
+ */
+export function providerModelAllowList(config: ShenlanConfig | undefined, provider: string): string[] | null {
+  const raw = config?.providerModelAllow?.[provider];
+  if (!raw) return null;
+  const parts = (Array.isArray(raw) ? raw : String(raw).split(/[,\s;]+/))
+    .map(item => String(item).trim())
+    .filter(Boolean);
+  return parts.length ? [...new Set(parts)] : null;
+}
+
+/** 白名单判定：未配置白名单或模型在名单内 → 可用 */
+export function isModelAllowedFor(config: ShenlanConfig | undefined, provider: string, model: string): boolean {
+  const allow = providerModelAllowList(config, provider);
+  return allow === null || allow.includes(model);
+}
 
 /** 显式模型归属优先；旧配置无 providerModels 时保留模型名前缀推断。 */
 export function resolveModelProvider(config: ShenlanConfig, model: string): string {
@@ -677,8 +726,13 @@ export function detectProviderFromUrl(url: string): string {
  *  - 末尾 /v1 → 剥离（客户端拼接 Responses 端点时避免重复版本段）
  */
 export function normalizeBaseUrl(url: string): string {
-  const dashscopeAnthropic = url.match(/^https:\/\/(dashscope(?:-intl)?\.aliyuncs\.com)\/apps\/anthropic\/?$/);
-  if (dashscopeAnthropic) return `https://${dashscopeAnthropic[1]}/compatible-mode`;
+  const dashscopeAnthropic = url.match(/^https:\/\/([^/]+)\/apps\/anthropic\/?$/);
+  if (dashscopeAnthropic) {
+    const origin = `https://${dashscopeAnthropic[1]}`;
+    try {
+      if (isDashScopeHost(new URL(origin).hostname)) return `${origin}/compatible-mode`;
+    } catch { /* 非法 host：按通用规则处理 */ }
+  }
   return url.replace(/\/anthropic\/?$/, '').replace(/\/v1\/?$/, '');
 }
 

@@ -605,6 +605,11 @@ export interface KeysUiStrings {
   hiddenModels: (count: number) => string;
   enterPrompt: (provider: string) => string;
   enterGenericPrompt: string;
+  endpointPrompt: (provider: string, current: string) => string;
+  endpointSaved: (provider: string, scope: string, connection: string) => string;
+  endpointCleared: (provider: string, scope: string, connection: string) => string;
+  endpointDefault: (provider: string, scope: string, connection: string) => string;
+  endpointInvalid: string;
   cancelNoKey: string;
   saving: string;
   testing: string;
@@ -628,10 +633,10 @@ export interface KeysUiStrings {
 export const KEYS_UI: Record<Lang, KeysUiStrings> = {
   en: {
     title: 'API keys',
-    subtitle: 'Keys are stored in the local config file (0600); environment variables take priority. Enter edit · Esc cancel · d delete',
+    subtitle: 'Keys are stored in the local config file (0600); environment variables take priority. Enter key · e endpoint · d delete',
     scope: (scope) => scope === 'global' ? 'Global' : 'Project',
-    footer: (scope) => `Scope: ${scope} (g/p toggle) · Enter edit · d delete · Esc close`,
-    inputFooter: 'Enter save and test · Esc cancel',
+    footer: (scope) => `Scope: ${scope} (g/p toggle) · Enter key · e endpoint · d delete · Esc close`,
+    inputFooter: 'Enter save · Esc cancel',
     customFooter: 'Enter continue · Esc cancel',
     customStep: (step, prompt) => `Custom OpenAI-compatible · step ${step}/3: ${prompt}`,
     customPrompts: [
@@ -643,6 +648,11 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     hiddenModels: (count) => `… ${count} more hidden; enter a model name directly`,
     enterPrompt: (provider) => `Enter ${provider} API Key (paste supported)`,
     enterGenericPrompt: 'Enter API Key (paste supported)',
+    endpointPrompt: (provider, current) => `Endpoint for ${provider} (current: ${current || 'provider default'}; empty = restore default)`,
+    endpointSaved: (provider, scope, connection) => `${provider} endpoint saved (${scope})${connection ? ` · ${connection}` : ''}`,
+    endpointCleared: (provider, scope, connection) => `${provider} endpoint restored to default (${scope})${connection ? ` · ${connection}` : ''}`,
+    endpointDefault: (provider, scope, connection) => `${provider} keeps the built-in default endpoint (${scope})${connection ? ` · ${connection}` : ''}`,
+    endpointInvalid: 'Endpoint must start with http:// or https://',
     cancelNoKey: 'No API Key entered; canceled',
     saving: 'Saving...',
     testing: 'Testing connection...',
@@ -664,10 +674,10 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
   },
   'zh-CN': {
     title: 'API 密钥',
-    subtitle: '密钥只保存在本地配置文件（0600），环境变量优先。Enter 输入 · Esc 取消 · d 删除',
+    subtitle: '密钥只保存在本地配置文件（0600），环境变量优先。Enter 配 key · e 配端点 · d 删除',
     scope: (scope) => scope === 'global' ? '全局' : '项目级',
-    footer: (scope) => `作用域：${scope}（g/p 切换） · Enter 编辑 · d 删除 · Esc 关闭`,
-    inputFooter: 'Enter 保存并测试连通性 · Esc 取消',
+    footer: (scope) => `作用域：${scope}（g/p 切换） · Enter 配 key · e 配端点 · d 删除 · Esc 关闭`,
+    inputFooter: 'Enter 保存 · Esc 取消',
     customFooter: 'Enter 下一步 · Esc 取消',
     customStep: (step, prompt) => `自定义 OpenAI 兼容配置 · 步骤 ${step}/3：${prompt}`,
     customPrompts: [
@@ -679,6 +689,11 @@ export const KEYS_UI: Record<Lang, KeysUiStrings> = {
     hiddenModels: (count) => `… 其余 ${count} 个未显示，可直接输入模型名`,
     enterPrompt: (provider) => `输入 ${provider} API Key（支持粘贴）`,
     enterGenericPrompt: '输入 API Key（支持粘贴）',
+    endpointPrompt: (provider, current) => `输入 ${provider} API 端点（当前：${current || '厂商默认'}，留空 = 恢复默认）`,
+    endpointSaved: (provider, scope, connection) => `${provider} 端点已保存（${scope}）${connection ? ` · ${connection}` : ''}`,
+    endpointCleared: (provider, scope, connection) => `${provider} 端点已恢复默认（${scope}）${connection ? ` · ${connection}` : ''}`,
+    endpointDefault: (provider, scope, connection) => `${provider} 使用内置默认端点（${scope}）${connection ? ` · ${connection}` : ''}`,
+    endpointInvalid: '端点需以 http:// 或 https:// 开头',
     cancelNoKey: '未输入 API Key，已取消',
     saving: '保存中...',
     testing: '测试连接中...',

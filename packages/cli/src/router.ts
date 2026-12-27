@@ -5,7 +5,7 @@
  * 按输入模态、任务类型、上下文大小自动匹配
  */
 import type { ShenlanConfig, Message } from '@shenlan/core';
-import { hasProviderKey, setActiveModel, resolveApiKey, resolveBaseUrl, resolveModelProvider, resolveModelConfig, resolveActiveModelConnection, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
+import { hasProviderKey, isModelAllowedFor, providerModelAllowList, setActiveModel, resolveApiKey, resolveBaseUrl, resolveModelProvider, resolveModelConfig, resolveActiveModelConnection, MODEL_CATALOG, catalogModel, type CatalogModel } from '@shenlan/core';
 import { requestAuxiliary } from './auxiliary-request.js';
 import { getModel, setModel, DEFAULT_MODEL } from './commands/model.js';
 import { imageReferences } from './image-input.js';
@@ -102,7 +102,8 @@ function detectTaskType(input: string): 'coding' | 'deep_reasoning' | 'long_cont
 /** 有可用 key 的目录模型（按 provider 过滤；config 缺省时无可用集） */
 function availableModels(config?: ShenlanConfig): CatalogModel[] {
   if (!config) return [];
-  return MODEL_CATALOG.filter(c => hasProviderKey(config, c.provider));
+  // 自动路由同样遵守模型白名单：configured providerModelAllow 下不路由到未授权模型
+  return MODEL_CATALOG.filter(c => hasProviderKey(config, c.provider) && isModelAllowedFor(config, c.provider, c.model));
 }
 
 /**
@@ -292,6 +293,7 @@ function availableVisionModels(config: ShenlanConfig): CatalogModel[] {
       const provider = resolveModelProvider(config, model);
       const knownModels = config.providerModels?.[provider];
       if (knownModels?.length && !knownModels.includes(model)) return false;
+      if (providerModelAllowList(config, provider) && !isModelAllowedFor(config, provider, model)) return false;
       if (!hasProviderKey(config, provider) && (
         provider !== resolveModelProvider(config, config.model.model) || !resolveApiKey(config, provider)
       )) return false;

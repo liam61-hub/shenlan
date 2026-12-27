@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.4] — 2026-12-27
+
+- Add per-provider model allowlists for `/model` and automatic routing, plus endpoint editing in `/keys` for custom gateways and Alibaba Cloud Model Studio workspace domains.
+- Use configured workspace endpoints for model discovery, price sync, and native search.
+- Connect MCP servers in parallel and close stale connections after disconnect or reconnect.
+
 ## [0.7.3] — 2026-12-26
 
 - Add `shenlan acp` (ACP v1 stdio JSON-RPC server) with isolated workspace session workers, model/reasoning-effort config options, and session deletion for editor integrations such as Orca.

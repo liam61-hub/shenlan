@@ -76,11 +76,15 @@ type OfficialPriceTable = Record<string, OfficialModelPrices>;
 
 /**
  * 推导 qwen 官方 models API 地址：
- * providerBaseUrls.qwen 显式配置时归一化（去掉 /v1 或 /compatible-mode 后缀），
- * 否则用官方默认 https://dashscope.aliyuncs.com/api/v1/models。
+ * providerBaseUrls.qwen（或百炼的 providerBaseUrls.bailian）显式配置时归一化
+ * （去掉 /v1 或 /compatible-mode 后缀），否则用官方默认
+ * https://dashscope.aliyuncs.com/api/v1/models。
+ *
+ * 业务空间专属域名（https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode）
+ * 按同一路径推出 /api/v1/models —— 专属域名只认本业务空间的 key，不能回落共享域名。
  */
 export function qwenModelsUrl(config?: ShenlanConfig): string {
-  const base = config?.providerBaseUrls?.qwen;
+  const base = config?.providerBaseUrls?.qwen || config?.providerBaseUrls?.bailian;
   if (base) {
     const norm = base.replace(/\/+$/, '').replace(/\/(compatible-mode|v1)\/?$/i, '');
     if (norm) return `${norm}/api/v1/models`;

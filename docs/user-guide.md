@@ -19,7 +19,7 @@ shenlan --setup
 ```
 多选用逗号分隔（如 `1,2`）；空输入默认 DeepSeek；空 key 取消该 provider；重跑向导 = 合并更新（已有 key 保留）。
 
-**② `/keys` 面板**：逐行 Enter 输入 key（掩码显示、粘贴支持、保存即测连通性）；`g`/`p` 切换全局/项目作用域；`d` 删除；选中 Custom 行按 Enter 是三步录入（Base URL → API Key → 模型名，模型名按前缀自动归属 provider，如 `gpt-5.4` → openai）。
+**② `/keys` 面板**：逐行 Enter 输入 key（掩码显示、粘贴支持、保存即测连通性并可接着配置端点）；列表里按 `e` 可编辑端点；`g`/`p` 切换全局/项目作用域；`d` 删除；选中 Custom 行按 Enter 是三步录入（Base URL → API Key → 模型名，模型名按前缀自动归属 provider，如 `gpt-5.4` → openai）。
 
 **③ 配置文件**（`~/.shenlan/config.json` 全局 / `.shenlan/config.json` 项目）：
 ```json
@@ -30,6 +30,14 @@ shenlan --setup
 }
 ```
 `providerBaseUrls` 用于自定义端点（带 `/v1` 后缀自动归一化，不会双重拼接）；Claude 经 Anthropic 官方 OpenAI 兼容端点、百炼托管快照（模型名 `deepseek-v4-pro-0813` + `providerKeys.bailian`）都按此方式接入。
+
+百炼业务空间专属域名可以写入 `providerBaseUrls.qwen` 或 `providerBaseUrls.bailian`，例如 `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode`。API Key 需要归属该业务空间。模型发现、价格同步与原生搜索会使用配置的端点。
+
+若 API Key 只允许访问部分模型，可通过 `providerModelAllow` 限制 `/model` 列表与自动路由：
+```bash
+shenlan config set providerModelAllow.bailian "qwen-plus,qwen-max"
+```
+留空或删除该项会恢复显示接口返回的全部模型。
 
 **④ 环境变量**（优先级最高）：通用规则 `<PROVIDER>_API_KEY`，如 `DEEPSEEK_API_KEY`、`QWEN_API_KEY`、`OPENAI_API_KEY`（兼容历史 `GPT_API_KEY`）、`BAILIAN_API_KEY`；`SHENLAN_API_KEY` 为通用 fallback；`SHENLAN_BASE_URL` / `SHENLAN_MODEL` 可整体覆盖。
 

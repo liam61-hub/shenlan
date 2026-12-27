@@ -410,6 +410,68 @@ describe('buildModelOptions — /model 面板选项构建', () => {
       .toEqual(['deepseek-v4-flash', 'deepseek-v4-pro']);
   });
 
+  it('providerModelAllow 白名单：联网列表按名单裁剪，未返回的名单模型也补上', () => {
+    const opts = buildModelOptions(
+      {
+        ...qwenConfig,
+        providerKeys: { qwen: 'sk-qwen', bailian: 'sk-bl' },
+        providerBaseUrls: { bailian: 'https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode' },
+        providerModelAllow: { bailian: ['qwen3.8-max', 'qwen-plus', 'MiniMax/MiniMax-M4'] },
+      },
+      'en',
+      {
+        bailian: ['qwen3.8-max', 'qwen-plus', 'glm-5.4', 'MiniMax/MiniMax-M4'],
+        qwen: ['qwen-turbo', 'qwen-max'],
+      },
+    );
+    const bailian = opts.filter(o => o.provider === 'bailian').map(o => o.model);
+    expect(bailian).toEqual(['qwen3.8-max', 'qwen-plus', 'MiniMax/MiniMax-M4']);
+    // 名单只影响 bailian，qwen 组照旧全量显示
+    expect(opts.filter(o => o.provider === 'qwen').map(o => o.model)).toEqual(['qwen-turbo', 'qwen-max']);
+  });
+
+  it('providerModelAllow 支持逗号分隔字符串，且离线回退列表同样被裁剪', () => {
+    const opts = buildModelOptions({
+      ...qwenConfig,
+      providerKeys: { qwen: 'sk-qwen' },
+      providerModels: { qwen: ['qwen-turbo', 'qwen3.8-max', 'qwen-deep-research'] },
+      providerModelAllow: { qwen: 'qwen3.8-max, qwen-deep-research, not-yet-seen' },
+    });
+    expect(opts.filter(o => o.provider === 'qwen').map(o => o.model))
+      .toEqual(['qwen3.8-max', 'qwen-deep-research', 'not-yet-seen']);
+  });
+
+  it('手动锁定模型不在联网列表时，增量项落在自己的分组内（不产生第二个同名组标题）', () => {
+    setPolicy('manual');
+    lockModel('deepseek-v4-flash');
+    try {
+      const opts = buildModelOptions(
+        {
+          ...qwenConfig,
+          providerKeys: { deepseek: 'sk-ds', qwen: 'sk-qwen' },
+          providerModels: { deepseek: ['deepseek-flash', 'deepseek-v4-pro'] },
+        },
+        'en',
+        { deepseek: ['deepseek-flash', 'deepseek-v4-pro'], qwen: ['qwen-plus'] },
+      );
+      const models = opts.filter(o => o.kind === 'model');
+      // 每个分组只出现一段（React 组标题 key 按 label 生成，重复即告警）
+      const runs = models.map(m => m.group).filter((g, i, arr) => i === 0 || g !== arr[i - 1]);
+      expect(new Set(runs).size).toBe(runs.length);
+      // 锁定项紧跟在 deepseek 组内，而不是追加到列表末尾
+      const dsIdx = opts
+        .map((o, i) => ({ o, i }))
+        .filter(x => x.o.kind === 'model' && x.o.provider === 'deepseek')
+        .map(x => x.i);
+      expect(dsIdx.length).toBeGreaterThan(1);
+      expect(dsIdx[dsIdx.length - 1]! - dsIdx[0]!).toBe(dsIdx.length - 1);
+      expect(opts.find(o => o.model === 'deepseek-v4-flash')?.current).toBe(true);
+    } finally {
+      enableAuto();
+      setPolicy('auto');
+    }
+  });
+
   it('纯原厂与百炼同时提供同名模型时，纯原厂排在前面并优先保留纯原厂项', () => {
     const opts = buildModelOptions(
       {
